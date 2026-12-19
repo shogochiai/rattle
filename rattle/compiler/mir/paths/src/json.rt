@@ -6,18 +6,24 @@
 pub(crate) fn push_string(out: &mut String, text: &str) {
     out.push('"');
     for it in text.chars() {
-        match it as u32 {
-            0x22 => out.push_str("\\\""),
-            0x5c => out.push_str("\\\\"),
-            0x0a => out.push_str("\\n"),
-            0..=0x1f => {
-                out.push_str("\\u");
-                out.push_str(&format!("{:04x}", it as u32));
-            }
-            _ => out.push(it),
+        match it {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => push_character(out, it),
         }
     }
     out.push('"');
+}
+
+/// Adds a character that has no short escape. JSON allows no control character as it is.
+fn push_character(out: &mut String, it: char) {
+    if it.is_ascii_control() {
+        out.push_str("\\u");
+        out.push_str(&format!("{:04x}", it as u32));
+    } else {
+        out.push(it);
+    }
 }
 
 pub(crate) fn push_count(out: &mut String, count: u64) {
