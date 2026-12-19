@@ -310,7 +310,7 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
 | 4. ソース位置 | **済。** 判断ごとの `at`（`path:line:column`）・`from`・`macros`、関数ごとの `at`（13.7）。全 210 クレートで判断の 98.07% に位置が付く |
 | `#[test]` の分子 | **道具を用意した。** コンパイラは変えずに、テストを 1 つ選んで走らせるルートを作り、テストごとに `interpret` する（`handover/record-tests.sh`、13.5） |
 | 参照フロントエンド（ステージ 0）が第 2 期のソースを受理するか | **済（最終のソースで）。** 最初に変わった `mir_paths` から後ろの 7 クレートと、ソースのハッシュを持つ `compiler_source`（236 バッチ）を MIR まで通し、スキップ 0。`compiler/cli/rattle` はステージ 0 が作らないので入らない（`delta-stage1.sh redo` → `front`、2 並列）。バックグラウンドの 30 分の時間切れで止まった分は、出来た出力を使って続きから走らせた（最後の続きが 17 分） |
-| 上流への PR の用意 | **済。** `handover/upstream.sh` が、`claude/dumppaths` にコミットされた木から `claude/dumppaths-upstream`（上流の `main` の上に `rattle/` の変更だけの 1 コミット）を作る。本文は `handover/upstream-pr.md`。PR はまだ出していない（13.11） |
+| 上流への PR の用意 | **済。** `handover/upstream.sh` が、`claude/dumppaths` にコミットされた木から `claude/dumppaths-upstream`（上流の `main` の上に `rattle/` の変更だけの 1 コミット）を作る。本文は `handover/upstream-pr.md`。fork に push 済み（`ca4172253`、46 ファイル、すべて `rattle/` の中）。PR はまだ出していない（13.11） |
 
 ### 13.2 完全版コンパイラの作り方と、バイナリの世代の注意
 
@@ -701,7 +701,9 @@ done
       --title "$(head -n 1 handover/upstream-commit.txt)" --body-file handover/upstream-pr.md
   ```
 
-  または GitHub の fork のページで、`claude/dumppaths-upstream` から "Compare & pull request"。
+  またはブラウザで https://github.com/anthropics/rattle/compare/main...shogochiai:claude/dumppaths-upstream
+  を開いて "Create pull request"（題と本文は上の 2 つのファイルから貼る）。push した時に GitHub が出す
+  `pull/new/claude/dumppaths-upstream` のリンクは fork 自身の `main` への PR になるので使わない。
 - **出す前に見直すこと**: `claude/dumppaths` をさらに進めたら、本文の数値（13.10 の最終値）と「確かめたこと」
   が今も正しいか。新しいファイルには著作権行が無い（上流のファイルには `Copyright 2026 Anthropic PBC` がある。
   本文に書いた）。Bazel では回していない（本文に書いた）。
