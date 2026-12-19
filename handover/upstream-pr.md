@@ -1,0 +1,63 @@
+`rattle mir --dump-paths` writes what a test of every path through a crate would have to cover, and `rattle interpret --record-paths` writes which of those paths a run took. Together they give path and branch coverage, with the compiler as the source of what there is to cover.
+
+```sh
+rattle mir --crate-name app --interface core.interface --output app.mir --dump-paths app.json app.rt
+rattle interpret --crate-name app --output app.outcome --record-paths app.taken.json core.mir app.mir
+```
+
+`compiler/mir/paths/README.md` has the whole format, and says what counts and why.
+
+## What the dump says
+
+For each function in the MIR:
+
+- **Its decisions, loops and paths.** A decision is a `Cond` or a `Switch`. A path is what Ball and Larus count in *Efficient Path Profiling* (MICRO 1996): it starts at the entry or at a loop's next round, and ends at a return, an abort, a call that never returns, or the jump back to a loop's top. A coroutine's paths start at its labels. The count is exact, up to `u64::MAX`, and the paths are listed when there are at most `--dump-paths-limit` of them (default 256).
+- **What the MIR shows that no run of a proved program can take**, which the counts leave out and the dump marks: arms that start with `Unreachable` (the values that an exhaustive `match` leaves out), arms that a constant condition rules out, and dead code.
+- **Where each decision is written** (`at`, as `path:line:column`), what it is made of (`from`: `branch`, `switch`, `drop`, `resume`, `poll` or `state`), and the macro calls that it is in (`macros`). The function itself has the place where its item starts.
+
+Each function and each path is on a line of its own, so `grep` and `diff` work on the file. Nothing else that the step writes changes: the MIR is the same file with the option as without it.
+
+## What the record says
+
+For each function that the run called, in the dump's numbers: its `calls`, how many times it took each arm, each path that it took to its end with a count (`taken`), and each path that a call was on when the run ended (`cut`). Up to `--record-paths-limit` paths of each kind are listed (default 256), and the rest are counted. A function's path coverage is then how many of the dump's paths are in `taken`, and its branch coverage how many of the dump's `branches` have a count.
+
+Only the interpreter records, and only when asked to. The run is the same with the record as without it, and a compiled program has no code for it.
+
+## How it works
+
+- **The paths** (new crate `compiler/mir/paths`). MIR is structured, with no jumps but `Exit` and `Return`, so a body is a tree, and every jump but the one to a loop's top goes forward. `src/run.rt` counts the paths in one pass in written order, and repeats only to find the loops whose next round a path reaches: one pass for a function with no loop that comes round, two for most others. It lists the paths by moving on the last choice that can change, as a mileage counter turns. The count and the list come from the same code, `Run::pass`, and the step fails if they disagree. `src/never.rt` finds the calls that never return, `src/chart.rt` numbers a function's bodies for the record, `src/taken.rt` is the record, and `src/written.rt` checks the places against the decisions.
+- **The places** (`compiler/cli/src/places.rt`). MIR has no spans, so the `mir` step checks the items that have a decision again, up to their typed bodies, and lowers nothing, as the `theorem` step does to place a proof's claims. It keeps the statements that `compiler/body/specs/Lowering.antt` and `Coroutines.antt` make a decision of, in the body's order, and moves each span out of macro expansions as the driver moves an error's. A function gets its places only if they agree with its MIR's decisions in number and kind, so a change to lowering that adds or removes a decision leaves places out rather than shift them. One that swapped two decisions of one kind would go unnoticed, and lowering swaps none. Any other function gets the place of its item from `Session::written`.
+- **The record** (`compiler/interpreter`). `Program::run_recording` is `Program::run`, and also gives the record. In a run that records, `Frame::step` goes through `step_recorded`, which tells the record whether the step went into a body, took an arm, went round a loop or reached an end. A run that doesn't record checks one flag per step, and keeps the arm that a `Cond` or a `Switch` took.
+- **The command line** (`compiler/cli`). Each option is for its own step, a limit needs its option, neither option goes with `--if-io-tests`, and the file has to end in `.json` and may not be named as an input or as the other output. The names are compared as they are written, as for `--output`, so another name of the same file gets past the check. An old dump or record is removed before the step. The dump is written after the MIR, and the record after the run's output, so one that can't be written fails the step without taking the rest with it.
+
+## Tests
+
+- `//compiler/mir/paths/tests:paths_test` (`paths.sh`) compares dumps with expected files. `shapes.rt` has a function of each shape, whose counts were worked out by hand. `spots/` has decisions at many kinds of place: macro calls and what they pass on, a module in another file and one in the Rust dialect, closures in functions and in statics, an `async fn` and an `async` block, derives, drops, a labelled loop and or-patterns. The test also checks that the MIR is the same with the dump, that the limit changes no count, that a crate that doesn't compile leaves no dump, that a dump that can't be written fails the step after the MIR is written, and that the options are refused where they don't belong.
+- `//compiler/mir/paths/tests:taken_test` (`taken.sh`) runs three programs with and without the record (branches, loops, switches, recursion, a resumed coroutine, a pause inside a loop, a panic inside a call), and compares what the records say of the programs' own functions with expected files that agree with counts made by hand. It checks that the run is the same either way, and that each record is well formed, line by line. Every function in a record, the library's too, is one that the dumps have, with as many arms in each decision; where the dumps list a function's paths, every path that the run took through it to its end is one of them, and every path that was cut short starts as one of them does; and the counts add up, as the README says they do. It checks that the limit changes no count, which paths a run that runs out of steps cuts short, and the same failures as for the dump.
+- `//compiler/mir/paths:mir_paths_test`, the new crate's proofs, is in `//compiler:proved`, and the crate's files are in `//compiler:lemmas_test`.
+
+## How it was checked
+
+The environment that this was written in could not run Bazel, so neither the tests above nor the proofs have run under `bazel test`, and the changes to `BUILD.bazel` files follow their neighbours. Instead:
+
+- A full compiler built from this tree passes `paths.sh` and `taken.sh`.
+- The proofs of `mir_paths`, `interpreter` and `cli` were run a step at a time, with the compiler's `contracts`, `theorem` and `typing` steps as the Bazel rules call them. `theorem --trial` leaves no goal open, and the steps go through. No contract was weakened, no function that was there before got a `requires` (the new `Frame::step_recorded` and `Machine::run_recording` have those of `Frame::step` and `Machine::run`), and no `axioms`, `unproved` or `proved = False` was added. One allowance was: `("places::of_unit", unrestricted)` in `compiler/cli/specs/Allows.antt`, which `steps` has too, as both call `Pool::map`. The binary crate `compiler/cli/rattle`, whose `interpret.rt` and `main.rt` changed in a few lines, was not proved, for want of memory: it needs about 21.5 GB.
+- The reference front end (stage 0) takes the changed crates that it builds to MIR, and skips no item. `compiler/cli/rattle` is not one of them.
+- The dumps of all 210 crates of the full compiler have 78,682 functions and 131,637 decisions, of which 98.07% have a place, and a checker of the dumps' invariants finds no error, nor a place outside its file. The decisions with no place are those of methods that a derive made, one of the `drop` that a type in the Rust dialect has with no derive, and one of a function that the compiler builds in, which has no typed body.
+- Each of the 88 programs in `tests/programs` that compiles on its own and finishes in two minutes was run with and without the record, with two seeds: its exit status, outcome, output and errors are the same, every path that it took to its end is one that its dump lists, where the dump lists them, and the counts add up.
+- Adversarial reviews of the counts, the record and the places found problems that are fixed here, or written in the README where they are limits.
+
+## What it costs
+
+- With `--dump-paths`, the `mir` step takes 1.24 to 2.34 times the CPU time that it takes without, in the six crates measured: 1.61 for `core`, 1.37 for `std`, and 2.34 for `typeck`, which has many decisions. The time added goes mostly to checking items again for the places: a version that wrote no places took 1.03 times as long for `core`. Without the option nothing changes.
+- `interpret --record-paths` takes 1.12 to 1.25 times the CPU time of `interpret` without it, on a program of many calls, a tight loop of decisions, and one that sorts and hashes with `std`. Without the option, `interpret` takes as long as before (0.99 to 1.01 times, within noise), and its `Frame` is 80 bytes larger.
+
+## What it leaves out
+
+The README's *What is missing* has these: the places of loops and of a path's end; contracts, so a path into a panic that a proof rules out still counts; paths across calls; and compiled programs, as only the interpreter records. A `#[test]` runs as compiled code, so to record one, a root whose `main` runs that one test has to be compiled and interpreted. Smaller limits are written where they apply: the second switch of an or-pattern counts arms that no run takes, `macros` lists only the calls in an item's text, on a line where the compiler leaves out an attribute or an item a column after it counts that text's bytes, as an error's does, and the files' names are compared as they are written.
+
+New files have only the SPDX line, and not the copyright line of the repository's own files.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+https://claude.ai/code/session_01Bdc8FphVupG9TFJWLcw6AP

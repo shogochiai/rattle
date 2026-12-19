@@ -8,6 +8,8 @@ rattle mir --crate-name app --interface core.interface --output app.mir --dump-p
 
 `--dump-paths-limit COUNT` sets how many paths a function may have and still have them listed. The default is 256. A function with more only has them counted.
 
+The file's name has to end in `.json`, and can't be that of an input or of the `--output`. Names are compared as they are written, as the `--output`'s is, so another name of the same file, such as `./app.json` for `app.json`, gets past the check. A file of that name is removed before the step.
+
 ## What counts
 
 MIR is structured: it has no jumps but `Exit`, which leaves a block or goes round a loop, and `Return`. So a function's body is a tree, and everything here is numbered in the order that the body is written, from 0.
@@ -29,7 +31,9 @@ The dump leaves out what no run of a proved program reaches, and says what it le
 
 An `Unreachable` elsewhere ends the paths that reach it, with the end `"unreachable"`, and so does a decision that has no arm left to take. Those paths are not ones to cover either, though the arms that they take still count as `branches`. The compiler writes such an `Unreachable` as the whole body of a function that nothing can call, such as a method of an enum with no variants. It can also write one after a `match` whose arms it tries one after another, for when none of them matches.
 
-Most of what a proof rules out is not in MIR at all. That an index is in bounds, that a sum doesn't overflow and that a cast fits are goals, and nothing tests them when the program runs. So they are no decisions, and add no paths. In the Rust dialect an index is checked by a call that may panic, which is no decision of its caller either.
+Some arms that no run takes are not marked. An arm whose pattern has a `|`, such as `A | B =>`, can test the value again to find which of its alternatives matched. That second switch has an arm for each value of the type, and those for the values that the first one sent to other arms count in `branches` and `paths`, though no run takes them.
+
+Most of what a proof rules out is not in MIR at all. That an index is in bounds, that a sum doesn't overflow and that a cast fits are goals, and nothing tests them when the program runs. So they are no decisions, and add no paths. The Rust dialect is the exception, as it tests what Rust does. There an operation that can overflow, divide by zero or shift too far is a decision whose other arm panics, and an index is checked by a call that may panic, which is no decision of its caller.
 
 A path that ends in `"diverges"` ran until a call that never returns, such as a panic or an exit. Whether a program may get there is for its contracts to say: this dump knows only the MIR, which doesn't have them. In a function that is proved not to panic, the paths into a panic are as unreachable as the others, and a tool that knows the contracts can leave those out too.
 
@@ -77,30 +81,31 @@ A `"fault"` is a body that ends with no return, or an exit that names no block o
 
 ## Where a decision is written
 
-MIR has no spans, so these fields come from the function's typed body, which has one for each statement. Lowering makes a decision of few kinds of statement, and writes them in the body's order. The dump has them only for a function whose typed body gives as many decisions as its MIR has, each of the same kind, so a decision never has the place of another.
+MIR has no spans, so these fields come from the function's typed body, which has one for each statement. Lowering makes a decision of few kinds of statement, and writes them in the body's order. The dump has them only for a function whose typed body gives as many decisions as its MIR has, each a `Cond` where the MIR has a `Cond` and a `Switch` where it has a `Switch`. So a change to lowering that adds or removes a decision leaves the places out rather than shift them. One that only swapped two decisions of one kind, such as a condition's test and a drop's, would go unnoticed; lowering swaps none.
 
 | Field | Meaning |
 |---|---|
-| `at` | Where the statement starts, as an error says it: the file, the line and the column, like `src/shapes.rt:12:8`. The file is named as the command line names the crate's root, and a module's file as the root's folder leads to it. Lines and columns count from 1, and a column counts characters. |
+| `at` | Where the statement starts, as an error says it: the file, the line and the column, like `src/shapes.rt:12:8`. The file is named as the command line names the crate's root, and a module's file as the root's folder leads to it. Lines and columns count from 1, and a column counts characters. After an attribute or an item that the compiler leaves out, on the same line, a column counts its bytes, as an error's does. |
 | `from` | What the decision is made of, which is one of the words below |
-| `macros` | Each macro call that the statement is in, the outermost first. What a macro's rules wrote is at the outermost call, and what a call passed on is where that call has it, as for an error. |
+| `macros` | The macro calls that the statement is in, the outermost first, as the text of an item has them: the function's own item, and if a call wrote that item, the item with that call, and so on out. A call in another's arguments counts. A call that a macro's rules write, as `assert_eq!` calls another macro, is in no item's text and isn't listed, unless the rules wrote it into an item. Nor is a derive. What a macro's rules wrote is at the outermost call, and what a call passed on is where that call has it, as for an error. |
 
 | `from` | The decision | Its place |
 |---|---|---|
-| `"branch"` | A condition that the function tests: that of an `if` or a `while`, each operand of `&&` and `\|\|`, a guard, the range of a `for` that counts, or a test that a pattern makes | The condition, or the `if` or `while` if it is the whole condition |
-| `"switch"` | A `match`, or what chooses as one does: an `if let`, a `?`, a `for` over an iterator | The `match`, the pattern, the `?` expression or the iterator |
-| `"drop"` | Whether a value is still there to drop, where only some of the ways to that point moved it out. The source spells no test, and a test suite can still take both arms. | The `{` or the `}` of the block that the value lasts to the end of, or what drops it sooner: a `return`, a `?`, a `break` or a `continue`, or an assignment that replaces it |
+| `"branch"` | A condition that the function tests: that of an `if` or a `while`, each operand of `&&` and `\|\|`, a guard, the range of a `for` that counts, or a test that a pattern makes. In the Rust dialect, also the test of an operation that can fail. | The condition, or the `if` or `while` if it is the whole condition, which for a labelled `while` is its label; the part of the pattern that is tested; the operation |
+| `"switch"` | A `match`, or what chooses as one does: an `if let`, a `?`, a `for` over an iterator, a comparison that calls `partial_cmp`, or the drop of an enum's fields after its own `Drop::drop` | The `match`, the pattern, the `?` expression, the iterator, the comparison, or the `self` of that `drop` |
+| `"drop"` | Whether a value is still there to drop, where only some of the ways to that point moved it out. The source spells no test, and a test suite can still take both arms. | The end of the block or expression that the value lasts to: the last character of its text, such as a `}`, or the last letter of a word. A parameter's is the `{` of the function's body, and a closure's the first `\|`. If something drops it sooner, it is there instead: a `return`, a `?` expression, a `break` or a `continue`, an assignment that replaces it, or the `.await` where the future is dropped. |
 | `"resume"` | At an `.await`, the way in for a call of `poll` that goes on from there. It is the `Cond` on a constant that has `"always"`. | The `.await` expression |
 | `"poll"` | At an `.await`, whether what it waits for is ready | The same |
-| `"state"` | In a future's `drop`, where the future had stopped | The `async fn` |
+| `"state"` | In a future's `drop`, where the future had stopped | The `async fn`, or the item that an `async` block is in |
 
-Several decisions can have one place. A nested pattern is tested by several, which are all at its `match`, and code that runs on each way out of a block is written once and lowered once for each way. So a place doesn't name a decision: its number in `decisions` does.
+Several decisions can have one place. A nested pattern is tested by several. When the compiler tests the arms with a tree of switches, those switches are at the `match`, and any other test is at the part of the pattern that it tests, as each test is when the compiler tries the arms one after another. Code that runs on each way out of a block is written once and lowered once for each way. So a place doesn't name a decision: its number in `decisions` does.
 
 Some have no place, or none of these fields.
 
-- **A method that a derive made**, such as the `clone` of `#[derive(Clone)]`. Nobody wrote its statements, so its decisions have a `from` and no `at`. The function's own `at` is the type that derives it.
+- **A method that the compiler writes for a type**, such as the `clone` of `#[derive(Clone)]`, or the `drop` of a type in the Rust dialect, which can be dropped with no derive. Nobody wrote its statements, so its decisions have a `from` and no `at`. The function's own `at` is the type's. A derive that is a macro, such as `Debug`, writes its methods as any macro call does, so they and their decisions are at the derive's name.
+- **A function that a library writes beside an item**, as `std` writes the allocator's functions beside a program's `main`. Its `at` is that item's.
 - **A function that the compiler builds in**, whose name is `generated_` and a hash. It has no typed body, so it has no `at`, and its decisions have none of the three fields. The library that defines `Drop` has these, and one of them has a decision.
-- **A closure and the parts of an `async fn`** are written in another function, and have that function's `at`. Their decisions have their own.
+- **A closure and the parts of an `async fn`** are written in another item, such as a function or a static, and have that item's `at`. Their decisions have their own.
 
 To find the places, the step checks an item again and lowers nothing, as the `theorem` step does to place a proof's claims. It does so only for an item that has a decision, or that a function with one is written in, and takes the place of any other function from the text of its item. Checking again is most of what the option costs.
 
@@ -114,7 +119,7 @@ rattle interpret --crate-name app --output app.outcome --record-paths app.taken.
 
 The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. Only the interpreter records, and only when it is asked to. The run is the same with the record as without it, and a compiled program has no code for it.
 
-`--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted.
+`--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
 
 The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `crate` whose `main` ran, the `limit` of that run, and these.
 
@@ -134,13 +139,13 @@ Each function has these.
 | `cut` | Each path that a call was on when the run ended: its `start`, the `choices` that it had made by then, and a `count`. It has no `end`. |
 | `unlisted` | How many times the run took a path that the limit left out of `taken` or of `cut` |
 
-A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short. Its choices are the first ones of some of the dump's paths, and that call ran none of those to its end, though another call may have. The function that the panic or the exit is in ends its path at that call, as `"diverges"`.
+A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short, unless that path has ended at a call that never returns, as `"diverges"`, or at an `Abort`, as `"abort"`. A panic is a call of a function that never returns, such as `std::rt::panic`, and so is each call that the panic makes on its way to the abort. So those calls and the one that panics have ended their paths, and a call further out is cut short if the function that it called may return. A cut path's choices are the first ones of some of the dump's paths, and that call ran none of those to its end, though another call may have.
 
-Two calls that have not returned are on no path. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.
+Two calls that have not returned are on no path at all. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.
 
 To read the two together:
 
-- **A function's path coverage** is how many of the dump's `paths` are in the record's `taken`. A function that the record doesn't have was never called. If the dump only counts a function's paths, the record still says which ones the run took, up to its own limit.
+- **A function's path coverage** is how many of the dump's `paths` are in the record's `taken`. A function that the record doesn't have ran no step: no call of it took a path. If the dump only counts a function's paths, the record still says which ones the run took, up to its own limit.
 - **Its branch coverage** is how many arms have a count in `arms`, out of the dump's `branches`.
 - **The counts add up.** Where nothing is `cut` or `unlisted`, a function's `calls` are the counts of its paths that start at the entry or at a label, and an arm's count is that of the paths that take it. The one call that starts no path is a `poll` of a coroutine that has finished: it aborts before it reaches a label, so such a function's `calls` are that many more.
 - **A taken path is one that the dump lists**, if the dump lists the function's paths. The dump leaves out the paths that the MIR shows no run to take, and those that take an arm that starts with `Unreachable`. Such an arm is for the values that an exhaustive `match` leaves out, which are none of its type's, and the step faults where a program reads a value that is none of its type's, before any switch on it. So even a program that isn't proved doesn't take one: its call's path is cut where it read the value.
@@ -157,7 +162,7 @@ To read the two together:
 
 `src/run.rt` goes through a body once, in written order, and keeps how many paths reach the next statement. A decision gives that number to each arm that a path can take, and adds up what comes out of them. An exit adds its number to its block's end, or ends its paths at its loop's top. This is enough because every jump but the one to a loop's top goes forward. A loop starts paths only if a path reaches its next round, and those may reach the next round of another loop, so the count repeats until it finds no more such loops. That is one pass for a function with no loop that comes round, and two for most others.
 
-To list the paths it goes through the body once for each, taking the arms that a list of choices names. The next path's choices are the last one's with the last arm that can change moved on to the next that a path can take, as a mileage counter turns. The count and the list come from the same pass, and the step fails if they disagree.
+To list the paths it goes through the body once for each, taking the arms that a list of choices names. The next path's choices are the last one's with the last arm that can change moved on to the next that a path can take, as a mileage counter turns. The count and the list come from the same code, and the step fails if they disagree.
 
 The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 

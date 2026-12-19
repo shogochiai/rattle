@@ -26,7 +26,7 @@ step codegen-interface core "$core"
 below=(--interface core.interface --codegen-interface core.codegen-interface)
 
 # The dump names a file as the command line does, so the sources are compiled from here.
-cp "$here/shapes.rt" "$here"/spots/*.rt .
+cp "$here/shapes.rt" "$here"/spots/*.rt "$here"/spots/*.rs .
 
 step mir shapes "${below[@]}" shapes.rt
 mv shapes.mir plain.mir
@@ -36,8 +36,8 @@ diff -u "$here/shapes.json" shapes.json
 # The MIR is the same with the dump as without it.
 cmp plain.mir shapes.mir
 
-# Where each decision is written: in a macro's call or in what the call passes on, in another file,
-# and nowhere for a method that a derive made.
+# Where each decision is written: in a macro's call or in what the call passes on, in another file or
+# in a static, and nowhere for a method that a derive made. `spots.rt` says why each is where it is.
 step mir spots "${below[@]}" --dump-paths spots.json spots.rt
 diff -u "$here/spots/spots.json" spots.json
 
@@ -53,6 +53,11 @@ diff <(counts shapes.json) <(counts counted.json)
 echo 'pub fn broken() -> u8 { missing }' > broken.rt
 ! step mir shapes "${below[@]}" --dump-paths shapes.json broken.rt 2> errors || exit 1
 [[ ! -e shapes.json ]]
+
+# A dump that can't be written fails the step, but only after it has written the MIR.
+! step mir shapes "${below[@]}" --dump-paths missing/shapes.json shapes.rt 2> errors || exit 1
+grep -qF "can't write missing/shapes.json" errors
+cmp plain.mir shapes.mir
 
 refuses 'only `mir` takes `--dump-paths`' interface shapes --dump-paths shapes.json "$here/shapes.rt"
 refuses '`--dump-paths-limit` needs `--dump-paths`' mir shapes --dump-paths-limit 8 "$here/shapes.rt"

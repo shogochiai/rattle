@@ -99,7 +99,7 @@ for source in $(find tests/programs -name main.rt | sort); do
     echo "ok       $name: $(head -1 "$out.$first.plain") $(sed -n 's/.*"totals":\(.*\)}$/\1/p' "$out.$first.taken.json")"
   else
     failed=$((failed + 1))
-    echo "FAILED   $name: see $out.log"
+    echo "FAILED   $name: see $out.log and $out.coverage"
   fi
 done
 echo "passed $passed, failed $failed, differing $differing, skipped $((not_alone + not_run))" \

@@ -12,7 +12,8 @@
 #           below    interfaces and contracts of every crate below TARGET (not their theorems)
 #           trial    TARGET's `theorem --trial`: prints the open goals, writes no theorem (bazel/dev.bzl's form)
 #           full     TARGET's contracts, theorem and typing: what TARGET_test checks (`test -s NAME.typing`)
-#   OPTION  goes to the trial, e.g. --only run::impl-Run (a path prefix), --no-callees
+#   OPTION  goes to the trial, e.g. --only run-impl-Run (a prefix of the prover's names: the path in the crate, with - for
+#           ::, so run::impl-Run::... is run-impl-Run-...), --no-callees
 #
 # DRY=yes prints each command in place of running it, and removes no output. THREADS defaults to the processors.
 # A step is skipped when its output is there, so remove WORK/NAME.* after editing a crate below TARGET.
@@ -116,20 +117,25 @@ library_word() {
 }
 own_library() { if is_library "$1"; then name "$1"; fi; }
 
+declare -A compiled=()
 compile_steps() {   # as bootstrap/steps.sh's source_step, but written by this compiler: its files name its source hash
   local crate=$1 out=$work/$(name "$1")
+  # print goes through every mode, and says each command once.
+  [ -z "${compiled[$crate]:-}" ] || return 0
+  compiled[$crate]=1
   mapfile -t given < <(interfaces "$crate" always)
   [ -s "$out.interface" ] || run "$rattle" interface --library-crates core,os,access,heap,global,alloc,std \
     --crate-name "$(name "$crate")" --output "$out.interface" "${given[@]}" "$(root "$crate")"
   [ -s "$out.codegen-interface" ] || run "$rattle" codegen-interface --library-crates core,os,access,heap,global,alloc,std \
     --crate-name "$(name "$crate")" --output "$out.codegen-interface" "${given[@]}" "$(root "$crate")"
 }
-contracts_step() {
+contracts_step() {   # CRATE [again]: again runs it even where its output is there, which full removes first
   local crate=$1 out=$work/$(name "$1").contracts
   mapfile -t given < <(interfaces "$crate" rules; contracts_read "$crate"; specs_words --antt "$crate")
   mapfile -t library < <(library_word "$(library_below "$crate")")
-  [ -s "$out" ] || run "$rattle" contracts --crate-name "$(name "$crate")" "${library[@]}" --output "$out" --threads "$threads" \
-    "${logic[@]}" --checked-logic "$checked" "${given[@]}" --untracked "$(root "$crate")"
+  [ -s "$out" ] && [ "${2:-}" != again ] ||
+    run "$rattle" contracts --crate-name "$(name "$crate")" "${library[@]}" --output "$out" --threads "$threads" \
+      "${logic[@]}" --checked-logic "$checked" "${given[@]}" --untracked "$(root "$crate")"
 }
 
 if [ "$mode" = below ] || [ "$mode" = print ]; then
@@ -157,7 +163,7 @@ if [ "$mode" = full ] || [ "$mode" = print ]; then
   compile_steps "$target"
   # Not when the commands are only printed.
   [ "${DRY:-}" = yes ] || rm -rf "$out".{contracts,theorem,typing}{,.cache} "$out".contracts.{below,layouts,records}
-  contracts_step "$target"
+  contracts_step "$target" again
   mapfile -t given < <(interfaces "$target" rules; contracts_read "$target"; echo --contracts; echo "$out.contracts"; proofs_words "$target")
   run "$rattle" theorem --crate-name "$(name "$target")" "${own_library_words[@]}" --output "$out.theorem" --threads "$threads" \
     "${logic[@]}" --checked-logic "$checked" "${given[@]}" --untracked "$(root "$target")"

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Many calls with one decision each.
+
+fn fib(n: u32) -> u32 {
+    if n < 2 { n } else { fib(n - 1).wrapping_add(fib(n - 2)) }
+}
+
+pub fn main() -> u8 {
+    (fib(24) % 256) as u8
+}

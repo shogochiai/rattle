@@ -1,0 +1,28 @@
+Dump the paths through a crate's MIR, and record the ones that a run takes
+
+`rattle mir --dump-paths FILE.json` also writes what a test of every path
+would have to cover: each function's decisions, its loops, how many paths
+it has in the sense of Ball and Larus, and the paths themselves if they are
+few. It marks the arms that the MIR shows no run of a proved program can
+take, and says where in the source each decision is written, what it is
+made of, and the macro calls that it is in.
+`rattle interpret --record-paths FILE.json` writes which of those paths and
+arms a run took, in the same numbers, so the two files together say what
+the run covered.
+
+The new crate `compiler/mir/paths` counts and lists the paths of a body,
+and keeps the record. MIR has no spans, so the `mir` step checks the items
+that have decisions again, up to their typed bodies, and keeps a function's
+places only where they agree with the decisions of its MIR. The
+interpreter's `Frame` tells the record what each step did, only in a run
+that records. The MIR is the same with the dump as without it, a run is the
+same with the record as without it, and a compiled program has no code for
+the record.
+
+The proofs of `mir_paths`, `interpreter` and `cli` check, run a step at a
+time outside Bazel. Those of `compiler/cli/rattle`, whose `main.rt` and
+`interpret.rt` changed in a few lines, were not run. `cli` allows
+`places::of_unit` what it allows `steps`, as both call `Pool::map`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Bdc8FphVupG9TFJWLcw6AP

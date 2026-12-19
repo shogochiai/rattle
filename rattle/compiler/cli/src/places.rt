@@ -5,8 +5,8 @@
 //! MIR has no spans, and a build keeps no typed body. So this checks an item again, as the `theorem`
 //! step does, and reads the sites of its typed bodies. Lowering makes a decision only of a few kinds of
 //! statement, and it writes them in the order of the body's points. `Dump::add` leaves a function's
-//! places out unless they fit its decisions, so a change to lowering can't make the dump name a wrong
-//! place.
+//! places out unless they fit its decisions in number and kind, so a change to lowering that adds or
+//! removes a decision can't shift them.
 //!
 //! Checking again is most of what this costs, so only the items that have a decision to place are
 //! checked. The others have just the place of their own header, which their text gives.
@@ -25,20 +25,31 @@ use std::collections::{HashMap, HashSet};
 #[unconfined]
 pub fn of_unit(session: &Session, unit: &Unit, pool: &Pool) -> HashMap<ItemId, Source> {
     // A function's name is its path, so what is written inside it has a longer one.
-    let (mut named, mut deciding) = (HashMap::new(), HashSet::new());
+    let (mut functions, mut deciding, mut homes) = (HashSet::new(), HashSet::new(), Vec::new());
     for function in unit.functions() {
         let name = function.name().as_str();
-        named.insert(name, function.id());
+        functions.insert(function.id());
         if Chart::new(&function.item().get()).decisions() != 0 {
             add_with_outer(&mut deciding, name);
+            homes.push(written_around(session, function.id(), name));
         }
     }
 
-    // A closure's decisions are in the typed bodies of the function that it is written in.
+    // A closure's decisions are in the typed bodies of the item that it is written in. That is mostly
+    // a function, but a static's closure has one in MIR and the static has none.
     let mut ids = Vec::new();
     for function in unit.functions() {
         if deciding.contains(function.name().as_str()) {
             ids.push(function.id());
+        }
+    }
+    let mut more = HashSet::new();
+    for home in homes {
+        if let Some(id) = home
+            && !functions.contains(&id)
+            && more.insert(id)
+        {
+            ids.push(id);
         }
     }
     // The code of such an item has another id than the item, so the unit doesn't name the item.
@@ -58,7 +69,8 @@ pub fn of_unit(session: &Session, unit: &Unit, pool: &Pool) -> HashMap<ItemId, S
     for function in unit.functions() {
         let id = function.id();
         if !all.contains_key(&id)
-            && let Some(at) = of_header_around(session, &named, function.name().as_str())
+            && let Some(around) = written_around(session, id, function.name().as_str())
+            && let Some(at) = of_header(session, around)
         {
             all.insert(id, Source { at: Some(at), decisions: Vec::new() });
         }
@@ -77,21 +89,30 @@ fn add_with_outer<'a>(names: &mut HashSet<&'a str>, mut name: &'a str) {
     }
 }
 
-/// Where the function with this name starts, or else the nearest function that it is written inside:
-/// a closure and the parts of an `async fn` are no items of their own.
-fn of_header_around(
-    session: &Session,
-    named: &HashMap<&str, ItemId>,
-    mut name: &str,
-) -> Option<String> {
+/// The innermost item of the source that the function with this id and name is, or is written inside:
+/// a closure and the parts of an `async fn` are no items of their own. The path that names a function
+/// goes through the items that it is written inside, whatever their kind.
+fn written_around(session: &Session, mut id: ItemId, mut name: &str) -> Option<ItemId> {
     loop {
-        if let Some(id) = named.get(name)
-            && let Some(at) = of_header(session, *id)
-        {
-            return Some(at);
+        if session.written(id).is_some() {
+            return Some(id);
         }
         name = name.rsplit_once("::")?.0;
+        id = id_of(name);
     }
+}
+
+/// The id of the item that a path names, which is its hash.
+fn id_of(path: &str) -> ItemId {
+    let Some((first, mut rest)) = path.split_once("::") else {
+        return ItemId::root(path);
+    };
+    let mut id = ItemId::root(first);
+    while let Some((name, after)) = rest.split_once("::") {
+        id = id.child(name);
+        rest = after;
+    }
+    id.child(rest)
 }
 
 /// Where the item with this id starts, if there is one.
@@ -263,19 +284,19 @@ impl<'a> Here<'a> {
 
     /// Where the item starts, after its attributes.
     fn item(self, span: Span) -> Option<String> {
-        let source = self.source()?;
+        let source = self.source(self.file)?;
         self.outside(render::header_of(source, span), &mut Vec::new())
     }
 
-    /// The text of the file that the item is written in.
-    fn source(self) -> Option<&'a SourceFile> {
+    /// The text of a module's file, or of an expansion.
+    fn source(self, file: ItemId) -> Option<&'a SourceFile> {
         for module in self.session.modules() {
-            if module.id() == self.file {
+            if module.id() == file {
                 return Some(module.source());
             }
         }
         for expansion in self.session.expansions() {
-            if expansion.id == self.file {
+            if expansion.id == file {
                 return Some(expansion.file.source());
             }
         }
@@ -291,6 +312,13 @@ impl<'a> Here<'a> {
             if it.id == file {
                 span = out_of(it, span, calls);
                 file = it.parent;
+                // What no call in the item led to, such as what a library writes beside `main`, is at
+                // the whole item. Its place is then where the item starts, after its attributes.
+                if span == it.span
+                    && let Some(source) = self.source(file)
+                {
+                    span = render::header_of(source, span);
+                }
             }
         }
         for module in self.session.modules() {

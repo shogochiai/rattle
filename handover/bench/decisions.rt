@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A tight loop of decisions with few calls: the Collatz steps of the numbers below a bound.
+
+fn steps(start: u64) -> u64 {
+    let mut n = start;
+    let mut count = 0u64;
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        count += 1;
+    }
+    count
+}
+
+pub fn main() -> u8 {
+    let mut total = 0u64;
+    let mut n = 1u64;
+    while n < 3000 {
+        total += steps(n);
+        n += 1;
+    }
+    (total % 256) as u8
+}

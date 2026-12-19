@@ -15,6 +15,9 @@
                       位置の無い分岐は「(no place)」にまとめる）
   --json FILE         集計を JSON でも書く
   --strict            整合性の警告が 1 つでもあれば終了コード 1
+  --root-not-dumped   記録が、ダンプを渡さないクレートの実行のものだと言う（テストを選んで走らせる
+                      ハーネスのように）。言わなければ、記録の `crate`（`main` を走らせたクレート）のダンプが
+                      無いこと、そのクレートの関数がダンプに無いことを警告する（別のプログラムのダンプの取り違え）
   --leave-out END...  この終わり方のパスを分母からも分子からも外す。例: `--leave-out diverges abort` で
                       panic や exit に入るパスを数えない（panic しないと証明された関数なら、それらは到達不能）
 
@@ -239,6 +242,7 @@ def main():
     parser.add_argument("--files", action="store_true")
     parser.add_argument("--json", metavar="FILE")
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--root-not-dumped", action="store_true")
     parser.add_argument("--leave-out", nargs="+", default=[], metavar="END",
                         choices=["return", "repeat", "abort", "diverges"])
     options = parser.parse_args()
@@ -251,11 +255,13 @@ def main():
 
     functions = {}
     order = []
+    dumped = set()
     for path in options.dump:
         with open(path) as file:
             dump = json.load(file)
         if dump["version"] != 1:
             sys.exit(f"error: {path} has version {dump['version']}, and this reads version 1")
+        dumped.add(dump["crate"])
         for function in dump["functions"]:
             if options.only and not any(function["name"].startswith(prefix) for prefix in options.only):
                 continue
@@ -284,6 +290,15 @@ def main():
             taken.setdefault(function["id"], Taken(function["name"])).add(function, warn)
         if record["functions"] and inside == 0 and not options.only:
             warn(f"{path}: none of its functions are in the dumps; is it a record of the programs that they are of?")
+        # The crate whose `main` ran is the one whose dump is easiest to mix up, as the libraries' are the same.
+        if not options.only and not options.root_not_dumped:
+            own = record["crate"] + "::"
+            missing = [f["name"] for f in record["functions"] if f["name"].startswith(own) and f["id"] not in functions]
+            if record["crate"] not in dumped:
+                warn(f"{path}: it is a record of a run of {record['crate']}, and no dump is of {record['crate']}")
+            elif missing:
+                warn(f"{path}: {len(missing)} functions of {record['crate']}, such as {missing[0]}, are in none of "
+                     f"the dumps; is the dump of {record['crate']} of the program that ran?")
 
     crates = {}
     results = []
@@ -306,6 +321,7 @@ def main():
         total["branches"] += result["branches"]
         total["branches_taken"] += result["branches_taken"]
         total["cut"] += result["cut"]
+        total["cut_at_least"] = total.get("cut_at_least", False) or (result["cut"] and result["paths_at_least"])
         total["off_list"] += len(result["off_list"])
         total["at_least"] += 1 if result["paths_at_least"] else 0
         total["reached_unreachable"] += result["reached_unreachable"]
@@ -334,8 +350,10 @@ def main():
             print(f"  {total['unlisted_functions']} functions have more paths than their dump lists; "
                   f"the runs took {total['paths_unchecked']} paths through them, which are in neither number above")
         if total["cut"]:
-            print(f"  {total['cut']} calls were cut short by the end of a run; a path that one was on counts "
-                  f"only if another call ran it to its end")
+            # A path that the record's limit left out of `cut` is only in `unlisted`, with the rest that it left out.
+            at_least = "at least " if total["cut_at_least"] else ""
+            print(f"  {at_least}{total['cut']} calls were cut short by the end of a run; a path that one was on "
+                  f"counts only if another call ran it to its end")
         for dumped_in, count in total["dumped_in"].items():
             print(f"  {count} of these functions are from the dump of {dumped_in}")
         if total["off_list"]:

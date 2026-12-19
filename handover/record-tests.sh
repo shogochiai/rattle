@@ -23,7 +23,8 @@
 #   3. テストごとにハーネスを mir にかけ、interpret --record-paths で走らせる（WORK/run/ID.*）。
 #      合否は run_tests.sh と同じ決まり: 結果の 1 行目が `returned 50` なら合格、`returned 52` は
 #      「このハーネスにそのテストは無い」なので io 付きのハーネスでやり直す。`panics` のテストは
-#      `aborted: UserAbort` で、標準エラーに期待したメッセージがあれば合格
+#      `aborted: UserAbort` で、panic のメッセージ（標準エラーの最後の `panicked: ` か `panicked at 位置:` の
+#      行より後。run_tests.sh の has_message をそのまま写した）に期待した文があれば合格
 #   4. 全テストの記録を coverage.py で足し合わせ、
 #        WORK/coverage.txt        テスト無しでビルドした CRATE（OF があればそのクレートたち）のダンプに対する
 #                                 カバレッジ（未到達の分岐とパスの一覧つき）
@@ -84,9 +85,16 @@ for it in $(crates library/std) $(crates "$crate"); do
   [ "$it" = "$crate" ] || [[ " ${mirs[*]} " == *" $below/$(name "$it").mir "* ]] || mirs+=("$below/$(name "$it").mir")
 done
 
-# has_text HEX FILE: whether the file has the text that the hexadecimal digits spell.
-has_text() {
-  [ -z "$1" ] || grep -qaF -- "$(printf '%b' "$(sed 's/../\\x&/g' <<< "$1")")" "$2"
+# The rule of rattle/bazel/run_tests.sh, copied from it, with the errors' file as an argument:
+# has_message HEX FILE: whether the panic's message has the text that the hexadecimal digits spell. It follows the last
+# "panicked: " or "panicked at LOCATION:" that starts a line, or else the first one.
+hexadecimal() { od -An -v -tx1 | tr -d '\n'; }
+has_message() {
+  local all start message
+  all=" 0a$(hexadecimal < "$2")"
+  start="$(printf panicked | hexadecimal)( 3a 20|$(printf ' at ' | hexadecimal)( 0[^a]| [^0].)* 3a 0a)"
+  message=$(sed -nE "s/.* 0a$start//p; t; s/$start/:/; s/.*://p" <<< "${all% 0a}")
+  [[ $message == *"$(sed 's/../ &/g' <<< "$1")"* ]]
 }
 
 passed=0 failed=0
@@ -113,7 +121,7 @@ while read -r id test expected text; do
   done
   case $expected:$first in
     ":returned 50") reason= ;;
-    "panics:aborted: UserAbort") has_text "$text" "$out.stderr" && reason= || reason="panicked without the expected message" ;;
+    "panics:aborted: UserAbort") has_message "$text" "$out.stderr" && reason= || reason="panicked without the expected message" ;;
     *) reason=${first:-no outcome; see $out.stderr} ;;
   esac
   if [ -z "$reason" ]; then
@@ -138,8 +146,9 @@ for it in ${OF:-$name}; do
   [ -s "$below/$it.json" ] || { echo "error: there is no crate $it below $crate" >&2; exit 2; }
   counted+=("$below/$it.json")
 done
-python3 "$here/coverage.py" --dump "${counted[@]}" --record "${records[@]}" --missed --files > "$work/coverage.txt" 2> "$work/coverage.log"
-python3 "$here/coverage.py" --dump "$tested.json" --record "${records[@]}" --functions --strict > "$work/coverage.tests.txt" 2>> "$work/coverage.log" ||
+# The records are of runs of the harness, which has no dump here.
+python3 "$here/coverage.py" --dump "${counted[@]}" --record "${records[@]}" --missed --files --root-not-dumped > "$work/coverage.txt" 2> "$work/coverage.log"
+python3 "$here/coverage.py" --dump "$tested.json" --record "${records[@]}" --functions --strict --root-not-dumped > "$work/coverage.tests.txt" 2>> "$work/coverage.log" ||
   echo "warning: the records and the dump of the build with tests disagree; see $work/coverage.log"
 echo "${OF:-$name}, as built without tests ($work/coverage.txt):"
 totals "$work/coverage.txt"

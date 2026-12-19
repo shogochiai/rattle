@@ -177,7 +177,8 @@ case $phase in
     run "$stage/front.sh"
     # None of them has an item that the lists allow the reference to skip. `skipped` lists the skips of every batch in
     # the folder, and after a `finish` those of the other run's batches too, so only the ones translated here count.
-    here_skipped=$(awk 'NR == FNR { start[NR] = $1; end[NR] = $2; n = NR; next }
+    [ -s "$work/delta.batches" ] || { echo "error: no batch of the changed crates was translated" >&2; exit 1; }
+    here_skipped=$(awk 'FILENAME == ARGV[1] { start[FNR] = $1; end[FNR] = $2; n = FNR; next }
       { for (i = 1; i <= n; i++) if ($2 >= start[i] && $2 < end[i]) { print; next } }' "$work/delta.batches" "$work/skipped")
     [ -z "$here_skipped" ] || { echo "error: the reference front end skipped these items:" >&2; echo "$here_skipped" >&2; exit 1; }
     echo "front: the changed crates went through"

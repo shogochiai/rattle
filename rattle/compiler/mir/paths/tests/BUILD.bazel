@@ -10,6 +10,7 @@ logic_test(
         "shapes.json",
         "shapes.rt",
         "spots/inner.rt",
+        "spots/rusty.rs",
         "spots/spots.json",
         "spots/spots.rt",
         "//library/core:core_files",

@@ -131,24 +131,30 @@ pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         )),
         Err(errors) => Err(errors),
     };
-    if let Some(path) = arguments.paths_output {
-        if let Ok((unit, _)) = &mir {
-            write_paths(arguments, &session, unit, path, pool)?;
-        }
+    // The dump needs the session, which writing the MIR ends. It is written after the MIR, so that a dump
+    // that can't be written leaves the MIR as the step without it would.
+    let mut paths = None;
+    if let Some(path) = arguments.paths_output
+        && let Ok((unit, _)) = &mir
+    {
+        paths = Some((path, paths_of(arguments, &session, unit, pool)?));
     }
-    finish(arguments, session, mir)
+    finish(arguments, session, mir)?;
+    match paths {
+        Some((path, dump)) => disk::write(path, dump.as_bytes()),
+        None => Ok(()),
+    }
 }
 
-/// Writes what `--dump-paths` asks for: the decisions and the paths of each function, and where the
-/// typed bodies say that they are written.
+/// What `--dump-paths` asks for: the decisions and the paths of each function, and where the typed
+/// bodies say that they are written.
 #[unconfined]
-fn write_paths(
+fn paths_of(
     arguments: &Arguments<'_>,
     session: &Session,
     unit: &Unit,
-    path: &str,
     pool: &Pool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let sources = places::of_unit(session, unit, pool);
     let mut dump = Dump::new(arguments.crate_name, arguments.paths_limit());
     for function in unit.functions() {
@@ -159,7 +165,7 @@ fn write_paths(
             ));
         }
     }
-    disk::write(path, dump.finish().as_bytes())
+    Ok(dump.finish())
 }
 
 #[unconfined]
