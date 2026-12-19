@@ -22,6 +22,9 @@ source bootstrap/steps.sh
 folder=build/dumppaths
 jobs_limit=${JOBS:-2}
 mkdir -p "$folder"
+# The link step would write over the compiler that is running it.
+[ "$given" != "$(realpath -m "$folder/bootstrap")" ] ||
+  { echo "error: $given is the file that this writes; give a copy of it" >&2; exit 2; }
 
 for crate in compiler/backend/abi/tables/listings compiler/proving/logic-hashes; do
   [ -e "build/$crate/src/lib.rt" ] || install -D -m 644 "$pristine/build/$crate/src/lib.rt" "build/$crate/src/lib.rt"

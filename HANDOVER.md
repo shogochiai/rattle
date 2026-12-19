@@ -77,7 +77,7 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
   - `src/json.rt`: 文字列エスケープなど。
   - `README.md`: パスの定義と JSON の書式。
   - `proofs/Lib.antt`、`specs/Lib.antt`、`specs/Allows.antt`: 他の小クレートと同じ最小構成。
-  - `tests/`: `logic_test` 用の `paths.sh`、`shapes.rt`（期待値 `shapes.json` は未作成）。
+  - `tests/`: `logic_test` 用の `paths.sh`、`shapes.rt`、期待値 `shapes.json`（実機の出力。手計算と一致）。
 - 登録: `rattle/compiler/BUILD.bazel` の `proved` と `lemmas_test` の `data`、`rattle/RELATED_WORK.md`。
 - **パスの定義**: Ball–Larus の非巡回パス。始点は関数入口（コルーチンなら各ラベル）と、
   「次の周回に届くパスがあるループ」の先頭。終点は `return` / `abort` / `diverges`（戻らない呼び出し）/
@@ -122,35 +122,52 @@ handover/stage1.sh   # ステージ 1。rattle/build/stage1/bootstrap ができ�
 - Bazel は入っていない。`bootstrap.sh` と `bootstrap/steps.sh` は Bazel 無しで動く。
 - `rattle/build/` は `.gitignore` 済み。
 
-### 素の木と、変更入りの木
+### いちばん簡単な道（新しい環境で最初から）
 
-変更の無い木（`anthropics/rattle` の素のクローン。この作業では `/home/user/anthropics/rattle`）で
-ステージ 1 を回し、変更入りの木（このリポジトリ）はその成果物を使い回す。ブートストラップの順で
-`mir_paths` は 75 番目（`driver` の次、`cli` の前）なので、74 番目までの出力は両方の木で同じになる。
+```sh
+handover/env.sh && handover/stage0.sh && handover/stage1.sh   # 約 4 時間。rattle/build/stage1/bootstrap
+handover/rebuild.sh rattle/build/stage1/bootstrap             # 18 分。rattle/build/dumppaths/bootstrap（第 2 世代、速い）
+RATTLE=$PWD/rattle/build/dumppaths/bootstrap bash rattle/compiler/mir/paths/tests/paths.sh /tmp/paths-test   # 30 秒
+handover/dump-all.sh rattle/build/dumppaths/bootstrap         # 2 分半。全 77 クレートのダンプと検査
+```
+
+`stage1.sh` はこの木の `bootstrap.sh` のステージ 1 で、参照フロントエンド（AnTT で書かれた別実装）が
+コンパイラを最初のバイナリにする。`rebuild.sh` は、すでにあるコンパイラにこの木をクレートごとにコンパイルさせて
+リンクする（入力のハッシュが同じステップは飛ばす）。
+
+ソースを直したあとの繰り返しは `rebuild.sh` だけでよい（数分）。ただし、渡すコンパイラと出力先が同じファイルに
+ならないよう、写しを渡す。
+
+```sh
+cp rattle/build/dumppaths/bootstrap /tmp/given && handover/rebuild.sh /tmp/given
+```
+
+この作業では、第 2 世代のコンパイラでもう一度 `rebuild.sh` をかけた第 3 世代が、第 2 世代と
+バイト単位で同じになることを確かめた（ブートストラップの不動点。4 分）。
+
+### この作業で実際にやった道（素の木の成果物の使い回し）
+
+引き継ぎには要らないが、記録として残す。変更の無い木（`anthropics/rattle` の素のクローン。この作業では
+`/home/user/anthropics/rattle`）でステージ 1 を先に回し始めていたので、変更入りの木はその成果物を使い回した。
+ブートストラップの順で `mir_paths` は 75 番目（`driver` の次、`cli` の前）なので、74 番目までの出力は
+両方の木で同じになる（ソースハッシュのクレートだけ別）。
 
 ```sh
 P=/home/user/anthropics/rattle/rattle          # 素の木の rattle フォルダ
 handover/delta-stage1.sh $P prepare   # 素の木の名前解決が driver まで済んだら。作業フォルダとキャッシュを写す
-handover/delta-stage1.sh $P front     # 変更したクレートだけ、構文・名前解決・MIR を参照フロントエンドに通す（数分）
+handover/delta-stage1.sh $P front     # 変更したクレートだけ、構文・名前解決・MIR を参照フロントエンドに通す（8 分）
 handover/delta-stage1.sh $P redo      # ソースを直したら。変更したクレートの出力を消す（そのあと front）
-handover/delta-stage1.sh $P finish    # 素の木の MIR が全部済んだら。取り込んで組み立て、build/stage1/bootstrap を作る
+handover/delta-stage1.sh $P finish    # 素の木の MIR が全部済んだら。取り込んで組み立てる（54 分）
 ```
 
 `front` が通れば「参照フロントエンドは新しいコードを受理する」と言える（スキップされた項目があれば失敗する）。
-`finish` でできる `rattle/build/stage1/bootstrap` が、`--dumppaths` を持つ最初のコンパイラ。
-
-もう一つの道は、できあがったコンパイラ（素のステージ 1 でよい）に変更入りの木をクレートごとに
-コンパイルさせること。本物のフロントエンドが新しいコードを受理するかは、これで分かる。
-
-```sh
-handover/rebuild.sh $P/build/stage1/bootstrap compiler/mir/paths:mir_paths   # 新クレートまで（15 クレート）
-handover/rebuild.sh $P/build/stage1/bootstrap                                # 全部（77 クレート）とリンク
-```
+素の木のほうは MIR が済んだ時点で止めた（素の木のバイナリは要らないので、組み立てを省いた）。
 
 ### 出力の検査
 
 ```sh
 python3 handover/check_dump.py FILE.json...   # ダンプの中の、別々に計算した値どうしを突き合わせる
+handover/dump-all.sh COMPILER                  # コンパイラ自身の全クレートをダンプして、上の検査にかける
 ```
 
 ## 7. 利用者の元メモとの違い（報告用）
