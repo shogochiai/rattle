@@ -1,0 +1,89 @@
+{"version":1,"crate":"spots","limit":256,"functions":[
+{"name":"spots::waits::future::impl-Future::poll","id":"614ff5a66392ab53","entry":"resume","at":"spots.rt:134:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:136:5","from":"branch"},{"kind":"cond","arms":2,"always":1,"at":"spots.rt:139:5","from":"resume"},{"kind":"switch","arms":2,"keys":[["0"]],"at":"spots.rt:139:5","from":"poll"},{"kind":"cond","arms":2,"at":"spots.rt:134:50","from":"drop"}],"loops":0,"repeating":[],"labels":[0,1],"arms":8,"branches":7,"paths":9,"ends":{"return":9,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["label",0],"choices":[[0,0],[1,1],[2,0]],"end":["return"]},
+ {"start":["label",0],"choices":[[0,0],[1,1],[2,1],[3,0]],"end":["return"]},
+ {"start":["label",0],"choices":[[0,0],[1,1],[2,1],[3,1]],"end":["return"]},
+ {"start":["label",0],"choices":[[0,1],[1,1],[2,0]],"end":["return"]},
+ {"start":["label",0],"choices":[[0,1],[1,1],[2,1],[3,0]],"end":["return"]},
+ {"start":["label",0],"choices":[[0,1],[1,1],[2,1],[3,1]],"end":["return"]},
+ {"start":["label",1],"choices":[[2,0]],"end":["return"]},
+ {"start":["label",1],"choices":[[2,1],[3,0]],"end":["return"]},
+ {"start":["label",1],"choices":[[2,1],[3,1]],"end":["return"]}]},
+{"name":"spots::waits::future::impl-Future::finish","id":"43fd5ce5151103ed","entry":"start","at":"spots.rt:134:1","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::waits::future::impl-Drop::drop","id":"addc927199809931","entry":"start","at":"spots.rt:134:1","decisions":[{"kind":"switch","arms":3,"keys":[["0"],["1"]],"at":"spots.rt:134:1","from":"state"},{"kind":"cond","arms":2,"at":"spots.rt:139:5","from":"drop"}],"loops":0,"repeating":[],"labels":[],"arms":5,"branches":5,"paths":4,"ends":{"return":4,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1],[1,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,2]],"end":["return"]}]},
+{"name":"spots::waits","id":"c1df969e7ead19e0","entry":"start","at":"spots.rt:134:1","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::Shape::impl-PartialEq::eq","id":"480f69866fe79d5d","entry":"start","at":"spots.rt:45:1","decisions":[{"kind":"cond","arms":2,"from":"branch"},{"kind":"switch","arms":2,"keys":[["1"]],"from":"switch"},{"kind":"cond","arms":2,"from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":6,"branches":6,"paths":4,"ends":{"return":4,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0],[1,0],[2,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,0],[2,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::Shape::impl-Clone::clone","id":"501475e0389b0fca","entry":"start","at":"spots.rt:45:1","decisions":[{"kind":"switch","arms":3,"keys":[["0"],["1"]],"unreachable":[2],"from":"switch"}],"loops":0,"repeating":[],"labels":[],"arms":3,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::Shape::impl-Drop::drop","id":"abe2b8a46b09c16a","entry":"start","at":"spots.rt:45:1","decisions":[{"kind":"switch","arms":3,"keys":[["0"],["1"]],"unreachable":[2],"from":"switch"}],"loops":0,"repeating":[],"labels":[],"arms":3,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::Pause::impl-Drop::drop","id":"34c618aec3eadb51","entry":"start","at":"spots.rt:114:1","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::impl-Drop-for-Held::drop","id":"91a428c533875918","entry":"start","at":"spots.rt:55:5","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::consume","id":"3214bb8f3c53c030","entry":"start","at":"spots.rt:58:1","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::both","id":"053bd85e6de699f1","entry":"start","at":"spots.rt:63:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:64:8","from":"branch"},{"kind":"cond","arms":2,"at":"spots.rt:64:13","from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":4,"branches":4,"paths":3,"ends":{"return":3,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0],[1,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::inside","id":"14a1149511a11880","entry":"start","at":"spots.rt:69:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:70:12","from":"branch","macros":["check","positive"]},{"kind":"cond","arms":2,"at":"spots.rt:70:28","from":"branch","macros":["check"]},{"kind":"switch","arms":2,"keys":[["1","2","3"]],"at":"spots.rt:71:13","from":"switch","macros":["assert","matches"]},{"kind":"cond","arms":2,"at":"spots.rt:71:5","from":"branch","macros":["assert"]}],"loops":0,"repeating":[],"labels":[],"arms":8,"branches":8,"paths":6,"ends":{"return":4,"repeat":0,"abort":0,"diverges":2,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0],[1,0],[2,0],[3,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,0],[2,0],[3,1]],"end":["diverges"]},
+ {"start":["entry"],"choices":[[0,0],[1,0],[2,1],[3,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,0],[2,1],[3,1]],"end":["diverges"]},
+ {"start":["entry"],"choices":[[0,0],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::wide","id":"8711a0c76262427d","entry":"start","at":"spots.rt:76:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:77:15","from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::kept","id":"473b8d95f22f0fb0","entry":"start","at":"spots.rt:81:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:83:5","from":"branch"},{"kind":"cond","arms":2,"at":"spots.rt:81:43","from":"drop"}],"loops":0,"repeating":[],"labels":[],"arms":4,"branches":4,"paths":4,"ends":{"return":4,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0],[1,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1],[1,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1],[1,1]],"end":["return"]}]},
+{"name":"spots::total","id":"5b916e709b622398","entry":"start","at":"spots.rt:90:1","decisions":[{"kind":"switch","arms":3,"keys":[["1"],["0"]],"unreachable":[2],"at":"spots.rt:91:19","from":"switch"},{"kind":"cond","arms":2,"at":"spots.rt:92:14","from":"branch"}],"loops":1,"repeating":[0],"labels":[],"arms":5,"branches":4,"paths":5,"ends":{"return":3,"repeat":2,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0],[1,0]],"end":["repeat",0]},
+ {"start":["entry"],"choices":[[0,0],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]},
+ {"start":["loop",0],"choices":[[1,0]],"end":["repeat",0]},
+ {"start":["loop",0],"choices":[[1,1]],"end":["return"]}]},
+{"name":"spots::through","id":"6ab6f65ede9fda21","entry":"start","at":"spots.rt:99:1","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::through::closure-1::Fn::call","id":"8e3287e0708f09ef","entry":"start","at":"spots.rt:99:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:100:25","from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::pair","id":"9e50fc373feba2e0","entry":"start","at":"spots.rt:105:1","decisions":[{"kind":"switch","arms":3,"keys":[["1"],["0"]],"unreachable":[2],"at":"spots.rt:106:5","from":"switch"},{"kind":"switch","arms":3,"keys":[["1"],["0"]],"unreachable":[2],"at":"spots.rt:106:5","from":"switch"},{"kind":"switch","arms":3,"keys":[["1"],["0"]],"unreachable":[2],"at":"spots.rt:106:5","from":"switch"}],"loops":0,"repeating":[],"labels":[],"arms":9,"branches":6,"paths":4,"ends":{"return":4,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0],[1,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,0],[1,1]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1],[2,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1],[2,1]],"end":["return"]}]},
+{"name":"spots::impl-Future-for-Pause::poll","id":"62c11ed31a017f97","entry":"start","at":"spots.rt:121:5","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:122:9","from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::impl-Future-for-Pause::finish","id":"c2d9434fb3744059","entry":"start","at":"spots.rt:129:5","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::main","id":"0a86f04a2134d8b3","entry":"start","at":"spots.rt:143:1","decisions":[],"loops":0,"repeating":[],"labels":[],"arms":0,"branches":0,"paths":1,"ends":{"return":1,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[],"end":["return"]}]},
+{"name":"spots::inner::small","id":"42eea91d9f1fbe9a","entry":"start","at":"./inner.rt:4:1","decisions":[{"kind":"cond","arms":2,"at":"./inner.rt:5:5","from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::first","id":"b41fbda2251d9f3c","entry":"start","at":"spots.rt:27:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:27:1","from":"branch","macros":["each","make_sign"]}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},
+{"name":"spots::second","id":"c96407de6ba439d8","entry":"start","at":"spots.rt:27:1","decisions":[{"kind":"cond","arms":2,"at":"spots.rt:27:1","from":"branch","macros":["each","make_sign"]}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"listed":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"]},
+ {"start":["entry"],"choices":[[0,1]],"end":["return"]}]}
+],"totals":{"functions":24,"decisions":30,"placed":25,"arms":67,"branches":60,"paths":63,"ends":{"return":59,"repeat":2,"abort":0,"diverges":2,"unreachable":0,"fault":0},"unlisted":0}}

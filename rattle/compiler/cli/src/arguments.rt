@@ -93,8 +93,9 @@ options:
   --record-paths FILE       where the interpret step also writes, as JSON, the paths that the run
                             took through each function, in the numbers that --dump-paths gives
   --record-paths-limit COUNT
-                            how many different paths --record-paths lists for a function; it only
-                            counts the times that the run took any other (default: 256)
+                            how many different paths --record-paths lists for a function as taken,
+                            and how many as cut short; it only counts the times that the run took
+                            any other (default: 256)
 
 options of build, object and verdict, which by default make a dev build. That specializes generic
 code, inlines small functions and allocates registers, and compiles quickly:
@@ -390,6 +391,12 @@ impl<'a> Arguments<'a> {
         if arguments.record_limit.is_some() && arguments.record_output.is_none() {
             return Err(String::from("error: `--record-paths-limit` needs `--record-paths`"));
         }
+        // With `--if-io-tests` a program may run no step, and so write no record.
+        if arguments.record_output.is_some() && !arguments.if_io_tests.is_empty() {
+            return Err(String::from(
+                "error: a step takes only one of `--record-paths` and `--if-io-tests`",
+            ));
+        }
         arguments.check_image()?;
         arguments.check_processor()?;
         arguments.check_mir()?;
@@ -567,7 +574,8 @@ impl<'a> Arguments<'a> {
         self.paths_limit.unwrap_or(DEFAULT_LISTED_PATHS)
     }
 
-    /// How many of the paths that a run took through a function `--record-paths` lists.
+    /// How many of the paths that a run took through a function `--record-paths` lists as taken,
+    /// and how many as cut short.
     pub fn record_limit(&self) -> u64 {
         self.record_limit.unwrap_or(DEFAULT_RECORDED_PATHS)
     }

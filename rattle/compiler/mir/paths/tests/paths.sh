@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 
-# Checks what `mir --dump-paths` writes for a crate with one function of each shape. It runs no code that the compiler emits.
+# Checks what `mir --dump-paths` writes for a crate with one function of each shape, and for one with a
+# decision at each kind of place. It runs no code that the compiler emits.
 set -euo pipefail
 
 rattle=$(realpath -s "$RATTLE")
@@ -24,16 +25,24 @@ step interface core "$core"
 step codegen-interface core "$core"
 below=(--interface core.interface --codegen-interface core.codegen-interface)
 
-step mir shapes "${below[@]}" "$here/shapes.rt"
+# The dump names a file as the command line does, so the sources are compiled from here.
+cp "$here/shapes.rt" "$here"/spots/*.rt .
+
+step mir shapes "${below[@]}" shapes.rt
 mv shapes.mir plain.mir
-step mir shapes "${below[@]}" --dump-paths shapes.json "$here/shapes.rt"
+step mir shapes "${below[@]}" --dump-paths shapes.json shapes.rt
 diff -u "$here/shapes.json" shapes.json
 
 # The MIR is the same with the dump as without it.
 cmp plain.mir shapes.mir
 
+# Where each decision is written: in a macro's call or in what the call passes on, in another file,
+# and nowhere for a method that a derive made.
+step mir spots "${below[@]}" --dump-paths spots.json spots.rt
+diff -u "$here/spots/spots.json" spots.json
+
 # Over the limit, a function's paths are only counted. No count depends on the limit.
-step mir shapes "${below[@]}" --dump-paths counted.json --dump-paths-limit 0 "$here/shapes.rt"
+step mir shapes "${below[@]}" --dump-paths counted.json --dump-paths-limit 0 shapes.rt
 ! grep -q '"listed":\[' counted.json || exit 1
 counts() {
     sed -E 's/,"listed":.*//; s/"limit":[0-9]+//; s/"unlisted":[0-9]+//' "$1" | grep -v '^ '

@@ -9,6 +9,9 @@ logic_test(
     data = [
         "shapes.json",
         "shapes.rt",
+        "spots/inner.rt",
+        "spots/spots.json",
+        "spots/spots.rt",
         "//library/core:core_files",
     ],
     program = "paths.sh",
@@ -21,6 +24,9 @@ logic_test(
     data = [
         "falls.json",
         "falls.rt",
+        "spins.rt",
+        "turns.json",
+        "turns.rt",
         "walks.json",
         "walks.rt",
         "//library/core:core_files",

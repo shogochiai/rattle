@@ -7,7 +7,7 @@ use crate::arguments::{Arguments, has_name};
 use crate::disk::Summed;
 use crate::header::Kind;
 use crate::stored::{self, Input};
-use crate::{disk, messages, render};
+use crate::{disk, messages, places, render};
 use base::{ItemId, Name};
 use codegen::{BuildError, Unit};
 use driver::{Diagnostic, Loaded, Session, Tests};
@@ -133,19 +133,27 @@ pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     };
     if let Some(path) = arguments.paths_output {
         if let Ok((unit, _)) = &mir {
-            write_paths(arguments, unit, path)?;
+            write_paths(arguments, &session, unit, path, pool)?;
         }
     }
     finish(arguments, session, mir)
 }
 
-/// Writes what `--dump-paths` asks for: the decisions and the paths of each function.
+/// Writes what `--dump-paths` asks for: the decisions and the paths of each function, and where the
+/// typed bodies say that they are written.
 #[unconfined]
-fn write_paths(arguments: &Arguments<'_>, unit: &Unit, path: &str) -> Result<(), String> {
+fn write_paths(
+    arguments: &Arguments<'_>,
+    session: &Session,
+    unit: &Unit,
+    path: &str,
+    pool: &Pool,
+) -> Result<(), String> {
+    let sources = places::of_unit(session, unit, pool);
     let mut dump = Dump::new(arguments.crate_name, arguments.paths_limit());
     for function in unit.functions() {
-        let name = function.name().as_str();
-        if !dump.add(function.id(), name, function.item()) {
+        let (id, name) = (function.id(), function.name().as_str());
+        if !dump.add(id, name, function.item(), sources.get(&id)) {
             return Err(format!(
                 "error: internal: `--dump-paths` lists other paths in `{name}` than it counts"
             ));

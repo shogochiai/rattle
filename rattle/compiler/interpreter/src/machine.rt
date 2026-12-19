@@ -89,7 +89,12 @@ impl<'a> Machine<'a> {
 
     /// Runs as `run` does, and also gives the paths that the run took. `limit` is how many
     /// different ones the record lists for a function.
-    pub(crate) fn run_recording(mut self, entry: ItemId, arguments: &[u128], limit: u64) -> (Run, Taken)
+    pub(crate) fn run_recording(
+        mut self,
+        entry: ItemId,
+        arguments: &[u128],
+        limit: u64,
+    ) -> (Run, Taken)
         requires { self.threads ≡ [] }
     {
         self.evaluator.taken = Some(Taken::new(limit));

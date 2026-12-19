@@ -1,6 +1,6 @@
 # The paths through a crate's MIR
 
-`rattle mir --dump-paths FILE.json` also writes what a test of every path would have to cover: each function's decisions, how many paths it has, and the paths themselves if they are few. It reads only the MIR that the step writes anyway, so it changes nothing else. `rattle interpret --record-paths FILE.json` writes which of those paths a run took, in the same numbers, so the two files together say what the run covered.
+`rattle mir --dump-paths FILE.json` also writes what a test of every path would have to cover: each function's decisions, how many paths it has, the paths themselves if they are few, and where in the source each decision is written. The decisions and the paths are read from the MIR that the step writes anyway, and nothing else that the step writes changes. `rattle interpret --record-paths FILE.json` writes which of those paths a run took, in the same numbers, so the two files together say what the run covered.
 
 ```sh
 rattle mir --crate-name app --interface core.interface --output app.mir --dump-paths app.json app.rt
@@ -43,7 +43,7 @@ The file is one JSON object. Each function is on a line of its own, and so is ea
 | `crate` | The crate's name |
 | `limit` | The `--dump-paths-limit` |
 | `functions` | The functions, in the order of the MIR file |
-| `totals` | The sums of `decisions`, `arms`, `branches`, `paths` and `ends` over the functions, how many `functions` there are, and how many of them are `unlisted` |
+| `totals` | The sums of `decisions`, `arms`, `branches`, `paths` and `ends` over the functions, how many `functions` there are, how many of them are `unlisted`, and how many of the decisions are `placed`, which is to have an `at` |
 
 Each function has these.
 
@@ -52,7 +52,8 @@ Each function has these.
 | `name` | Its path, such as `app::shapes::area` or `app::impl-Shape-for-Square::area`. A closure's is like `app::run::closure-1::Fn::call`, and the `poll` of an `async fn` like `app::fetch::future::impl-Future::poll`. |
 | `id` | The hash of that path, which the compiler's other files name it by, as 16 hex digits |
 | `entry` | `"start"`, or `"resume"` for a coroutine |
-| `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; and `unreachable`, `always` and `dead` as above, where they apply. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
+| `at` | Where the item starts that the function is written in, as `path:line:column`. [Below](#where-a-decision-is-written) says which functions have none. |
+| `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; `unreachable`, `always` and `dead` as above, where they apply; and `at`, `from` and `macros` as below, where they are known. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
 | `loops` | How many loops it has |
 | `repeating` | The loops that have a next round, and so start paths |
 | `labels` | A coroutine's labels that start paths, in the order of the body |
@@ -74,6 +75,35 @@ The paths of one start are together, in the order of their choices. The starts c
 
 A `"fault"` is a body that ends with no return, or an exit that names no block or loop. The compiler writes neither, so its count is 0.
 
+## Where a decision is written
+
+MIR has no spans, so these fields come from the function's typed body, which has one for each statement. Lowering makes a decision of few kinds of statement, and writes them in the body's order. The dump has them only for a function whose typed body gives as many decisions as its MIR has, each of the same kind, so a decision never has the place of another.
+
+| Field | Meaning |
+|---|---|
+| `at` | Where the statement starts, as an error says it: the file, the line and the column, like `src/shapes.rt:12:8`. The file is named as the command line names the crate's root, and a module's file as the root's folder leads to it. Lines and columns count from 1, and a column counts characters. |
+| `from` | What the decision is made of, which is one of the words below |
+| `macros` | Each macro call that the statement is in, the outermost first. What a macro's rules wrote is at the outermost call, and what a call passed on is where that call has it, as for an error. |
+
+| `from` | The decision | Its place |
+|---|---|---|
+| `"branch"` | A condition that the function tests: that of an `if` or a `while`, each operand of `&&` and `\|\|`, a guard, the range of a `for` that counts, or a test that a pattern makes | The condition, or the `if` or `while` if it is the whole condition |
+| `"switch"` | A `match`, or what chooses as one does: an `if let`, a `?`, a `for` over an iterator | The `match`, the pattern, the `?` expression or the iterator |
+| `"drop"` | Whether a value is still there to drop, where only some of the ways to that point moved it out. The source spells no test, and a test suite can still take both arms. | The `{` or the `}` of the block that the value lasts to the end of, or what drops it sooner: a `return`, a `?`, a `break` or a `continue`, or an assignment that replaces it |
+| `"resume"` | At an `.await`, the way in for a call of `poll` that goes on from there. It is the `Cond` on a constant that has `"always"`. | The `.await` expression |
+| `"poll"` | At an `.await`, whether what it waits for is ready | The same |
+| `"state"` | In a future's `drop`, where the future had stopped | The `async fn` |
+
+Several decisions can have one place. A nested pattern is tested by several, which are all at its `match`, and code that runs on each way out of a block is written once and lowered once for each way. So a place doesn't name a decision: its number in `decisions` does.
+
+Some have no place, or none of these fields.
+
+- **A method that a derive made**, such as the `clone` of `#[derive(Clone)]`. Nobody wrote its statements, so its decisions have a `from` and no `at`. The function's own `at` is the type that derives it.
+- **A function that the compiler builds in**, whose name is `generated_` and a hash. It has no typed body, so it has no `at`, and its decisions have none of the three fields. The library that defines `Drop` has these, and one of them has a decision.
+- **A closure and the parts of an `async fn`** are written in another function, and have that function's `at`. Their decisions have their own.
+
+To find the places, the step checks an item again and lowers nothing, as the `theorem` step does to place a proof's claims. It does so only for an item that has a decision, or that a function with one is written in, and takes the place of any other function from the text of its item. Checking again is most of what the option costs.
+
 ## What a run took
 
 `rattle interpret --record-paths FILE.json` also writes the paths that the run took. The step runs the same MIR that the dump reads, and numbers each function's decisions, loops and labels as the dump does. So a path in the record is one of the dump's, by its function's `id` and its own `start`, `choices` and `end`.
@@ -84,13 +114,13 @@ rattle interpret --crate-name app --output app.outcome --record-paths app.taken.
 
 The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. Only the interpreter records, and only when it is asked to. The run is the same with the record as without it, and a compiled program has no code for it.
 
-`--record-paths-limit COUNT` sets how many different paths the record lists for a function. The default is 256. Any other path that the run takes there is only counted.
+`--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted.
 
-The file is one JSON object like the dump, with each function and each path on a line of its own. It has the dump's `version`, `crate` and `limit`, and these.
+The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `crate` whose `main` ran, the `limit` of that run, and these.
 
 | Field | Meaning |
 |---|---|
-| `functions` | The functions that the run called, in the order of their first calls. One that it never called is not there. |
+| `functions` | The functions that the run called, in the order of their first calls. One that it never called is not there. A call counts from the first step that it runs, so neither is one that the run ended before any step of. |
 | `totals` | How many `functions` the run called and how many `calls` it made, how many arms it took at least once (`branches`), how many different `paths` and `cut` paths the record lists, and the sum of `unlisted` |
 
 Each function has these.
@@ -98,26 +128,28 @@ Each function has these.
 | Field | Meaning |
 |---|---|
 | `name`, `id` | As in the dump |
-| `calls` | How many times the run called it. Each `poll` of a coroutine is a call. |
+| `calls` | How many times the run called it. Each `poll` of a coroutine is a call, and so is one of a coroutine that has finished, which aborts before it reaches a label. |
 | `arms` | For each decision, how many times the run took each of its arms |
 | `taken` | Each path that the run took to its end, in the order that it first did: the path's `start`, `choices` and `end` as in the dump, and the `count` of the times |
 | `cut` | Each path that a call was on when the run ended: its `start`, the `choices` that it had made by then, and a `count`. It has no `end`. |
 | `unlisted` | How many times the run took a path that the limit left out of `taken` or of `cut` |
 
-A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short. Its choices are the first ones of some of the dump's paths, and the run covered none of those. The function that the panic or the exit is in ends its path at that call, as `"diverges"`.
+A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short. Its choices are the first ones of some of the dump's paths, and that call ran none of those to its end, though another call may have. The function that the panic or the exit is in ends its path at that call, as `"diverges"`.
+
+Two calls that have not returned are on no path. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.
 
 To read the two together:
 
 - **A function's path coverage** is how many of the dump's `paths` are in the record's `taken`. A function that the record doesn't have was never called. If the dump only counts a function's paths, the record still says which ones the run took, up to its own limit.
 - **Its branch coverage** is how many arms have a count in `arms`, out of the dump's `branches`.
-- **The counts add up.** Where nothing is `cut` or `unlisted`, a function's `calls` are the counts of its paths that start at the entry or at a label, and an arm's count is that of the paths that take it.
-- **A taken path that the dump doesn't list** takes an arm that starts with `Unreachable`. The dump leaves those out because no run of a crate whose proofs check takes one, but the step also runs programs that aren't proved, and such a run ends there.
+- **The counts add up.** Where nothing is `cut` or `unlisted`, a function's `calls` are the counts of its paths that start at the entry or at a label, and an arm's count is that of the paths that take it. The one call that starts no path is a `poll` of a coroutine that has finished: it aborts before it reaches a label, so such a function's `calls` are that many more.
+- **A taken path is one that the dump lists**, if the dump lists the function's paths. The dump leaves out the paths that the MIR shows no run to take, and those that take an arm that starts with `Unreachable`. Such an arm is for the values that an exhaustive `match` leaves out, which are none of its type's, and the step faults where a program reads a value that is none of its type's, before any switch on it. So even a program that isn't proved doesn't take one: its call's path is cut where it read the value.
 
 ## What is missing
 
-- **Places in the source.** MIR has no spans. The typed bodies that it is lowered from have one for each statement, and `Session::try_typed_bodies` gives them, so a dump from there could say where each decision is. Their decisions are not the same as these: a drop that depends on a flag is one statement there and a `Cond` here.
+- **The places of loops and ends.** Only a function and its decisions have a place. A path's start at a loop and its end are numbers and words, with no place of their own.
 - **Contracts.** The dump doesn't know which functions may panic, or what a `requires` rules out. It marks only what the MIR itself shows to be unreachable.
-- **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So a record of a test needs a way to tell the step which function to run.
+- **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So a record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
 - **The paths that a compiled program takes.** Only the interpreter records. Code that a pass adds to each arm could count too, but `tools/profile` says why the compiler has no counting mode.
 - **Paths across calls.** Each function's paths are its own.
 
@@ -126,5 +158,7 @@ To read the two together:
 `src/run.rt` goes through a body once, in written order, and keeps how many paths reach the next statement. A decision gives that number to each arm that a path can take, and adds up what comes out of them. An exit adds its number to its block's end, or ends its paths at its loop's top. This is enough because every jump but the one to a loop's top goes forward. A loop starts paths only if a path reaches its next round, and those may reach the next round of another loop, so the count repeats until it finds no more such loops. That is one pass for a function with no loop that comes round, and two for most others.
 
 To list the paths it goes through the body once for each, taking the arms that a list of choices names. The next path's choices are the last one's with the last arm that can change moved on to the next that a path can take, as a mileage counter turns. The count and the list come from the same pass, and the step fails if they disagree.
+
+The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 
 `src/chart.rt` numbers a function's bodies in that same order for the record, and says of each statement which decision, loop or inner body it is. `src/taken.rt` keeps, for each call, the body that it is in and the path that it is on, and counts the paths as they end. The interpreter's `Frame` tells it what each step did: it went into a body, took an arm, went round a loop, or reached an end.

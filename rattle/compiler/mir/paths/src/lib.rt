@@ -12,13 +12,16 @@ mod json;
 mod never;
 mod run;
 mod taken;
+mod written;
 
 pub use crate::chart::{Chart, Mark};
 pub use crate::run::{End, Start};
 pub use crate::taken::{Taken, Trail};
+pub use crate::written::{Source, Whence, Written};
 
 use crate::json::{push_count, push_index, push_indices, push_string};
 use crate::run::{Choice, Decision, Ends, Found, Run};
+use crate::written::{fits, push_written};
 use base::ItemId;
 use mir::{Entry, Function, PackedFunction};
 use std::mem::replace;
@@ -35,6 +38,8 @@ pub struct Dump {
     run: Run,
     functions: u64,
     decisions: u64,
+    /// The decisions that have a place.
+    placed: u64,
     arms: u64,
     branches: u64,
     ends: Ends,
@@ -56,6 +61,7 @@ impl Dump {
             run: Run::new(),
             functions: 0,
             decisions: 0,
+            placed: 0,
             arms: 0,
             branches: 0,
             ends: Ends::none(),
@@ -63,11 +69,23 @@ impl Dump {
         }
     }
 
-    /// Adds a function. This gives `false` if it lists another number of paths than it counted,
-    /// which only a bug here would cause. The dump is then of no use.
-    pub fn add(&mut self, id: ItemId, name: &str, function: &PackedFunction) -> bool {
+    /// Adds a function, with what its typed body says of where it is written, if that is known. This
+    /// gives `false` if it lists another number of paths than it counted, which only a bug here would
+    /// cause. The dump is then of no use.
+    pub fn add(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &PackedFunction,
+        source: Option<&Source>,
+    ) -> bool {
         let function = function.get();
         self.run.count(&function);
+        // What doesn't fit the decisions says nothing of them.
+        let written = match source {
+            Some(it) if fits(&it.decisions, &self.run.found.decisions) => it.decisions.as_slice(),
+            _ => &[],
+        };
 
         if self.functions != 0 {
             self.text.push(',');
@@ -80,14 +98,20 @@ impl Dump {
         } else {
             ",\"entry\":\"start\""
         });
+        if let Some(Source { at: Some(at), .. }) = source {
+            self.text.push_str(",\"at\":");
+            push_string(&mut self.text, at);
+        }
 
         self.text.push_str(",\"decisions\":[");
-        let (mut arms, mut branches) = (0u64, 0u64);
+        let (mut arms, mut branches, mut placed) = (0u64, 0u64, 0u64);
         for (place, decision) in self.run.found.decisions.iter().enumerate() {
             if place != 0 {
                 self.text.push(',');
             }
-            push_decision(&mut self.text, decision);
+            if push_decision(&mut self.text, decision, written.get(place)) {
+                placed = placed.saturating_add(1);
+            }
             arms = arms.saturating_add(decision.arms as u64);
             branches = branches.saturating_add(branches_of(decision) as u64);
         }
@@ -120,6 +144,7 @@ impl Dump {
 
         self.functions = self.functions.saturating_add(1);
         self.decisions = self.decisions.saturating_add(self.run.found.decisions.len() as u64);
+        self.placed = self.placed.saturating_add(placed);
         self.arms = self.arms.saturating_add(arms);
         self.branches = self.branches.saturating_add(branches);
         self.ends.add_all(&ends);
@@ -132,6 +157,8 @@ impl Dump {
         push_count(&mut self.text, self.functions);
         self.text.push_str(",\"decisions\":");
         push_count(&mut self.text, self.decisions);
+        self.text.push_str(",\"placed\":");
+        push_count(&mut self.text, self.placed);
         self.text.push_str(",\"arms\":");
         push_count(&mut self.text, self.arms);
         self.text.push_str(",\"branches\":");
@@ -234,7 +261,8 @@ fn branches_of(decision: &Decision) -> usize {
     }
 }
 
-fn push_decision(out: &mut String, decision: &Decision) {
+/// It gives whether the decision has a place.
+fn push_decision(out: &mut String, decision: &Decision, written: Option<&Written>) -> bool {
     if decision.is_switch {
         out.push_str("{\"kind\":\"switch\",\"arms\":");
     } else {
@@ -272,7 +300,12 @@ fn push_decision(out: &mut String, decision: &Decision) {
     if decision.is_dead {
         out.push_str(",\"dead\":true");
     }
+    let is_placed = match written {
+        Some(it) => push_written(out, it),
+        None => false,
+    };
     out.push('}');
+    is_placed
 }
 
 fn push_ends(out: &mut String, ends: &Ends) {

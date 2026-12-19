@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where the functions of a crate's MIR and their decisions are written, for `--dump-paths`.
+//!
+//! MIR has no spans, and a build keeps no typed body. So this checks an item again, as the `theorem`
+//! step does, and reads the sites of its typed bodies. Lowering makes a decision only of a few kinds of
+//! statement, and it writes them in the order of the body's points. `Dump::add` leaves a function's
+//! places out unless they fit its decisions, so a change to lowering can't make the dump name a wrong
+//! place.
+//!
+//! Checking again is most of what this costs, so only the items that have a decision to place are
+//! checked. The others have just the place of their own header, which their text gives.
+
+use crate::render;
+use base::{ItemId, SourceFile, Span};
+use body::{Point, Ranged, Statement};
+use codegen::Unit;
+use driver::Session;
+use mir_paths::{Chart, Source, Whence, Written};
+use pool::Pool;
+use resolve::Expansion;
+use std::collections::{HashMap, HashSet};
+
+/// What the typed bodies say of the unit's functions, by the id that each function has in MIR.
+#[unconfined]
+pub fn of_unit(session: &Session, unit: &Unit, pool: &Pool) -> HashMap<ItemId, Source> {
+    // A function's name is its path, so what is written inside it has a longer one.
+    let (mut named, mut deciding) = (HashMap::new(), HashSet::new());
+    for function in unit.functions() {
+        let name = function.name().as_str();
+        named.insert(name, function.id());
+        if Chart::new(&function.item().get()).decisions() != 0 {
+            add_with_outer(&mut deciding, name);
+        }
+    }
+
+    // A closure's decisions are in the typed bodies of the function that it is written in.
+    let mut ids = Vec::new();
+    for function in unit.functions() {
+        if deciding.contains(function.name().as_str()) {
+            ids.push(function.id());
+        }
+    }
+    // The code of such an item has another id than the item, so the unit doesn't name the item.
+    for item in session.items().added() {
+        if item.defines().is_some() {
+            ids.push(item.id());
+        }
+    }
+
+    let mut all = HashMap::new();
+    for sources in pool.map(&ids, |id| of_item(session, *id)) {
+        for (id, source) in sources {
+            all.insert(id, source);
+        }
+    }
+    // The rest have no decision to place. One may still be written as an item, or inside one.
+    for function in unit.functions() {
+        let id = function.id();
+        if !all.contains_key(&id)
+            && let Some(at) = of_header_around(session, &named, function.name().as_str())
+        {
+            all.insert(id, Source { at: Some(at), decisions: Vec::new() });
+        }
+    }
+    all
+}
+
+/// Adds a function's name, and that of each thing that it is written inside.
+fn add_with_outer<'a>(names: &mut HashSet<&'a str>, mut name: &'a str) {
+    // The outer ones are there already if this one is.
+    while names.insert(name) {
+        match name.rsplit_once("::") {
+            Some((outer, _)) => name = outer,
+            None => return,
+        }
+    }
+}
+
+/// Where the function with this name starts, or else the nearest function that it is written inside:
+/// a closure and the parts of an `async fn` are no items of their own.
+fn of_header_around(
+    session: &Session,
+    named: &HashMap<&str, ItemId>,
+    mut name: &str,
+) -> Option<String> {
+    loop {
+        if let Some(id) = named.get(name)
+            && let Some(at) = of_header(session, *id)
+        {
+            return Some(at);
+        }
+        name = name.rsplit_once("::")?.0;
+    }
+}
+
+/// Where the item with this id starts, if there is one.
+fn of_header(session: &Session, id: ItemId) -> Option<String> {
+    let (file, item) = session.written(id)?;
+    let here = Here {
+        session,
+        file,
+        body: None,
+    };
+    here.item(item.span())
+}
+
+/// What one item's typed bodies say of the functions that they are lowered to. An id that isn't of an
+/// item with a body gives none: its function is a part of another item's body, or it is built in.
+fn of_item(session: &Session, id: ItemId) -> Vec<(ItemId, Source)> {
+    let mut all = Vec::new();
+    if session.items().find(id).is_none() {
+        return all;
+    }
+    let Ok(Some((typed, expansion))) = session.try_typed_bodies(id) else {
+        return all;
+    };
+    let Some((file, item)) = session.written(id) else {
+        return all;
+    };
+    let here = Here {
+        session,
+        file,
+        body: expansion.as_ref(),
+    };
+    let at = here.item(item.span());
+
+    for (id, body) in typed.bodies() {
+        let found = decided(body.ranged());
+        let Some(coroutine) = body.coroutine() else {
+            let decisions = here.written(&found, Part::Run);
+            all.push((session.items().in_mir(*id), Source { at: at.clone(), decisions }));
+            continue;
+        };
+
+        // The methods of the impls that name resolution makes for the future. Lowering gives the
+        // body to `poll`, and what canceling runs to `drop`, under one decision of where it stopped.
+        let future = id.child("future");
+        let poll = here.written(&found, Part::Run);
+        all.push((
+            future.child("impl-Future").child("poll"),
+            Source { at: at.clone(), decisions: poll },
+        ));
+        let mut dropped = vec![Written {
+            whence: Whence::State,
+            at: at.clone(),
+            macros: Vec::new(),
+        }];
+        dropped.append(&mut here.written(&found, Part::Unstarted));
+        dropped.append(&mut here.written(&found, Part::Stopped));
+        // A future that can't be canceled has no `drop`.
+        if !coroutine.is_linear() {
+            all.push((
+                future.child("impl-Drop").child("drop"),
+                Source { at: at.clone(), decisions: dropped },
+            ));
+        }
+        all.push((
+            future.child("impl-Future").child("finish"),
+            Source { at: at.clone(), decisions: Vec::new() },
+        ));
+        // What makes the future has the id of the function as it is written.
+        all.push((*id, Source { at: at.clone(), decisions: Vec::new() }));
+    }
+    all
+}
+
+/// The part of a typed body that a point is in. Lowering writes each to another place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// What the function runs. A future runs it in `poll`.
+    Run,
+    /// What a future's `drop` runs if the future never started.
+    Unstarted,
+    /// What it runs if the future stopped at an `.await`.
+    Stopped,
+}
+
+/// A statement that lowering makes a decision of.
+#[derive(Clone, Copy)]
+struct Decided {
+    part: Part,
+    whence: Whence,
+    span: Span,
+}
+
+/// Each decision that lowering makes of a body, in the order of the body's points. `Lowering.antt`
+/// makes one of a branch, of a switch and of the drop of a flagged place, and `Coroutines.antt` makes
+/// two of an `.await`.
+fn decided(body: Ranged<'_>) -> Vec<Decided> {
+    let mut found = Vec::new();
+    let run_end = body.body().end().index();
+    // Where the `on_cancel` body of the last `.await` ends. The points from there to this are in it.
+    let mut cancel_end = 0u32;
+    for index in 0..body.on_cancel().end().index() {
+        let point = Point::from_index(index);
+        let span = body.site(point).span();
+        let part = if index >= run_end {
+            Part::Unstarted
+        } else if index < cancel_end {
+            Part::Stopped
+        } else {
+            Part::Run
+        };
+        match body.statement(point) {
+            Statement::Branch(..) => found.push(Decided { part, whence: Whence::Branch, span }),
+            Statement::Switch(..) => found.push(Decided { part, whence: Whence::Switch, span }),
+            Statement::Drop(place, _) => {
+                if body.places().flag(*place).is_some() {
+                    found.push(Decided { part, whence: Whence::Drop, span });
+                }
+            }
+            Statement::Await(_, on_cancel) => {
+                found.push(Decided { part, whence: Whence::Resume, span });
+                found.push(Decided { part, whence: Whence::Poll, span });
+                cancel_end = on_cancel.end().index();
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The file that an item is written in, and the one that its body's spans are in.
+#[derive(Clone, Copy)]
+struct Here<'a> {
+    session: &'a Session,
+    /// A module, or an expansion outside the bodies.
+    file: ItemId,
+    /// The item with the macro calls of its body replaced, if it has any. The spans of its typed
+    /// bodies are then in this.
+    body: Option<&'a Expansion>,
+}
+
+impl<'a> Here<'a> {
+    /// The decisions of one part of a body, with where each is written.
+    fn written(self, found: &[Decided], part: Part) -> Vec<Written> {
+        let mut all = Vec::new();
+        for it in found {
+            if it.part == part {
+                let (at, macros) = self.statement(it.span);
+                all.push(Written { whence: it.whence, at, macros });
+            }
+        }
+        all
+    }
+
+    /// Where a statement of the body is, and each macro call that it is in, the outermost first.
+    fn statement(self, span: Span) -> (Option<String>, Vec<String>) {
+        let mut calls = Vec::new();
+        // Nobody wrote a derived method, and each of its sites has this span.
+        if span.start() == 0 && span.len() == 0 {
+            return (None, calls);
+        }
+        let span = match self.body {
+            Some(body) => out_of(body, span, &mut calls),
+            None => span,
+        };
+        let at = self.outside(span, &mut calls);
+        calls.reverse();
+        (at, calls)
+    }
+
+    /// Where the item starts, after its attributes.
+    fn item(self, span: Span) -> Option<String> {
+        let source = self.source()?;
+        self.outside(render::header_of(source, span), &mut Vec::new())
+    }
+
+    /// The text of the file that the item is written in.
+    fn source(self) -> Option<&'a SourceFile> {
+        for module in self.session.modules() {
+            if module.id() == self.file {
+                return Some(module.source());
+            }
+        }
+        for expansion in self.session.expansions() {
+            if expansion.id == self.file {
+                return Some(expansion.file.source());
+            }
+        }
+        None
+    }
+
+    /// Moves a span of the item's file out of each expansion, and says where it is in a module. It adds
+    /// the macro calls that it leaves, the innermost first.
+    fn outside(self, mut span: Span, calls: &mut Vec<String>) -> Option<String> {
+        let mut file = self.file;
+        // Each expansion comes after the one that it is in.
+        for it in self.session.expansions().iter().rev() {
+            if it.id == file {
+                span = out_of(it, span, calls);
+                file = it.parent;
+            }
+        }
+        for module in self.session.modules() {
+            if module.id() == file {
+                return Some(render::place(module.path(), module.source(), span));
+            }
+        }
+        None
+    }
+}
+
+/// Moves a span of an expansion to the file of the item that led to it, as an error is moved: what a
+/// macro's rules wrote is at the outermost call, and what a call passed on is where the item has it.
+/// This adds each macro call that wrote or passed on the span's start, the innermost first.
+fn out_of(expansion: &Expansion, span: Span, calls: &mut Vec<String>) -> Span {
+    // A call comes before any that it is inside.
+    for (name, wrote) in expansion.origins.macros() {
+        if matches!(span.start().checked_sub(wrote.start()), Some(offset) if offset < wrote.len()) {
+            calls.push(String::from(name.as_str()));
+        }
+    }
+    let in_item = expansion
+        .origins
+        .trace(expansion.file.file().input(), span)
+        .in_item;
+    Span::new(
+        expansion.span.start().saturating_add(in_item.start()),
+        in_item.len(),
+    )
+}

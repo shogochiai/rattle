@@ -83,8 +83,9 @@ impl Program {
     }
 
     /// Runs the program as `run` does, and also gives the paths that the run took through each
-    /// function that it called, in the numbers of `mir_paths`. The record lists at most `limit`
-    /// different paths for a function. A run is the same with and without its record.
+    /// function that it called, in the numbers of `mir_paths`. For a function, the record lists at
+    /// most `limit` different paths that a call took to their end, and as many that the end of the
+    /// run cut short. A run is the same with and without its record.
     pub fn run_recording(
         &self,
         entry: ItemId,
