@@ -14,12 +14,14 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 |---|---|
 | リポジトリ調査 | 済（3 節） |
 | 設計 | 済（4 節）。書式は `rattle/compiler/mir/paths/README.md` |
-| 実装 | 書き終えた。**まだ一度もコンパイルしていない**（ステージ 1 待ち） |
+| 実装 | 書き終えた |
 | アルゴリズムの検算 | 済。Python 模型を総当たりの参照実装と 27 万件の乱数で突き合わせて一致（5 節） |
 | ステージ 0（AnTT のビルド） | 済。4 コアで 16 分 |
-| ステージ 1（素の `bootstrap` コンパイラ） | 実行中。構文 5 分、名前解決 約 40 分、その後 MIR と組み立て |
-| 変更入りコンパイラのビルドと実機テスト | 未着手（6 節の手順） |
-| テストの期待値 `tests/shapes.json` | 未作成。実機の出力を手で検算してから置く |
+| 参照フロントエンド（ステージ 0）が新コードを受理するか | **済。** `mir_paths` と変更した `cli` を、スキップ無しで MIR まで通した（6 節の `delta-stage1.sh front`） |
+| ステージ 1（素の木の `bootstrap` コンパイラ） | 実行中。構文 5 分、名前解決 46 分、MIR 2679 バッチ（3 並列で毎分 70 前後）、その後に組み立て |
+| 変更入りの木のステージ 1（`--dumppaths` 付き `bootstrap`） | 素の木の MIR が済んだら `delta-stage1.sh finish` で作る |
+| 本物のフロントエンド（Rattle 製）が新コードを受理するか | 未確認。ステージ 1 のバイナリで `mir_paths` と `cli` をコンパイルして確かめる |
+| 実機テスト、期待値 `tests/shapes.json` | 未着手。実機の出力を手で検算してから置く |
 | コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（8 節） |
 
 ## 3. 調査でわかった重要事項
@@ -87,12 +89,41 @@ handover/stage0.sh   # AnTT をビルド。4 コアで 16 分
 handover/stage1.sh   # ステージ 1。rattle/build/stage1/bootstrap ができる。数時間
 ```
 
-- この作業をした環境は 4 コア / 15.7 GiB。`JOBS=3`（1 ジョブ最大 4 GiB）。スワップ 24G を足した。
+- この作業をした環境は 4 コア / 15.7 GiB。`JOBS=3`（1 ジョブ最大 4 GiB）。スワップ 24G を足したが、
+  ステージ 1 の間メモリは 2〜4 GiB しか使わず、スワップは使われなかった。
 - Bazel は入っていない。`bootstrap.sh` と `bootstrap/steps.sh` は Bazel 無しで動く。
 - `rattle/build/` は `.gitignore` 済み。
-- **変更の無い木**（`anthropics/rattle` の素のクローン）でステージ 1 を作り、そのバイナリで
-  **変更入りの木**の `compiler/cli/bootstrap` をクレートごとにコンパイルしてリンクする、という手順を
-  想定している（`handover/rebuild.sh` を参照。ステージ 1 ができてから書く）。
+
+### 素の木と、変更入りの木
+
+変更の無い木（`anthropics/rattle` の素のクローン。この作業では `/home/user/anthropics/rattle`）で
+ステージ 1 を回し、変更入りの木（このリポジトリ）はその成果物を使い回す。ブートストラップの順で
+`mir_paths` は 75 番目（`driver` の次、`cli` の前）なので、74 番目までの出力は両方の木で同じになる。
+
+```sh
+P=/home/user/anthropics/rattle/rattle          # 素の木の rattle フォルダ
+handover/delta-stage1.sh $P prepare   # 素の木の名前解決が driver まで済んだら。作業フォルダとキャッシュを写す
+handover/delta-stage1.sh $P front     # 変更したクレートだけ、構文・名前解決・MIR を参照フロントエンドに通す（数分）
+handover/delta-stage1.sh $P redo      # ソースを直したら。変更したクレートの出力を消す（そのあと front）
+handover/delta-stage1.sh $P finish    # 素の木の MIR が全部済んだら。取り込んで組み立て、build/stage1/bootstrap を作る
+```
+
+`front` が通れば「参照フロントエンドは新しいコードを受理する」と言える（スキップされた項目があれば失敗する）。
+`finish` でできる `rattle/build/stage1/bootstrap` が、`--dumppaths` を持つ最初のコンパイラ。
+
+もう一つの道は、できあがったコンパイラ（素のステージ 1 でよい）に変更入りの木をクレートごとに
+コンパイルさせること。本物のフロントエンドが新しいコードを受理するかは、これで分かる。
+
+```sh
+handover/rebuild.sh $P/build/stage1/bootstrap compiler/mir/paths:mir_paths   # 新クレートまで（15 クレート）
+handover/rebuild.sh $P/build/stage1/bootstrap                                # 全部（77 クレート）とリンク
+```
+
+### 出力の検査
+
+```sh
+python3 handover/check_dump.py FILE.json...   # ダンプの中の、別々に計算した値どうしを突き合わせる
+```
 
 ## 7. 利用者の元メモとの違い（報告用）
 
@@ -113,12 +144,24 @@ handover/stage1.sh   # ステージ 1。rattle/build/stage1/bootstrap ができ�
 
 ## 9. 次にやること
 
-1. ステージ 1 の完成を待つ（`handover/stage1.sh` は中断しても続きから再開する）。
-2. 変更入りコンパイラをビルドする。コンパイルエラーが出たら直す。
-3. `rattle/compiler/mir/paths/tests/shapes.rt` に `mir --dumppaths` をかけ、出力を手で検算して
+1. 素の木のステージ 1 の完成を待つ（`handover/stage1.sh` は中断しても続きから再開する）。
+2. `delta-stage1.sh finish` で変更入りのステージ 1 を作る。
+3. そのバイナリで `mir_paths` と `cli` をコンパイルし（`rebuild.sh`）、本物のフロントエンドのエラーを直す。
+4. `rattle/compiler/mir/paths/tests/shapes.rt` に `mir --dumppaths` をかけ、出力を手で検算して
    `shapes.json` として置く。`paths.sh` を通す。
-4. コンパイラ自身のクレート（`core`、`std`、`mir` など）にかけて、落ちないこと・数え上げと列挙が
-   合うことを確かめる。
-5. 参照フロントエンド（ステージ 0）が新しいコードを受け付けるか確かめる（`bootstrap.sh` が通るために必要）。
+5. コンパイラ自身のクレート（`core`、`std`、`mir` など）にかけて、落ちないこと・数え上げと列挙が
+   合うことを確かめる（`check_dump.py`）。
 6. 余力があれば: 関数ごとのソース位置（`Session::written`）、型付き本体からの分岐ごとの Span、
    `interpret` ステップでの実行時ヒット（分子）。
+
+## 10. 証明について分かっていること（未検証）
+
+- `mir_paths` は `#![never_panics]`。二項演算・添字・`unwrap`・縮小キャストを使わず、
+  `saturating_*` / `checked_*` / `.get()` だけで書いたので、ゴールは出ないはず。
+- 全関数が非 total なので、ループに尺度は要らない。不変条件のレコードも、既存コードの前例からは
+  要らない見込み。ただ `cli` の `render::printable`（`for it in s.chars()` の中で `it as u32`）だけは
+  `loop-it = λ now. Unit` というレコードを持っている。理由は突き止めていない（ループの要素そのものの
+  キャストが原因だろう、というのは推測）。同じ形だった `json.rt` は、キャストをループの外の関数に移した。
+- `specs/Allows.antt` は `("", allocations)`。`cli` 側の呼び出し元 `steps::write_paths` は
+  `#[unconfined]` で、`steps` は `unrestricted`。
+- どれも `bazel test //compiler/mir/paths:mir_paths_test //compiler/cli:cli_test` で確かめる必要がある。
