@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The few forms of JSON that the dump needs.
+
+/// Adds a string, with its quotes.
+pub(crate) fn push_string(out: &mut String, text: &str) {
+    out.push('"');
+    for it in text.chars() {
+        match it as u32 {
+            0x22 => out.push_str("\\\""),
+            0x5c => out.push_str("\\\\"),
+            0x0a => out.push_str("\\n"),
+            0..=0x1f => {
+                out.push_str("\\u");
+                out.push_str(&format!("{:04x}", it as u32));
+            }
+            _ => out.push(it),
+        }
+    }
+    out.push('"');
+}
+
+pub(crate) fn push_count(out: &mut String, count: u64) {
+    out.push_str(&format!("{count}"));
+}
+
+pub(crate) fn push_index(out: &mut String, index: usize) {
+    out.push_str(&format!("{index}"));
+}
+
+/// Adds a list of numbers, with its brackets.
+pub(crate) fn push_indices(out: &mut String, indices: &[usize]) {
+    out.push('[');
+    for (place, index) in indices.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        push_index(out, *index);
+    }
+    out.push(']');
+}

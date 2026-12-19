@@ -34,6 +34,7 @@ rattle_library(
         "//compiler/lemmas/goals:goal_lemmas",
         "//compiler/limits",
         "//compiler/lower",
+        "//compiler/mir/paths:mir_paths",
         "//compiler/pool",
         "//compiler/pool/parallel",
         "//compiler/resolve",

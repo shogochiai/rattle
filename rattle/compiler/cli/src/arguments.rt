@@ -55,6 +55,10 @@ options:
   --codegen-interface FILE  the codegen interface of a dependency
   --codegen-output FILE     where the interface step also writes the codegen interface
   --export-output FILE      where the bodies step also writes what `export` would
+  --dumppaths FILE          where the mir step also writes, as JSON, each function's decisions and
+                            the paths through it, which is what a test of every path has to cover
+  --dumppaths-limit COUNT   how many paths a function may have and still have them all listed;
+                            with more, --dumppaths only counts them (default: 256)
   --image FILE              what the system's linker made of the imports, foreign code and libc
   --axiom PATH              let a verdict with an --image take the contracts of the foreign
                             functions in a crate or MODULE::*, or of this one, as axioms
@@ -148,6 +152,9 @@ Linux refuses a size, all get --stack-size or less. An executable that runs out 
 starts, or of table space stops with SIGTRAP and no message, unless memory runs out first. If
 `ulimit -v` or `ulimit -d` is less than the table space, Linux kills it with SIGSEGV.";
 
+/// With more paths than this, a function's are counted but not listed.
+const DEFAULT_LISTED_PATHS: u64 = 256;
+
 #[derive(Clone, Copy)]
 pub enum Step {
     Build,
@@ -194,6 +201,8 @@ pub struct Arguments<'a> {
     pub codegen_interfaces: Vec<&'a str>,
     pub codegen_output: Option<&'a str>,
     pub export_output: Option<&'a str>,
+    pub paths_output: Option<&'a str>,
+    paths_limit: Option<u64>,
     pub image: Option<&'a str>,
     pub axioms: Vec<&'a str>,
     /// Their names have dots, unlike a foreign function's path.
@@ -251,6 +260,8 @@ impl<'a> Arguments<'a> {
             codegen_interfaces: Vec::new(),
             codegen_output: None,
             export_output: None,
+            paths_output: None,
+            paths_limit: None,
             image: None,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
@@ -345,6 +356,12 @@ impl<'a> Arguments<'a> {
         if arguments.codegen_output.is_some() && !matches!(arguments.step, Step::Interface) {
             return Err(String::from("error: only `interface` takes `--codegen-output`"));
         }
+        if arguments.paths_output.is_some() && !matches!(arguments.step, Step::Mir) {
+            return Err(String::from("error: only `mir` takes `--dumppaths`"));
+        }
+        if arguments.paths_limit.is_some() && arguments.paths_output.is_none() {
+            return Err(String::from("error: `--dumppaths-limit` needs `--dumppaths`"));
+        }
         if arguments.seed.is_some() && !matches!(arguments.step, Step::Interpret) {
             return Err(String::from("error: only `interpret` takes `--seed`"));
         }
@@ -423,7 +440,7 @@ impl<'a> Arguments<'a> {
 
     fn check_outputs(&self) -> Result<(), String> {
         let overwrites = |path: &str| format!("error: writing {path} would overwrite an input");
-        match self.codegen_output.or(self.export_output) {
+        match self.codegen_output.or(self.export_output).or(self.paths_output) {
             _ if self.may_read(self.output) => Err(overwrites(self.output)),
             Some(path) if self.may_read(path) => Err(overwrites(path)),
             Some(path) if path == self.output => Err(format!("error: both outputs are {path}")),
@@ -519,6 +536,11 @@ impl<'a> Arguments<'a> {
         self.level.unwrap_or(Level::Dev)
     }
 
+    /// How many paths a function may have for `--dumppaths` to list them.
+    pub fn paths_limit(&self) -> u64 {
+        self.paths_limit.unwrap_or(DEFAULT_LISTED_PATHS)
+    }
+
     /// Whether to tell of each function that a pass gave up on. A default build doesn't, and nor
     /// does the library's, which every user's first build runs.
     pub fn wants_notes(&self) -> bool {
@@ -593,6 +615,9 @@ impl<'a> Arguments<'a> {
             "--export-output" => return Err(format!("error: {value} doesn't end in `.rtg`")),
             "--codegen-output" if value.ends_with(".rtc") => self.codegen_output = Some(value),
             "--codegen-output" => return Err(format!("error: {value} doesn't end in `.rtc`")),
+            "--dumppaths" if value.ends_with(".json") => self.paths_output = Some(value),
+            "--dumppaths" => return Err(format!("error: {value} doesn't end in `.json`")),
+            "--dumppaths-limit" => self.paths_limit = Some(parse_amount(value)?),
             "--if-io-tests" => self.if_io_tests.push(value),
             "--image" => self.image = Some(value),
             "--axiom" if value.contains(".") => self.logic_axioms.push(value),
