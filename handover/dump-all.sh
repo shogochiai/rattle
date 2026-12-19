@@ -1,10 +1,10 @@
 #!/bin/bash
-# `--dumppaths` 付きのコンパイラで、コンパイラ自身の各クレートの MIR とパスのダンプを作る。
+# `--dump-paths` 付きのコンパイラで、コンパイラ自身の各クレートの MIR とパスのダンプを作る。
 #
 #   handover/dump-all.sh COMPILER [CRATE]
 #
 # COMPILER は rattle/build/stage1/bootstrap など。CRATE（既定は compiler/cli/bootstrap）とその下の
-# クレートを順に、interface、codegen-interface、mir --dumppaths にかけ、rattle/build/dumps に置く。
+# クレートを順に、interface、codegen-interface、mir --dump-paths にかけ、rattle/build/dumps に置く。
 # mir ステップは本体の型検査と借用検査もするので、新しいクレートを本物のフロントエンドが受理するかも
 # これで分かる。できている出力は飛ばす（ソースを直したら、そのクレート以降の出力を消すこと）。
 # JOBS は同時に走らせる mir ステップの数（既定 2）。インターフェースの 2 ステップは別に並べて走る。
@@ -29,7 +29,7 @@ dump() {
     dependency=$folder/$(name "$dependency")
     options+=(--interface "$dependency.interface" --codegen-interface "$dependency.codegen-interface")
   done
-  step "$compiler" "$folder" "$1" mir "${options[@]}" --dumppaths "$own.json" "$(root "$1")"
+  step "$compiler" "$folder" "$1" mir "${options[@]}" --dump-paths "$own.json" "$(root "$1")"
 }
 
 jobs=()

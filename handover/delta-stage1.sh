@@ -1,6 +1,6 @@
 #!/bin/bash
 # 変更の無い木（素の木）のステージ 1 の作業フォルダを写し、変更したクレートの分だけ参照フロントエンド
-# （ステージ 0、antt）でやり直して、変更入りの木のステージ 1 = `--dumppaths` 付きの
+# （ステージ 0、antt）でやり直して、変更入りの木のステージ 1 = `--dump-paths` 付きの
 # rattle/build/stage1/bootstrap を作る。./bootstrap.sh を最初からやり直すより数時間早い。
 #
 #   handover/delta-stage1.sh PRISTINE prepare   素の木の名前解決が driver まで済んだら。作業フォルダとキャッシュを写す

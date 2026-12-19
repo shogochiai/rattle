@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`rattle mir --dumppaths` が書いた JSON の整合性を調べる。
+"""`rattle mir --dump-paths` が書いた JSON の整合性を調べる。
 
     python3 handover/check_dump.py FILE.json...
 

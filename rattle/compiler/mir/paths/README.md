@@ -1,12 +1,12 @@
 # The paths through a crate's MIR
 
-`rattle mir --dumppaths FILE.json` also writes what a test of every path would have to cover: each function's decisions, how many paths it has, and the paths themselves if they are few. It reads only the MIR that the step writes anyway, so it changes nothing else. A tool that records which decisions a run takes can then say which paths the run covered. No such tool is here yet.
+`rattle mir --dump-paths FILE.json` also writes what a test of every path would have to cover: each function's decisions, how many paths it has, and the paths themselves if they are few. It reads only the MIR that the step writes anyway, so it changes nothing else. A tool that records which decisions a run takes can then say which paths the run covered. No such tool is here yet.
 
 ```sh
-rattle mir --crate-name app --interface core.interface --output app.mir --dumppaths app.json app.rt
+rattle mir --crate-name app --interface core.interface --output app.mir --dump-paths app.json app.rt
 ```
 
-`--dumppaths-limit COUNT` sets how many paths a function may have and still have them listed. The default is 256. A function with more only has them counted.
+`--dump-paths-limit COUNT` sets how many paths a function may have and still have them listed. The default is 256. A function with more only has them counted.
 
 ## What counts
 
@@ -41,7 +41,7 @@ The file is one JSON object. Each function is on a line of its own, and so is ea
 |---|---|
 | `version` | 1. It changes when a field's meaning does. |
 | `crate` | The crate's name |
-| `limit` | The `--dumppaths-limit` |
+| `limit` | The `--dump-paths-limit` |
 | `functions` | The functions, in the order of the MIR file |
 | `totals` | The sums of `decisions`, `arms`, `branches`, `paths` and `ends` over the functions, how many `functions` there are, and how many of them are `unlisted` |
 

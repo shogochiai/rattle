@@ -1,6 +1,6 @@
 #!/bin/bash
 # 変更入りの木を、すでにあるコンパイラ（素の木のステージ 1 など）でクレートごとにコンパイルし、
-# `--dumppaths` 付きの bootstrap コンパイラ rattle/build/dumppaths/bootstrap を作る。
+# `--dump-paths` 付きの bootstrap コンパイラ rattle/build/dumppaths/bootstrap を作る。
 #
 #   handover/rebuild.sh GIVEN [CRATE]
 #

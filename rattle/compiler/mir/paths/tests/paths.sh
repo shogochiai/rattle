@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 
-# Checks what `mir --dumppaths` writes for a crate with one function of each shape. It runs no code that the compiler emits.
+# Checks what `mir --dump-paths` writes for a crate with one function of each shape. It runs no code that the compiler emits.
 set -euo pipefail
 
 rattle=$(realpath -s "$RATTLE")
@@ -26,14 +26,14 @@ below=(--interface core.interface --codegen-interface core.codegen-interface)
 
 step mir shapes "${below[@]}" "$here/shapes.rt"
 mv shapes.mir plain.mir
-step mir shapes "${below[@]}" --dumppaths shapes.json "$here/shapes.rt"
+step mir shapes "${below[@]}" --dump-paths shapes.json "$here/shapes.rt"
 diff -u "$here/shapes.json" shapes.json
 
 # The MIR is the same with the dump as without it.
 cmp plain.mir shapes.mir
 
 # Over the limit, a function's paths are only counted. No count depends on the limit.
-step mir shapes "${below[@]}" --dumppaths counted.json --dumppaths-limit 0 "$here/shapes.rt"
+step mir shapes "${below[@]}" --dump-paths counted.json --dump-paths-limit 0 "$here/shapes.rt"
 ! grep -q '"listed":\[' counted.json || exit 1
 counts() {
     sed -E 's/,"listed":.*//; s/"limit":[0-9]+//; s/"unlisted":[0-9]+//' "$1" | grep -v '^ '
@@ -42,14 +42,14 @@ diff <(counts shapes.json) <(counts counted.json)
 
 # A crate that doesn't compile leaves no dump, and an old one doesn't outlive that.
 echo 'pub fn broken() -> u8 { missing }' > broken.rt
-! step mir shapes "${below[@]}" --dumppaths shapes.json broken.rt 2> errors || exit 1
+! step mir shapes "${below[@]}" --dump-paths shapes.json broken.rt 2> errors || exit 1
 [[ ! -e shapes.json ]]
 
-refuses 'only `mir` takes `--dumppaths`' interface shapes --dumppaths shapes.json "$here/shapes.rt"
-refuses '`--dumppaths-limit` needs `--dumppaths`' mir shapes --dumppaths-limit 8 "$here/shapes.rt"
-refuses 'only one of `--dumppaths` and `--if-io-tests`' mir shapes --if-io-tests core.interface --dumppaths shapes.json "$here/shapes.rt"
-refuses "doesn't end in \`.json\`" mir shapes --dumppaths shapes.txt "$here/shapes.rt"
-refuses 'both outputs' mir shapes --output both.json --dumppaths both.json "$here/shapes.rt"
+refuses 'only `mir` takes `--dump-paths`' interface shapes --dump-paths shapes.json "$here/shapes.rt"
+refuses '`--dump-paths-limit` needs `--dump-paths`' mir shapes --dump-paths-limit 8 "$here/shapes.rt"
+refuses 'only one of `--dump-paths` and `--if-io-tests`' mir shapes --if-io-tests core.interface --dump-paths shapes.json "$here/shapes.rt"
+refuses "doesn't end in \`.json\`" mir shapes --dump-paths shapes.txt "$here/shapes.rt"
+refuses 'both outputs' mir shapes --output both.json --dump-paths both.json "$here/shapes.rt"
 cp core.interface old.json
-refuses 'would overwrite' mir shapes --interface old.json --dumppaths old.json "$here/shapes.rt"
+refuses 'would overwrite' mir shapes --interface old.json --dump-paths old.json "$here/shapes.rt"
 cmp old.json core.interface

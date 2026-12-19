@@ -55,10 +55,10 @@ options:
   --codegen-interface FILE  the codegen interface of a dependency
   --codegen-output FILE     where the interface step also writes the codegen interface
   --export-output FILE      where the bodies step also writes what `export` would
-  --dumppaths FILE          where the mir step also writes, as JSON, each function's decisions and
+  --dump-paths FILE         where the mir step also writes, as JSON, each function's decisions and
                             the paths through it, which is what a test of every path has to cover
-  --dumppaths-limit COUNT   how many paths a function may have and still have them all listed;
-                            with more, --dumppaths only counts them (default: 256)
+  --dump-paths-limit COUNT  how many paths a function may have and still have them all listed;
+                            with more, --dump-paths only counts them (default: 256)
   --image FILE              what the system's linker made of the imports, foreign code and libc
   --axiom PATH              let a verdict with an --image take the contracts of the foreign
                             functions in a crate or MODULE::*, or of this one, as axioms
@@ -357,16 +357,16 @@ impl<'a> Arguments<'a> {
             return Err(String::from("error: only `interface` takes `--codegen-output`"));
         }
         if arguments.paths_output.is_some() && !matches!(arguments.step, Step::Mir) {
-            return Err(String::from("error: only `mir` takes `--dumppaths`"));
+            return Err(String::from("error: only `mir` takes `--dump-paths`"));
         }
         if arguments.paths_limit.is_some() && arguments.paths_output.is_none() {
-            return Err(String::from("error: `--dumppaths-limit` needs `--dumppaths`"));
+            return Err(String::from("error: `--dump-paths-limit` needs `--dump-paths`"));
         }
         // With `--if-io-tests` a program may write an empty output and run no step, which would
         // leave an old dump beside it.
         if arguments.paths_output.is_some() && !arguments.if_io_tests.is_empty() {
             return Err(String::from(
-                "error: a step takes only one of `--dumppaths` and `--if-io-tests`",
+                "error: a step takes only one of `--dump-paths` and `--if-io-tests`",
             ));
         }
         if arguments.seed.is_some() && !matches!(arguments.step, Step::Interpret) {
@@ -543,7 +543,7 @@ impl<'a> Arguments<'a> {
         self.level.unwrap_or(Level::Dev)
     }
 
-    /// How many paths a function may have for `--dumppaths` to list them.
+    /// How many paths a function may have for `--dump-paths` to list them.
     pub fn paths_limit(&self) -> u64 {
         self.paths_limit.unwrap_or(DEFAULT_LISTED_PATHS)
     }
@@ -622,9 +622,9 @@ impl<'a> Arguments<'a> {
             "--export-output" => return Err(format!("error: {value} doesn't end in `.rtg`")),
             "--codegen-output" if value.ends_with(".rtc") => self.codegen_output = Some(value),
             "--codegen-output" => return Err(format!("error: {value} doesn't end in `.rtc`")),
-            "--dumppaths" if value.ends_with(".json") => self.paths_output = Some(value),
-            "--dumppaths" => return Err(format!("error: {value} doesn't end in `.json`")),
-            "--dumppaths-limit" => self.paths_limit = Some(parse_amount(value)?),
+            "--dump-paths" if value.ends_with(".json") => self.paths_output = Some(value),
+            "--dump-paths" => return Err(format!("error: {value} doesn't end in `.json`")),
+            "--dump-paths-limit" => self.paths_limit = Some(parse_amount(value)?),
             "--if-io-tests" => self.if_io_tests.push(value),
             "--image" => self.image = Some(value),
             "--axiom" if value.contains(".") => self.logic_axioms.push(value),

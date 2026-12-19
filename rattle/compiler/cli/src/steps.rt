@@ -139,7 +139,7 @@ pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     finish(arguments, session, mir)
 }
 
-/// Writes what `--dumppaths` asks for: the decisions and the paths of each function.
+/// Writes what `--dump-paths` asks for: the decisions and the paths of each function.
 #[unconfined]
 fn write_paths(arguments: &Arguments<'_>, unit: &Unit, path: &str) -> Result<(), String> {
     let mut dump = Dump::new(arguments.crate_name, arguments.paths_limit());
@@ -147,7 +147,7 @@ fn write_paths(arguments: &Arguments<'_>, unit: &Unit, path: &str) -> Result<(),
         let name = function.name().as_str();
         if !dump.add(function.id(), name, function.item()) {
             return Err(format!(
-                "error: internal: `--dumppaths` lists other paths in `{name}` than it counts"
+                "error: internal: `--dump-paths` lists other paths in `{name}` than it counts"
             ));
         }
     }

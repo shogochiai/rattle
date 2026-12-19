@@ -1,11 +1,11 @@
-# 引き継ぎ書: Rattle コンパイラへの `--dumppaths` 追加
+# 引き継ぎ書: Rattle コンパイラへの `--dump-paths` 追加
 
 ブランチ `claude/dumppaths`（`shogochiai/rattle`、起点は `anthropics/rattle` の `3237c1496 Initial release`）。
 このファイルと `handover/` は引き継ぎ用。本体の変更は別コミット。
 
 ## 1. 目的
 
-Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり、各関数の「パス責務」
+Idris2 の `--dump-paths-json` 相当の機能を Rattle に入れる。つまり、各関数の「パス責務」
 （パスカバレッジの分母）を、コンパイラ由来の情報として JSON で書き出す。
 
 ## 2. 状態（随時更新）
@@ -19,7 +19,7 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 | 別エージェントによる敵対的レビュー（意味論・コンパイル可否・CLI の 3 本） | 済。指摘は反映した（11 節） |
 | ステージ 0（AnTT のビルド） | 済。4 コアで 16 分 |
 | 参照フロントエンド（ステージ 0）が新コードを受理するか | **済。** `mir_paths` と変更した `cli` を、スキップ無しで MIR まで通した（6 節の `delta-stage1.sh front`） |
-| 変更入りの木のステージ 1（`--dumppaths` 付き `bootstrap`） | **済。** `rattle/build/stage1/bootstrap`（6 節の `delta-stage1.sh finish`、54 分） |
+| 変更入りの木のステージ 1（`--dump-paths` 付き `bootstrap`） | **済。** `rattle/build/stage1/bootstrap`（6 節の `delta-stage1.sh finish`、54 分） |
 | 実機テスト | **済。** `tests/paths.sh` がステージ 1 のコンパイラで通る。期待値 `tests/shapes.json` は実機の出力で、15 関数すべてが手計算の予測と一致 |
 | 本物のフロントエンド（Rattle 製）が新コードを受理するか | **済（型検査・借用検査まで）。** ステージ 1 のコンパイラで `mir_paths`、`cli`、`bootstrap` の `interface` / `codegen-interface` / `mir` が通った（`handover/dump-all.sh`） |
 | コンパイラ自身の全クレートへの適用 | **済。** 77 クレート・44,210 関数を 11 分でダンプ、`check_dump.py` のエラー 0（12 節） |
@@ -68,7 +68,7 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 
 ## 4. 実装したもの
 
-- **オプション**: `rattle mir ... --dumppaths FILE.json`（副出力）と `--dumppaths-limit COUNT`（既定 256）。
+- **オプション**: `rattle mir ... --dump-paths FILE.json`（副出力）と `--dump-paths-limit COUNT`（既定 256）。
   `rattle/compiler/cli/src/arguments.rt`、`steps.rt`（`mir` と `write_paths`）、`cli/BUILD.bazel`。
 - **新クレート** `rattle/compiler/mir/paths`（Bazel ラベル `//compiler/mir/paths:mir_paths`）。
   - `src/run.rt`: 本体を書かれた順に 1 回なめて「次の文に届くパス数」を運ぶエンジン。数える用と
@@ -118,7 +118,7 @@ handover/stage1.sh   # ステージ 1。rattle/build/stage1/bootstrap ができ�
   組み立て 54 分（`JOBS=4`。到達項目の調査 43 巡で 27 分、コード片 420 個で 22 分）。合わせて約 3.5 時間。
   変更入りの木だけで最初からやるなら `handover/stage1.sh`（= `bootstrap.sh` のステージ 1）で同じくらい。
 - できたステージ 1 のコンパイラの速さ: `core` の `interface` 67 秒、`codegen-interface` 84 秒、
-  `mir --dumppaths` は 1 分未満。コンパイラ全 77 クレートのダンプが 11 分。
+  `mir --dump-paths` は 1 分未満。コンパイラ全 77 クレートのダンプが 11 分。
 - Bazel は入っていない。`bootstrap.sh` と `bootstrap/steps.sh` は Bazel 無しで動く。
 - `rattle/build/` は `.gitignore` 済み。
 
