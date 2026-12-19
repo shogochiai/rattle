@@ -281,14 +281,14 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
 | 項目 | 状態 |
 |---|---|
 | 2. 改名 | **済。** `--dump-paths` / `--dump-paths-limit`（コミット `7e0c99a74`） |
-| 完全版コンパイラ（証明器と `interpret` 入りの `rattle`） | **この環境で作れる。** `handover/full.sh GIVEN` → `rattle/build/dumppaths/rattle`（差分ビルドなら 1 分半） |
-| 1. 証明: `mir_paths`（新クレート全体） | **済。** `contracts` → `theorem` → `typing` が通り、未証明ゴール 0（`mir_paths_test` が見るのは `typing` の出力があること） |
-| 1. 証明: `interpreter`（記録のフック入り） | **済。** 同じく `typing` まで通過（`interpreter_test` 相当）。手書きの証明・spec・Allows の変更は不要だった |
-| 1. 証明: `cli`（オプション解析と `write_paths`） | 進行中（下に 75 クレート。`handover/prove.sh ... backend compiler/cli ...`） |
-| 1. 証明: `cli/rattle`（バイナリ本体。`interpret.rt` の 10 行ほどの変更） | **未確認。** 21.5 GB 要るので、この環境では回せない |
+| 完全版コンパイラ（証明器と `interpret` 入りの `rattle`） | **この環境で作れる。** `handover/full.sh GIVEN` → `rattle/build/dumppaths/rattle`（差分ビルドなら 1 分） |
+| 1. 証明: `mir_paths`・`interpreter`・`cli` | **済（最新のソースで）。** 3 クレートとも `theorem --trial` の未証明ゴール 0、`contracts` → `theorem` → `typing` が通る（`*_test` 相当）。手書きの証明・spec の変更は無し。Allows に `("places::of_unit", unrestricted)` を 1 行足した（13.7） |
+| 1. 証明: `cli/rattle`（バイナリ本体。`interpret.rt` と `main.rt` の数行） | **未確認。** 21.5 GB 要るので回せない。ただし呼んでいる `mir_paths::Taken::finish` の契約が `interpreter.contracts.below` で渡ってくることは確かめた（13.3） |
 | 3. 分子の記録 | **済。** `rattle interpret --record-paths FILE.json [--record-paths-limit COUNT]` |
-| 3. 記録の検証 | **済。** `tests/taken.sh`（期待値は手計算と一致）、リポジトリのテストプログラム 88 本で記録とダンプが整合（13.5） |
-| 4. ソース位置 | 未着手（調査中） |
+| 3. 記録の検証 | **済。** `tests/taken.sh`（3 本のプログラム＋歩数切れ。期待値は手計算と一致）、テストプログラムの一括検査（13.5）、敵対的レビュー 3 本（13.8） |
+| 4. ソース位置 | **済。** 判断ごとの `at`（`path:line:column`）・`from`・`macros`、関数ごとの `at`（13.7）。全 210 クレートで判断の 98.07% に位置が付く |
+| `#[test]` の分子 | **道具を用意した。** コンパイラは変えずに、テストを 1 つ選んで走らせるルートを作り、テストごとに `interpret` する（`handover/record-tests.sh`、13.5） |
+| 参照フロントエンド（ステージ 0）が第 2 期のソースを受理するか | **済。** 変わった 8 クレートの 236 バッチを MIR まで通し、スキップ 0（`delta-stage1.sh front`）。ソースは 15:25 時点（以後の変更はコメントと `--help` の文字列だけ。最終版で再実行する予定） |
 
 ### 13.2 完全版コンパイラの作り方と、バイナリの世代の注意
 
@@ -331,6 +331,13 @@ handover/prove.sh $P/rattle $P backend compiler/cli below                 # 下�
 - 出力があるステップは飛ばすので、下位クレートのソースを直したら `$P/名前.*` を消してから回す。
 - 証明の対象クレートのソースを直したら、`$P/mir_paths.{contracts,theorem,typing}` などを消して `full` をやり直す。
 - 証明のために契約を弱めたり `requires` を足したりはしていない。`proved = False`、`unproved`、`axioms` も足していない。
+- **`cli/rattle` が `mir_paths` に直接依存していないことについて。** `interpret.rt` は `Taken::finish`（`mir_paths` の
+  メソッド）を呼ぶが、`compiler/cli/rattle/BUILD.bazel` の deps に `mir_paths` は無い。`theorem` ステップが読むのは
+  直接の依存の契約と、それらが「渡す」部分（`NAME.contracts.below`）だけなので、確かめた:
+  `interpreter.contracts.below` に `mir_paths::taken::impl-Taken::finish` の契約（requires / ensures / allows /
+  panics_only_if など）が入っている。さらに、同じ形（`interpreter` にだけ依存する `driver`）に一時的に
+  `taken.finish(...)` を呼ぶ関数を足して `trial` をかけると、`finish` については何も言われず、わざと入れた
+  オーバーフローのゴールだけが出た（確認後に元に戻した）。だから deps の追加は要らない。
 
 ### 13.4 分子の記録: 何を足したか
 
@@ -352,6 +359,12 @@ handover/prove.sh $P/rattle $P backend compiler/cli below                 # 下�
   終わりまで行ったパス `taken`（回数つき）、実行が終わった時に途中だったパス `cut`、上限を超えた分 `unlisted`。
 - **記録するのはインタプリタだけ。** コンパイルした実行ファイルには何も入らない。`interpret` をオプション無しで
   走らせた時の差は 13.6。
+- `Frame` は 80 バイト大きくなった（`id`、`arm`、`trail: Option<Trail>`）。深さ 100,000 の再帰で、最大 RSS が
+  223.3 MiB → 231.0 MiB（記録なし）、記録ありで 237.0 MiB（レビューの実測）。
+- 呼び出しを数えるのは、呼ばれた関数の最初の 1 歩を実行した時。1 歩も実行しないうちに実行が終わった呼び出しは、
+  バックトレースには出るが記録には無い。終わったコルーチンの `poll` は呼び出しとして数えるが、ラベルに着く前に
+  abort するのでパスを始めない。どちらも README に書いた。
+- 記録のファイルは、プログラムの出力と結果ファイルを書いた後に書く（書けなくても、実行の結果は失われない）。
 
 ### 13.5 記録の検証
 
@@ -366,18 +379,96 @@ python3 handover/coverage.py --dump app.json lib/*.json --record app.taken.json 
   関数の記録を期待値と比べる。期待値は手計算と一致。ほかに: 記録の有無で結果が変わらない、通ったパスがすべて
   同じ実行で作ったダンプの列挙に入っている、上限 0 でも回数が変わらない、始められない実行は古い記録を残さない、
   オプションの誤用 5 種。
-- `handover/record-all.sh`: `rattle/tests/programs` の `main.rt` 121 本のうち、単体でコンパイルできた 88 本を
-  記録なし・ありの両方で走らせた。**88 本すべてで、結果ファイルと標準出力が記録の有無で同じ、通ったパスは全部
-  ダンプに列挙されたもの、回数の検算も一致**（25,837 回の呼び出し。`coverage.py --strict` の警告 0）。
-  残り 33 本は、別クレートが要る（32 本）か、60 秒で終わらない（1 本）。
-  記録に現れた形: ラベルからの始点（コルーチン。3 本）、ループ（48 本）、`cut`（16 本）、`diverges`、`abort`。
+- `handover/record-all.sh`: `rattle/tests/programs` の `main.rt` 121 本のうち、単体でコンパイルできたのは 89 本。
+  そのうち時間内に終わる 88 本を記録なし・ありの両方で走らせた。**88 本すべてで、結果ファイルと標準出力が記録の
+  有無で同じ、通ったパスは全部ダンプに列挙されたもの、回数の検算も一致**（25,837 回の呼び出し。
+  `coverage.py --strict` の警告 0）。残りは、別クレートが要る 32 本と、どちらの実行も制限時間で終わらない 1 本
+  （`orders/scalars`）。記録に現れた形: ラベルからの始点（コルーチン。3 本）、ループ（48 本）、`cut`（16 本）、
+  `diverges`、`abort`。この時の版は「記録ありだけが失敗する」実行も skip に数えていた（レビューの指摘）。
+  今の版は、終了コード・結果・標準出力・標準エラーを `SEEDS` の各 seed で比べ、違えば「不一致」として失敗する。
 - `handover/coverage.py`: ダンプと記録を突き合わせて、クレートごと（`--functions` で関数ごと）に
   関数・ブランチ・パスのカバレッジを出す。`--missed` で通っていないアームとパス、`--strict` で不整合があれば失敗。
-- **単体テスト（`#[test]`）は対象外。** `#[test]` はハーネスがネイティブで走らせるので、インタプリタを通らない。
-  `rattle interpret` が走らせるのは `main` だけ。テストの分子を取るには、`interpret` に「どの関数を走らせるか」の
-  オプションを足す必要がある（未実装）。
+- **単体テスト（`#[test]`）: `handover/record-tests.sh`。** `#[test]` は普段ハーネスがネイティブで走らせ、
+  `rattle interpret` が走らせるのは `main` だけ。そこでコンパイラは変えずに、`env!("TEST")` で選んだテスト 1 つを
+  走らせるルート（`handover/harness/chosen.rt`、io テスト用に `chosen_io.rt`。中身は `bazel/harness` と同じ
+  `builtin # with_tests`）を作り、テストごとに `mir --env harness/TEST=ID` → `interpret --record-paths` する。
+  合否の決まりは `run_tests.sh` と同じ。全テストの記録を足し合わせて、テスト無しでビルドしたクレートのダンプ
+  （`coverage.txt`）と、テスト付きのダンプ（`coverage.tests.txt`）に対するカバレッジを出す。
+
+  ```sh
+  handover/record-tests.sh rattle/build/dumppaths/rattle /tmp/rt-stack tests/runner/stack     # 4 テストとも合格
+  handover/record-tests.sh rattle/build/dumppaths/rattle /tmp/rt-headers tests/runner/headers # io と panics のテストも
+  ```
+
+  インタプリタに無いもの（ファイル、多くのシステムコール、ステップ上限を超える実行）を使うテストは失敗として出る。
 
 ### 13.6 オーバーヘッド
 
 `handover/overhead.sh PROGRAM.rt RUNS WORK NEW NEW_LIB [OLD OLD_LIB]` で測る。
-（数値は最終報告の時点で追記する。暫定値: 呼び出しの多いベンチマークで、記録あり約 +18%、記録なしは誤差の範囲。）
+
+- **記録が乗るのは `interpret --record-paths` の時だけ。** コンパイルした実行ファイルにも、オプション無しの
+  `interpret` にも乗らない（オプション無しの `interpret` は、記録を入れる前のコンパイラと比べて 0.95〜1.02 倍で、
+  誤差の範囲。記録の有無で分かれるのは「記録中か」の判定 1 つと、アーム番号の保存だけ）。
+- 記録ありの `interpret` は、記録なしの 1.08〜1.32 倍（レビューの実測。呼び出しが多い fib(25) で 1.12〜1.17、
+  判断だけの密なループで 1.30〜1.32、ソートと HashMap の混ぜ物で 1.08、`tests/programs/orders/scalars` で
+  283.0 秒 → 309.2 秒 = 1.093）。別のレビューでは 144 万回呼ぶプログラムで +14〜17%、小さいプログラムでは
+  固定費は見えない（0.51 秒どうし）。
+- 静かな状態での最終の測定値は 13.9 に書く。
+
+### 13.7 ソース位置（項目 4）: 何を足したか
+
+`rattle mir --dump-paths` が、関数ごとの `at` と、判断ごとの `at`（`path:line:column`）・`from`（何から出来た
+判断か: `branch` / `switch` / `drop` / `resume` / `poll` / `state`）・`macros`（外側から）を書くようになった。
+`totals` に `placed`（位置の付いた判断の数）。書式の `version` は 1 のまま（欄が増えただけ）。
+詳しくは `rattle/compiler/mir/paths/README.md` の「Where a decision is written」。
+
+- **仕組み**: MIR には Span が無いので、`compiler/cli/src/places.rt` が項目を型付き本体まで検査し直し
+  （`Session::try_typed_bodies`。型検査・elaborate・借用検査で、lowering はしない。`theorem` ステップが
+  証明の主張に位置を付けるのと同じやり方）、本体の点を書かれた順にたどって、lowering が判断にする文
+  （`Lowering.antt` と `Coroutines.antt` の規則）を拾う。マクロ展開の中の位置は、エラーと同じ規則で
+  外へ移す。`compiler/mir/paths/src/written.rt` が、その並びを MIR から数えた判断と照らし合わせ
+  （数と種類が同じ。`resume` は `always == 1` の `Cond`）、**合う時だけ**書く。合わない関数は位置無し
+  （判断の位置を取り違えることはない）。
+- **速さのための工夫**: 判断を持つ関数（と、それを中に書いた項目）だけを検査し直す。残りの関数は
+  `Session::written` で項目の頭の位置だけを付ける。クロージャや async の部品は、名前の `::` を外側へ
+  たどって、自分の項目を持つ最も内側の関数の位置を使う。最適化の前後で、210 クレート中 207 のダンプが
+  バイト単位で同じ、違う 3 つは間に編集したファイルの行番号の差だけだった。
+- **全 210 クレート（`full.sh` が作る `rattle` の全部）での結果**: 関数 78,679、判断 131,612、
+  位置付き 129,069（**98.07%**）。`from` の内訳は switch 64,087・branch 64,733・drop 2,791。
+  位置が無いのは、derive が作ったメソッドの判断 2,542（`from` だけある）と、組み込みの `generated_*`
+  関数（74 個。型付き本体が無い）。並びが合わなかった関数は 1 つ（`generated_c65642c2f618fe00`）。
+  `check_dump.py` のエラー 0。
+- **コスト**: `mir` ステップの CPU 時間（3 回の最小）。`core` で 13.57 秒 → 20.97 秒（1.55 倍）。最適化の前は
+  2.25 倍、位置を出す前の版（ダンプだけ）は 1.03 倍。時間は検査し直す型検査に使われている（gdb で確認）。
+  最終版での他のクレートの数値は 13.9。
+- **テスト**: `tests/paths.sh` に `tests/spots/`（`spots.rt` と、モジュールのファイル `inner.rt`。マクロの中の
+  判断、`drop` の位置、コルーチンの `resume` / `poll` / `state`、クロージャ、derive）。期待値 `spots.json` は
+  実機の出力で、位置は手で確かめた（列は文字で数える、`&&` の両辺、マクロに渡した式と規則が書いた式、`?`、
+  数える `for` の範囲、引数の `drop` が本体の `{`、`async fn` の `state` がその頭）。
+- **証明**: `cli` の `specs/Allows.antt` に `("places::of_unit", unrestricted)` を 1 行足した。`of_unit` は
+  セッションに項目を検査し直させ、スレッドのプールを使うので、呼び出し元の `steps` と同じ扱いにした。
+  それ以外の新しい関数はモジュールの既定（`allocations`）のままで証明が通る。
+
+### 13.8 第 2 期のレビュー（記録の部分）と対処
+
+ワークフローで 3 人のレビュアー（意味論、インタプリタへの影響、CLI・文書・テスト）を走らせた。各指摘を
+別のエージェントが検証する段は、利用上限で動かなかったので、指摘は自分で再現・確認してから直した。
+
+- **意味論**: ファズで作った約 6,000 本の記録が `coverage.py --strict` より厳しい検査を通り、手計算と
+  照らしたプログラムも全部一致。間違った記録は見つからなかった。指摘: 終わったコルーチンの `poll` は
+  パスに乗らない呼び出し（README を直した）、テストの穴（`tests/turns.rt` と `tests/spins.rt` を足した）、
+  呼び出しは最初の 1 歩で数える（README に書いた）、上限は `taken` と `cut` にそれぞれ効く（README と
+  `--help` を直した）、記録を書く順番（下）。
+- **インタプリタへの影響**: 88 本 × 5 seed の 440 組で、記録の有無による出力・結果・終了コードの差は無し。
+  ステップ上限で止まる位置も同じ。指摘: 記録をプログラムの出力より先に書いていたので、記録が書けないと
+  実行結果まで失われた（順番を直し、`taken.sh` に検査を足した。直す前のバイナリでは落ちることも確認）、
+  `record-all.sh` が「記録ありだけ失敗」を skip に数えていた（直した）。
+- **CLI・文書・テスト**: `prove.sh` の `print` モードが対象の証明の出力を消していた（直した。今は何も
+  消さない）、`taken.sh` が記録の先頭行と `totals` を見ていなかった（`framed` で、関数の行から足し直した
+  値と比べるようにした）、`coverage.py --strict` が別のプログラムのダンプでも通った（記録の関数が 1 つも
+  ダンプに無ければ警告に。`record-all.sh` は、どのダンプにも無い関数があれば失敗）、`coverage.py` の
+  `cut` の言い方と `global::extern-*` の数え方（直した）、README の文のいくつか（直した）。
+  直していないもの: 出力のパスを文字列で比べるので、`./a.json` と `a.json` のように同じファイルの別の
+  書き方だと「出力どうし・入力との重なり」の検査をすり抜ける。これは `--output` や `--dump-paths` も
+  元から同じで、直すなら全部の出力をまとめて直すべきもの。
+

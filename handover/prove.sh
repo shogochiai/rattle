@@ -7,14 +7,14 @@
 #   LOGIC   front or backend: the //compiler:LOGIC_logic that the crate's BUILD.bazel names
 #   TARGET  the crate, as bootstrap/steps.sh spells it: compiler/mir/paths:mir_paths, compiler/cli,
 #           compiler/interpreter. The part after the colon is the crate's name, where it isn't the folder's.
-#   MODE    print    only print the commands
+#   MODE    print    only print the commands (it still writes WORK/LOGIC.hashes and .words, which the commands name)
 #           logic    check the logic into WORK/logic (once per LOGIC; hours of CPU at worst)
 #           below    interfaces and contracts of every crate below TARGET (not their theorems)
 #           trial    TARGET's `theorem --trial`: prints the open goals, writes no theorem (bazel/dev.bzl's form)
 #           full     TARGET's contracts, theorem and typing: what TARGET_test checks (`test -s NAME.typing`)
 #   OPTION  goes to the trial, e.g. --only run::impl-Run (a path prefix), --no-callees
 #
-# DRY=yes prints each command in place of running it. THREADS defaults to the processors.
+# DRY=yes prints each command in place of running it, and removes no output. THREADS defaults to the processors.
 # A step is skipped when its output is there, so remove WORK/NAME.* after editing a crate below TARGET.
 set -euo pipefail
 
@@ -155,7 +155,8 @@ fi
 
 if [ "$mode" = full ] || [ "$mode" = print ]; then
   compile_steps "$target"
-  rm -rf "$out".{contracts,theorem,typing}{,.cache} "$out".contracts.{below,layouts,records}
+  # Not when the commands are only printed.
+  [ "${DRY:-}" = yes ] || rm -rf "$out".{contracts,theorem,typing}{,.cache} "$out".contracts.{below,layouts,records}
   contracts_step "$target"
   mapfile -t given < <(interfaces "$target" rules; contracts_read "$target"; echo --contracts; echo "$out.contracts"; proofs_words "$target")
   run "$rattle" theorem --crate-name "$(name "$target")" "${own_library_words[@]}" --output "$out.theorem" --threads "$threads" \

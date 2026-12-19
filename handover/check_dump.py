@@ -14,12 +14,47 @@
   - 同じ始点の中でパスに重複が無く、選択の列は辞書順
   - 始点は、入口（コルーチンなら各ラベル）と、周回するループ
   - arms / branches / totals が分岐の一覧から計算し直した値に等しい
+  - ソース位置: `at` は `path:line:column` の形、`from` は 6 語のどれかで分岐の種類 (cond / switch) と合う、
+    `resume` は always が 1、`macros` は空でない文字列の列、関数の中では全部の分岐に `from` があるか全部に無い、
+    totals.placed が `at` を持つ分岐の数に等しい。`at` のファイルがカレントディレクトリから読めるときは、
+    行と桁がファイルの中に収まっていることも調べる（ダンプを作ったのと同じフォルダで走らせること）
 """
 
 import json
+import os
+import re
 import sys
 
 ENDS = ["return", "repeat", "abort", "diverges", "unreachable", "fault"]
+# What a decision is made of, and whether lowering writes that as a switch.
+FROM = {"branch": False, "switch": True, "drop": False, "resume": False, "poll": True, "state": True}
+PLACE = re.compile(r"^(.+):([1-9][0-9]*):([1-9][0-9]*)$")
+sources = {}
+
+
+def lines_of(path):
+    """The lines of a source file, or None if it can't be read from here."""
+    if path not in sources:
+        try:
+            with open(path, encoding="utf-8") as file:
+                sources[path] = file.read().split("\n")
+        except (OSError, UnicodeDecodeError):
+            sources[path] = None
+    return sources[path]
+
+
+def check_place(where, what, at):
+    """A place has the form of an error's, and is inside its file if that can be read."""
+    found = PLACE.match(at) if isinstance(at, str) else None
+    if not found:
+        return fail(where, f"{what} is at {at!r}, which is no path:line:column")
+    lines = lines_of(found.group(1))
+    if lines is None:
+        return 0
+    line, column = int(found.group(2)), int(found.group(3))
+    if line > len(lines) or column > len(lines[line - 1]) + 1:
+        return fail(where, f"{what} is at {at}, which is outside the file")
+    return 0
 
 
 def fail(where, message):
@@ -51,12 +86,28 @@ def check_function(function, limit):
         unreachable = d.get("unreachable", [])
         if any(arm >= d["arms"] for arm in unreachable) or sorted(set(unreachable)) != unreachable:
             errors += fail(name, f"decision {index} lists unreachable arms {unreachable}")
+        if "from" in d:
+            if d["from"] not in FROM or FROM[d["from"]] != (kind == "switch"):
+                errors += fail(name, f"decision {index} is a {kind} from {d['from']!r}")
+            if d["from"] == "resume" and d.get("always") != 1:
+                errors += fail(name, f"decision {index} is from a resume, and doesn't always take arm 1")
+            macros = d.get("macros")
+            if macros is not None and not (macros and all(isinstance(it, str) and it for it in macros)):
+                errors += fail(name, f"decision {index} has the macros {macros!r}")
+            if "at" in d:
+                errors += check_place(name, f"decision {index}", d["at"])
+        elif "at" in d or "macros" in d:
+            errors += fail(name, f"decision {index} has a place but nothing that it is from")
         if d.get("dead"):
             pass
         elif "always" in d:
             branches += 0 if d["always"] in unreachable else 1
         else:
             branches += d["arms"] - len(unreachable)
+    if len({"from" in d for d in decisions}) > 1:
+        errors += fail(name, "only some of the decisions say what they are from")
+    if "at" in function:
+        errors += check_place(name, "the function", function["at"])
     if function["arms"] != arms:
         errors += fail(name, f"arms is {function['arms']}, and the decisions have {arms}")
     if function["branches"] != branches:
@@ -143,7 +194,7 @@ def check(path):
     errors = 0
     if dump["version"] != 1:
         errors += fail(path, f"version {dump['version']}")
-    totals = {"functions": 0, "decisions": 0, "arms": 0, "branches": 0, "paths": 0, "unlisted": 0}
+    totals = {"functions": 0, "decisions": 0, "placed": 0, "arms": 0, "branches": 0, "paths": 0, "unlisted": 0}
     ends = dict.fromkeys(ENDS, 0)
     ids = set()
     for function in dump["functions"]:
@@ -154,6 +205,7 @@ def check(path):
         ids.add(function["id"])
         totals["functions"] += 1
         totals["decisions"] += len(function["decisions"])
+        totals["placed"] += sum("at" in d for d in function["decisions"])
         totals["arms"] += function["arms"]
         totals["branches"] += function["branches"]
         totals["paths"] += function["paths"]
@@ -166,7 +218,7 @@ def check(path):
             errors += fail(path, f"totals.{key} is {dump['totals'][key]}, and the functions give {value}")
     if dump["totals"]["ends"] != ends and not saturated:
         errors += fail(path, f"totals.ends is {dump['totals']['ends']}, and the functions give {ends}")
-    print(f"{path}: {totals['functions']} functions, {totals['decisions']} decisions, "
+    print(f"{path}: {totals['functions']} functions, {totals['decisions']} decisions ({totals['placed']} placed), "
           f"{dump['totals']['paths']} paths, {totals['unlisted']} unlisted, {errors} errors")
     return errors
 

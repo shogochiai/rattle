@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A harness for the interpreter, which gives a program no arguments: it runs the one test whose id
+//! the build names in `TEST`, among the tests with `io` clauses. `rattle/bazel/harness/with_io.rt` is
+//! the one that reads the id from its arguments, and this uses its `protocol.rt` as it is.
+
+#![dialect(Rust)]
+
+#[macro_use]
+mod protocol;
+
+/// Calls a macro with each of those tests.
+macro_rules! with_io_tests {
+    ($callback:ident) => { builtin # with_io_tests };
+}
+
+/// Takes the id and the path of each test, and gives the exit status.
+macro_rules! run_chosen {
+    ($($id:literal => $test:path,)*) => {
+        match u64::from_str_radix(env!("TEST"), 16).ok() {
+            $(Some($id) => protocol::Outcome::status($test()),)*
+            _ => protocol::NO_SUCH_TEST,
+        }
+    };
+}
+
+fn main() -> u8
+    always io { ⊤ }
+{
+    with_io_tests!(run_chosen)
+}

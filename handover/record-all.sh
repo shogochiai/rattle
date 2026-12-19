@@ -10,9 +10,14 @@
 #
 # プログラムごとに:
 #   1. mir --dump-paths（単体でコンパイルできないものは skip と数える）
-#   2. interpret（記録なし）と interpret --record-paths を同じ seed で走らせ、結果ファイルと標準出力が同じか比べる
-#   3. coverage.py --strict で、通ったパスがダンプの列挙に入っているか、回数の検算が合うかを調べる
-# 最後に、合格・不一致・skip の数を出す。SECONDS_LIMIT（既定 120）は 1 回の interpret の制限時間。
+#   2. SEEDS の各 seed（既定は 0 だけ。例: SEEDS="0 1 2"）について、interpret（記録なし）と
+#      interpret --record-paths を走らせ、終了コード・結果ファイル・標準出力・標準エラーが同じか比べる。
+#      記録なしが成功したのに記録が残らない、終了コードが違う、のどちらも「不一致」と数える。
+#      skip にするのは、両方が同じ失敗（走らせられる main が無い、どちらも時間切れ）をした時だけ
+#   3. coverage.py --strict で、通ったパスがダンプの列挙に入っているか、回数の検算が合うかを調べる。
+#      記録の関数は全部、プログラムかライブラリのダンプにあるはずなので、どのダンプにも無い関数があれば失敗
+# 最後に、合格・失敗・不一致の数と、skip の数を理由別（単体でコンパイルできない／比べる実行が無い）に出す。
+# SECONDS_LIMIT（既定 120）は 1 回の interpret の制限時間。
 
 set -uo pipefail
 
@@ -36,42 +41,67 @@ for crate in "${library[@]}"; do
   dumps+=("$work/lib/$crate.json")
 done
 
-passed=0 failed=0 skipped=0 differing=0
+passed=0 failed=0 differing=0 not_alone=0 not_run=0
+seeds=${SEEDS:-0}
+: > "$work/skipped.log"
 for source in $(find tests/programs -name main.rt | sort); do
   folder=$(dirname "$(dirname "$source")")
   name=$(basename "$folder")
   if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
   out=$work/$(echo "${folder#tests/programs/}" | tr / -)
-  rm -f "$out".{mir,json,plain,taken.json,recorded,log,stdout,recorded.stdout}
+  rm -f "$out".*
   if ! "$rattle" mir --crate-name "$name" --library-crates core,os,access,heap,global,alloc,std \
       --output "$out.mir" "${given[@]}" --dump-paths "$out.json" "$source" > "$out.log" 2>&1; then
-    skipped=$((skipped + 1))
+    not_alone=$((not_alone + 1))
+    echo "skip $name (it doesn't compile on its own)" >> "$work/skipped.log"
     continue
   fi
-  timeout "$limit" "$rattle" interpret --crate-name "$name" --output "$out.plain" "${mirs[@]}" "$out.mir" \
-    > "$out.stdout" 2>> "$out.log" < /dev/null
-  plain=$?
-  timeout "$limit" "$rattle" interpret --crate-name "$name" --output "$out.recorded" \
-    --record-paths "$out.taken.json" "${mirs[@]}" "$out.mir" > "$out.recorded.stdout" 2>> "$out.log" < /dev/null
-  recorded=$?
-  if [ ! -s "$out.taken.json" ]; then
-    # No `main` that the step can run, or the run took too long.
-    skipped=$((skipped + 1))
-    echo "skip $name (interpret: $plain, $recorded)" >> "$work/skipped.log"
-    continue
-  fi
-  if [ "$plain" != "$recorded" ] || ! cmp -s "$out.plain" "$out.recorded" || ! cmp -s "$out.stdout" "$out.recorded.stdout"; then
-    differing=$((differing + 1))
-    echo "DIFFERS  $name: the run with the record isn't the one without it"
-  fi
-  if python3 "$here/coverage.py" --strict --dump "$out.json" "${dumps[@]}" --record "$out.taken.json" \
-      > "$out.coverage" 2>> "$out.log"; then
+
+  # verdict: empty, or why this program is skipped, or how its two runs differ.
+  verdict= records=()
+  for seed in $seeds; do
+    plain=0 recorded=0
+    timeout "$limit" "$rattle" interpret --crate-name "$name" --seed "$seed" --output "$out.$seed.plain" \
+      "${mirs[@]}" "$out.mir" > "$out.$seed.stdout" 2> "$out.$seed.stderr" < /dev/null || plain=$?
+    timeout "$limit" "$rattle" interpret --crate-name "$name" --seed "$seed" --output "$out.$seed.recorded" \
+      --record-paths "$out.$seed.taken.json" "${mirs[@]}" "$out.mir" \
+      > "$out.$seed.recorded.stdout" 2> "$out.$seed.recorded.stderr" < /dev/null || recorded=$?
+    if [ "$plain" != "$recorded" ]; then
+      verdict="DIFFERS: with seed $seed the run ended with status $plain, and with the record $recorded"
+    elif [ "$plain" != 0 ]; then
+      # No `main` that the step can run, or both runs took too long.
+      verdict="skip (interpret: $plain)"
+    elif [ ! -s "$out.$seed.taken.json" ]; then
+      verdict="DIFFERS: with seed $seed the run left no record"
+    elif ! cmp -s "$out.$seed.plain" "$out.$seed.recorded" || ! cmp -s "$out.$seed.stdout" "$out.$seed.recorded.stdout" ||
+        ! cmp -s "$out.$seed.stderr" "$out.$seed.recorded.stderr"; then
+      verdict="DIFFERS: with seed $seed the run with the record isn't the one without it"
+    fi
+    [ -z "$verdict" ] || break
+    records+=("$out.$seed.taken.json")
+  done
+  case $verdict in
+    skip*)
+      not_run=$((not_run + 1))
+      echo "skip $name ${verdict#skip }" >> "$work/skipped.log"
+      continue
+      ;;
+    DIFFERS*)
+      differing=$((differing + 1))
+      echo "DIFFERS  $name: ${verdict#DIFFERS: }"
+      continue
+      ;;
+  esac
+  if python3 "$here/coverage.py" --strict --dump "$out.json" "${dumps[@]}" --record "${records[@]}" \
+      > "$out.coverage" 2>> "$out.log" && ! grep -q 'in none of the dumps' "$out.coverage"; then
     passed=$((passed + 1))
-    echo "ok       $name: $(head -1 "$out.plain") $(sed -n 's/.*"totals":\(.*\)}$/\1/p' "$out.taken.json")"
+    first=${seeds%% *}
+    echo "ok       $name: $(head -1 "$out.$first.plain") $(sed -n 's/.*"totals":\(.*\)}$/\1/p' "$out.$first.taken.json")"
   else
     failed=$((failed + 1))
     echo "FAILED   $name: see $out.log"
   fi
 done
-echo "passed $passed, failed $failed, differing $differing, skipped $skipped"
+echo "passed $passed, failed $failed, differing $differing, skipped $((not_alone + not_run))" \
+  "($not_alone don't compile on their own, $not_run have no run to compare)"
 [ "$failed" = 0 ] && [ "$differing" = 0 ]
