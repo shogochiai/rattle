@@ -2,12 +2,9 @@
 
 load("//bazel:logic.bzl", "logic_test")
 
-# `shapes.json` is not written yet: it has to come from a compiler that is built from this tree.
-# Until it is there, a wildcard must not take this test in.
 logic_test(
     name = "paths_test",
     size = "small",
-    tags = ["manual"],
     compiler = "//bazel:rattle",
     data = [
         "shapes.json",
