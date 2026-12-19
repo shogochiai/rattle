@@ -1,7 +1,7 @@
 # 引き継ぎ書: Rattle コンパイラへの `--dumppaths` 追加
 
 ブランチ `claude/dumppaths`（`shogochiai/rattle`、起点は `anthropics/rattle` の `3237c1496 Initial release`）。
-このファイルと `handover/` は引き継ぎ用で、本体の変更とは別コミットにしてある。
+このファイルと `handover/` は引き継ぎ用。本体の変更は別コミット。
 
 ## 1. 目的
 
@@ -12,71 +12,113 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 
 | 項目 | 状態 |
 |---|---|
-| リポジトリ調査（CLI / MIR / ブートストラップ / 証明規約） | 進行中 |
-| 設計 | 下の 4 節。MIR の意味論の確認待ちが数点 |
-| 実装 | 未着手 |
-| ステージ 0（AnTT のビルド） | 実行中 |
-| ステージ 1（`mir` ステップを持つ `bootstrap` コンパイラ） | 未着手 |
-| 実機テスト | 未着手 |
-| コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（6 節） |
+| リポジトリ調査 | 済（3 節） |
+| 設計 | 済（4 節）。書式は `rattle/compiler/mir/paths/README.md` |
+| 実装 | 書き終えた。**まだ一度もコンパイルしていない**（ステージ 1 待ち） |
+| アルゴリズムの検算 | 済。Python 模型を総当たりの参照実装と 27 万件の乱数で突き合わせて一致（5 節） |
+| ステージ 0（AnTT のビルド） | 済。4 コアで 16 分 |
+| ステージ 1（素の `bootstrap` コンパイラ） | 実行中。構文 5 分、名前解決 約 40 分、その後 MIR と組み立て |
+| 変更入りコンパイラのビルドと実機テスト | 未着手（6 節の手順） |
+| テストの期待値 `tests/shapes.json` | 未作成。実機の出力を手で検算してから置く |
+| コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（8 節） |
 
 ## 3. 調査でわかった重要事項
 
-- **Rattle の MIR は CFG ではない。** BasicBlock / Terminator / SwitchInt は存在しない。
-  `rattle/compiler/mir/src/body.rt` の `Statement` は構造化 IR で、制御は
-  `Cond(test, then, else)`、`Switch(test, arms, otherwise)`、`Block(body)`、`Loop(body)`、
-  `Exit(n)`（外側の Block の末尾か Loop の先頭へ。0 が最内）、`Return`、`Abort(kind)`、
-  `Unreachable`、`Label(k)`（コルーチンの再開点）で表す。パス列挙はこの木の上で行う。
-- **MIR に Span は無い。** 文にも関数にもソース位置が付いていない。関数は名前（`base::Name`）と
-  `ItemId` で識別する。分岐は「関数内での出現順の番号」で識別するしかない。
-- **境界チェックは MIR に無い。** Rattle 本体では `+`、`[i]`、`as` は実行時チェックではなく
-  証明ゴールになる（`skills/rattle/SKILL.md`）。「証明で消えた分岐」に当たるのは `Unreachable` 文。
-- **コンパイラは Rattle 製でセルフホスト。** 変更をテストするには自分でブートストラップが要る。
-  公開バイナリは無い。フルブートストラップは 12 コア / 32 GiB で 4〜6 時間。
-- CLI は `rattle STEP --crate-name NAME --output FILE [OPTION]... INPUT...` の形で、
-  ステップごとに 1 プロセス。`mir ROOT` ステップがクレートの MIR を書く
-  （`rattle/compiler/cli/src/steps.rt` の `mir`）。引数は `rattle/compiler/cli/src/arguments.rt`。
-- ステージ 1 の `bootstrap` バイナリ（証明器なし）にも `mir` ステップがある。だから
-  `--dumppaths` を `cli` クレート側（`mir` ステップ）に入れれば、ステージ 1 だけでテストできる。
-- 計数プロファイル用の `tools/profile/counting.patch` と `tools/tracer` が既にある（分子側の参考）。
-  MIR をそのまま実行する `interpret` ステップもあり、分子（実行時ヒット）を MIR の番号で
-  取るならここが最有力。
+- **Rattle の MIR は CFG ではない。** BasicBlock / Terminator / SwitchInt は無い。
+  `rattle/compiler/mir/src/body.rt` の `Statement` は構造化 IR で、制御は `Cond`、`Switch`、
+  `Block`、`Loop`、`Exit(n)`、`Return`、`Abort`、`Unreachable`、`Label(k)` で表す。
+  `Exit(n)` は外側の `Block` / `Loop` だけを数え（0 が最内）、`Block` なら末尾へ、`Loop` なら
+  先頭へ飛ぶ。`Loop` の本体の終わりは先頭へ戻る。意味は
+  `rattle/compiler/interpreter/src/denotation/frame.rt` と `rattle/logic/semantics` で確認した。
+- **MIR に Span は無い。** 関数は名前と `ItemId`（パスの FNV ハッシュ。ビルド間で安定）で、
+  分岐は「関数内での出現順の番号」で識別する。
+- **境界チェックは実行時テストではなく証明ゴール。** lowering は `Cond(i < len, [], [Unreachable])`
+  を書く。網羅的な `match` の「その他」も `[Unreachable]`。証明済みプログラムでは `Unreachable` は
+  決して実行されない（UB なので）。だから「証明で到達不能と決まったアーム」は
+  **先頭が `Unreachable` のアーム**として MIR から読み取れる。
+- **戻らない呼び出し**（panic、exit）は、型 `{never}`（`ItemId::root("{never}")`）のローカルへの
+  普通の `Call` で、直後に `Unreachable` が来る。これは「到達不能」ではなく「ここで発散」。
+- **定数条件の `Cond`** を lowering はわざと書く（コルーチンの再開専用の枝 `Cond(false, [Label(k); ..], [])` など）。
+- **コルーチン**（`async`）の `poll` は `Entry::Resume(.., ラベル数)` で、入口ではなく `Label(k)` から始まる。
+- **コンパイラは Rattle 製でセルフホスト。公開バイナリは無い。** 変更のテストには自前のブートストラップが要る。
+- CLI は `rattle STEP --crate-name NAME --output FILE [OPTION]... INPUT...`。`mir ROOT` がクレートの MIR を書く
+  （`rattle/compiler/cli/src/steps.rt` の `mir`）。ステージ 1 の `bootstrap` バイナリにも `mir` ステップがある。
+- ブートストラップ用スクリプトは各クレートの `BUILD.bazel` を `sed` で読んで依存を知る
+  （`rattle/bootstrap/steps.sh` の `dependencies`）。行頭が `"//...` の行はすべて依存と見なされる。
+- コンパイラのソースハッシュ（`build/compiler/cli/source-hash/src/lib.rt`）は全 `.rt` から計算され、
+  コンパイラが書くファイルに入る。ソースを変えるとハッシュも変わる。
 
-## 4. 設計（確定前）
+## 4. 実装したもの
 
-- オプション: `rattle mir ... --dumppaths FILE`（`mir` ステップの副出力。`interface` ステップの
-  `--codegen-output` が前例）。上限は `--max-paths COUNT`。
-- 解析は読み取り専用。MIR にも検証済みバックエンドにも触れない。新クレート
-  `rattle/compiler/mir/paths`（依存は `mir`、`base`、`std` 程度）に置き、`cli` から呼ぶ。
-- **分岐責務**: 関数内の `Cond` / `Switch` を出現順に番号付けし、各アームを 1 責務とする。
-  常に全件出す（線形サイズ）。本体が `Unreachable` だけのアームには印を付ける
-  （Idris2 の `impossible` に相当）。
-- **パス責務**: Ball–Larus 式の非巡回パス。始点は関数入口・各ループ先頭（2 周目以降）・
-  コルーチンの各 `Label`。終点は `Return` / `Abort` / `Unreachable` / ループの後退辺（`repeat`）。
-  実行はこれらのパスの列に一意に分解できるので、分子の数え方が曖昧にならない。
-- 関数ごとのパス数は列挙せずに数える（飽和 u64）。上限以下なら全パスを列挙し、超えたら
-  数だけ出す（利用側は分岐責務にフォールバック）。
-- `Unreachable` で終わるパスは `"end": "unreachable"` として残す。verdict がある場合に限り
-  「証明済み到達不能」と読める。`mir` ステップ自体は何も証明しない。
+- **オプション**: `rattle mir ... --dumppaths FILE.json`（副出力）と `--dumppaths-limit COUNT`（既定 256）。
+  `rattle/compiler/cli/src/arguments.rt`、`steps.rt`（`mir` と `write_paths`）、`cli/BUILD.bazel`。
+- **新クレート** `rattle/compiler/mir/paths`（Bazel ラベル `//compiler/mir/paths:mir_paths`）。
+  - `src/run.rt`: 本体を書かれた順に 1 回なめて「次の文に届くパス数」を運ぶエンジン。数える用と
+    1 本たどる用を兼ねる。
+  - `src/lib.rt`: `Dump::new / add / finish`。関数ごとの JSON を組み立てる。
+  - `src/json.rt`: 文字列エスケープなど。
+  - `README.md`: パスの定義と JSON の書式。
+  - `proofs/Lib.antt`、`specs/Lib.antt`、`specs/Allows.antt`: 他の小クレートと同じ最小構成。
+  - `tests/`: `logic_test` 用の `paths.sh`、`shapes.rt`（期待値 `shapes.json` は未作成）。
+- 登録: `rattle/compiler/BUILD.bazel` の `proved` と `lemmas_test` の `data`、`rattle/RELATED_WORK.md`。
+- **パスの定義**: Ball–Larus の非巡回パス。始点は関数入口（コルーチンなら各ラベル）と、
+  「次の周回に届くパスがあるループ」の先頭。終点は `return` / `abort` / `diverges`（戻らない呼び出し）/
+  `unreachable` / `repeat`（ループ先頭への後退辺）/ `fault`（壊れた MIR。常に 0 のはず）。
+- **到達不能の印**: 分岐ごとに `unreachable`（先頭が `Unreachable` のアーム）、`always`（定数条件が
+  必ず取るアーム）、`dead`（どのパスも届かない分岐）。関数ごとに `arms`（全アーム数）と
+  `branches`（取りうるアーム数）。
+- **数え上げと列挙の突き合わせ**: 列挙した本数が数えた本数と違えば `error: internal: ...` で止まる。
 
-## 5. 環境の作り方（新しいセッションで）
+## 5. アルゴリズムの検算（Python 模型）
+
+`handover/model.py` は `run.rt` の逐語的な移植と、継続つきのプログラム点を総当たりする参照実装。
+乱数で作った構造化本体（不正な `Exit`、重複ラベル、定数条件、発散呼び出しを含む）について、
+パスの一覧・終わり方ごとの本数・周回するループ・死んだ分岐が一致することを確かめる。
+
+```sh
+python3 handover/model.py 1 20000    # 種と本数。「ok: ...」と出れば一致
+```
+
+## 6. 環境の作り方と、ビルド・テストの手順
 
 ```sh
 handover/env.sh      # nightly-2026-08-15 + musl ターゲット、スワップ 24G（root 権限が要る）
-handover/stage0.sh   # AnTT をビルド。4 コアで約 25 分
+handover/stage0.sh   # AnTT をビルド。4 コアで 16 分
 handover/stage1.sh   # ステージ 1。rattle/build/stage1/bootstrap ができる。数時間
 ```
 
-- この作業をした環境は 4 コア / 15.7 GiB。ステージ 1 は `std` の名前解決で 17 GB 使うので
-  スワップが必須。`JOBS=3`（1 ジョブ最大 4 GiB）。
+- この作業をした環境は 4 コア / 15.7 GiB。`JOBS=3`（1 ジョブ最大 4 GiB）。スワップ 24G を足した。
 - Bazel は入っていない。`bootstrap.sh` と `bootstrap/steps.sh` は Bazel 無しで動く。
 - `rattle/build/` は `.gitignore` 済み。
+- **変更の無い木**（`anthropics/rattle` の素のクローン）でステージ 1 を作り、そのバイナリで
+  **変更入りの木**の `compiler/cli/bootstrap` をクレートごとにコンパイルしてリンクする、という手順を
+  想定している（`handover/rebuild.sh` を参照。ステージ 1 ができてから書く）。
 
-## 6. この環境でできないこと
+## 7. 利用者の元メモとの違い（報告用）
+
+- 「MIR は BasicBlock と Terminator の CFG」→ 違う。構造化 IR。フックは MIR で正しいが、
+  列挙は木の上でやる。
+- 「各基本ブロックに Span がある」→ MIR には無い。ソース位置が要るなら型付き本体
+  （`rattle/compiler/body`、`Session::try_typed_bodies`）から出す必要がある。今回は未実装。
+- 「証明で消えた分岐を proved_unreachable にする」→ 証明の結果を読む必要は無かった。
+  lowering が証明ゴールを `Unreachable` として MIR に書くので、MIR だけで分かる。
+  ただし「panic しないと証明された関数の panic パス」は契約を見ないと分からず、`diverges` のまま。
+
+## 8. この環境でできないこと
 
 - ステージ 2 以降（証明器入りの `rattle`）のビルドと `bazel test //compiler:proved`。
-  32 GiB と Bazel と長時間が要る。新しいコードの証明ゴールは未確認のまま残る見込み。
+  32 GiB と Bazel と長時間が要る。**新しいコードの証明ゴールは未確認。** `mir_paths` と `cli` は
+  `#![never_panics]` なので、演算子・添字・`unwrap` を使わない書き方にしてあるが、ループの不変条件の
+  レコードなどが要ると言われる可能性はある。
 
-## 7. 次にやること
+## 9. 次にやること
 
-2 節の表の上から順。詳細は作業が進むたびにここへ追記する。
+1. ステージ 1 の完成を待つ（`handover/stage1.sh` は中断しても続きから再開する）。
+2. 変更入りコンパイラをビルドする。コンパイルエラーが出たら直す。
+3. `rattle/compiler/mir/paths/tests/shapes.rt` に `mir --dumppaths` をかけ、出力を手で検算して
+   `shapes.json` として置く。`paths.sh` を通す。
+4. コンパイラ自身のクレート（`core`、`std`、`mir` など）にかけて、落ちないこと・数え上げと列挙が
+   合うことを確かめる。
+5. 参照フロントエンド（ステージ 0）が新しいコードを受け付けるか確かめる（`bootstrap.sh` が通るために必要）。
+6. 余力があれば: 関数ごとのソース位置（`Session::written`）、型付き本体からの分岐ごとの Span、
+   `interpret` ステップでの実行時ヒット（分子）。

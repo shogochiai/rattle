@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:logic.bzl", "logic_test")
+
+logic_test(
+    name = "paths_test",
+    size = "small",
+    compiler = "//bazel:rattle",
+    data = [
+        "shapes.json",
+        "shapes.rt",
+        "//library/core:core_files",
+    ],
+    program = "paths.sh",
+)
