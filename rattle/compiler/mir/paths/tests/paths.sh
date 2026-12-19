@@ -47,6 +47,7 @@ echo 'pub fn broken() -> u8 { missing }' > broken.rt
 
 refuses 'only `mir` takes `--dumppaths`' interface shapes --dumppaths shapes.json "$here/shapes.rt"
 refuses '`--dumppaths-limit` needs `--dumppaths`' mir shapes --dumppaths-limit 8 "$here/shapes.rt"
+refuses 'only one of `--dumppaths` and `--if-io-tests`' mir shapes --if-io-tests core.interface --dumppaths shapes.json "$here/shapes.rt"
 refuses "doesn't end in \`.json\`" mir shapes --dumppaths shapes.txt "$here/shapes.rt"
 refuses 'both outputs' mir shapes --output both.json --dumppaths both.json "$here/shapes.rt"
 cp core.interface old.json

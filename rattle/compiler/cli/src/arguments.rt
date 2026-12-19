@@ -362,6 +362,13 @@ impl<'a> Arguments<'a> {
         if arguments.paths_limit.is_some() && arguments.paths_output.is_none() {
             return Err(String::from("error: `--dumppaths-limit` needs `--dumppaths`"));
         }
+        // With `--if-io-tests` a program may write an empty output and run no step, which would
+        // leave an old dump beside it.
+        if arguments.paths_output.is_some() && !arguments.if_io_tests.is_empty() {
+            return Err(String::from(
+                "error: a step takes only one of `--dumppaths` and `--if-io-tests`",
+            ));
+        }
         if arguments.seed.is_some() && !matches!(arguments.step, Step::Interpret) {
             return Err(String::from("error: only `interpret` takes `--seed`"));
         }

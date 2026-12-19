@@ -75,7 +75,7 @@ pub fn small(n: u8) -> u8 {
     n
 }
 
-/// An index, whose bounds are a goal and not a test: no path goes on from the failing arm.
+/// An index is no decision: that it is in bounds is a goal, and nothing tests it.
 pub fn third(items: &[u8; 4]) -> u8 {
     items[2]
 }

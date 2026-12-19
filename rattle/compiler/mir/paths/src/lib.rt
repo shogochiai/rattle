@@ -247,7 +247,7 @@ fn push_decision(out: &mut String, decision: &Decision) {
                 }
                 // A key can be too large for a reader that keeps numbers as floats.
                 out.push('"');
-                out.push_str(&format!("{key}"));
+                out.push_str(&(*key).to_string());
                 out.push('"');
             }
             out.push(']');

@@ -15,7 +15,8 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 | リポジトリ調査 | 済（3 節） |
 | 設計 | 済（4 節）。書式は `rattle/compiler/mir/paths/README.md` |
 | 実装 | 書き終えた |
-| アルゴリズムの検算 | 済。Python 模型を総当たりの参照実装と 27 万件の乱数で突き合わせて一致（5 節） |
+| アルゴリズムの検算 | 済。Python 模型を総当たりの参照実装と乱数で突き合わせて一致（5 節）。レビュー後の改訂版でも 14 万件 |
+| 別エージェントによる敵対的レビュー | 意味論は済（指摘を反映。11 節）。コンパイル可否と CLI は下の「状態の追記」を見る |
 | ステージ 0（AnTT のビルド） | 済。4 コアで 16 分 |
 | 参照フロントエンド（ステージ 0）が新コードを受理するか | **済。** `mir_paths` と変更した `cli` を、スキップ無しで MIR まで通した（6 節の `delta-stage1.sh front`） |
 | ステージ 1（素の木の `bootstrap` コンパイラ） | 実行中。構文 5 分、名前解決 46 分、MIR 2679 バッチ（3 並列で毎分 70 前後）、その後に組み立て |
@@ -34,12 +35,26 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
   `rattle/compiler/interpreter/src/denotation/frame.rt` と `rattle/logic/semantics` で確認した。
 - **MIR に Span は無い。** 関数は名前と `ItemId`（パスの FNV ハッシュ。ビルド間で安定）で、
   分岐は「関数内での出現順の番号」で識別する。
-- **境界チェックは実行時テストではなく証明ゴール。** lowering は `Cond(i < len, [], [Unreachable])`
-  を書く。網羅的な `match` の「その他」も `[Unreachable]`。証明済みプログラムでは `Unreachable` は
-  決して実行されない（UB なので）。だから「証明で到達不能と決まったアーム」は
-  **先頭が `Unreachable` のアーム**として MIR から読み取れる。
+- **境界チェック・オーバーフロー・キャストは実行時テストではなく証明ゴールで、MIR には何も残らない。**
+  Rattle 方言（`.rt` の既定）の `a[i]` は素の射影になり、境界は「使う箇所のゴール」
+  （`rattle/docs/REFERENCE.md` の表: None of these is checked at run time。
+  `compiler/elaborate/src/walk/places/indexing.rt` は `checks_at_run_time()` のときだけ検査を積む）。
+  `Cond(i < len, [], [Unreachable])` の形（`walk/operations.rt` の `check_index`）が書かれるのは、
+  `match` / `let` の対象が配列要素で、どのパターンもそれを読まない場合だけ（`walk/places.rt` の `subject_place`）。
+  Rust 方言（`dialect(Rust)`、`.rs`）の添字は「panic しうる関数（lang item `CheckedIndex`）の呼び出し」で、
+  これも呼び出し側の分岐にはならない。
+  （この引き継ぎ書の以前の版は「添字ごとに `Cond` と `Unreachable` が書かれる」としていた。誤りで、レビューで訂正した。）
+- **`Unreachable` として MIR に残るのは主に `match`。** 網羅的な `match` の「その他」は `[Unreachable]`。
+  証明済みプログラムでは `Unreachable` は決して実行されない（UB なので）。だから
+  **先頭が `Unreachable` のアーム**は「証明で到達不能と決まったアーム」と読める。
+- **`Unreachable` がアームの先頭に来ない形もある。** `match` のアームを順に試す lowering
+  （`walk/turns.rt` の `in_turn`）は、全部の試しが外れた先（ブロックの末尾）に `Unreachable` を置く。
+  決定木の `Decision::Try` の後ろの `Impossible` も同じ。これらは「終わり方が `unreachable` のパス」になる。
 - **戻らない呼び出し**（panic、exit）は、型 `{never}`（`ItemId::root("{never}")`）のローカルへの
-  普通の `Call` で、直後に `Unreachable` が来る。これは「到達不能」ではなく「ここで発散」。
+  普通の `Call`。値として使われる位置（`NeverToAny`）では直後に `Unreachable` が来る。
+  これは「到達不能」ではなく「ここで発散」。`core` の `panic!` は `process::abort()` の呼び出し。
+- **elaboration は `Exit` / `Return` / `Unreachable` の後ろのコードを捨てる**（`compiler/elaborate/src/draft.rt`
+  の `push_named`）。だから「return の後ろの死んだ分岐」は MIR に現れない。戻らない呼び出しの後ろは残る。
 - **定数条件の `Cond`** を lowering はわざと書く（コルーチンの再開専用の枝 `Cond(false, [Label(k); ..], [])` など）。
 - **コルーチン**（`async`）の `poll` は `Entry::Resume(.., ラベル数)` で、入口ではなく `Label(k)` から始まる。
 - **コンパイラは Rattle 製でセルフホスト。公開バイナリは無い。** 変更のテストには自前のブートストラップが要る。
@@ -66,16 +81,23 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 - **パスの定義**: Ball–Larus の非巡回パス。始点は関数入口（コルーチンなら各ラベル）と、
   「次の周回に届くパスがあるループ」の先頭。終点は `return` / `abort` / `diverges`（戻らない呼び出し）/
   `unreachable` / `repeat`（ループ先頭への後退辺）/ `fault`（壊れた MIR。常に 0 のはず）。
-- **到達不能の印**: 分岐ごとに `unreachable`（先頭が `Unreachable` のアーム）、`always`（定数条件が
-  必ず取るアーム）、`dead`（どのパスも届かない分岐）。関数ごとに `arms`（全アーム数）と
-  `branches`（取りうるアーム数）。
+- **到達不能の印**: 分岐ごとに `unreachable`（先頭が `Unreachable` のアーム。**どのパスも通らない**）、
+  `always`（定数条件が必ず取るアーム）、`dead`（どのパスも届かない分岐）。関数ごとに `arms`（全アーム数）と
+  `branches`（取りうるアーム数）。取れるアームが 1 つも無い分岐に届いたパスは、そこで `unreachable` として終わる。
+- **コルーチンのラベル**がパスの始点になるのは、そのラベルを含む分岐にパスが届く場合だけ
+  （届かないなら、そのラベルを保存して中断するコードも走らない）。`WithStorage` / `WithWitness` の中の
+  ラベルは始点にしない（インタプリタの `skip_to` もそこは探さない）。
+- **switch のキーは 10 進の文字列**（`u128` まであり、数値のままだと JSON 読み手の浮動小数で壊れる）。
+- **数が `u64::MAX` で頭打ちになった関数は、上限に関係なく列挙しない。**
 - **数え上げと列挙の突き合わせ**: 列挙した本数が数えた本数と違えば `error: internal: ...` で止まる。
 
 ## 5. アルゴリズムの検算（Python 模型）
 
 `handover/model.py` は `run.rt` の逐語的な移植と、継続つきのプログラム点を総当たりする参照実装。
-乱数で作った構造化本体（不正な `Exit`、重複ラベル、定数条件、発散呼び出しを含む）について、
-パスの一覧・終わり方ごとの本数・周回するループ・死んだ分岐が一致することを確かめる。
+乱数で作った構造化本体（不正な `Exit`、重複ラベル、定数条件、発散呼び出し、先頭が `Unreachable` の
+アーム、`WithStorage` の中のラベル、分岐を 3〜11 個つないだ「鎖」を含む）について、
+パスの一覧・終わり方ごとの本数・周回するループ・始点になるラベル・死んだ分岐・`unreachable` の一覧が
+一致すること、列挙したパスが通る（分岐, アーム）の組が「通れるアーム」の全部であることを確かめる。
 
 ```sh
 python3 handover/model.py 1 20000    # 種と本数。「ok: ...」と出れば一致
@@ -131,8 +153,11 @@ python3 handover/check_dump.py FILE.json...   # ダンプの中の、別々に�
   列挙は木の上でやる。
 - 「各基本ブロックに Span がある」→ MIR には無い。ソース位置が要るなら型付き本体
   （`rattle/compiler/body`、`Session::try_typed_bodies`）から出す必要がある。今回は未実装。
-- 「証明で消えた分岐を proved_unreachable にする」→ 証明の結果を読む必要は無かった。
-  lowering が証明ゴールを `Unreachable` として MIR に書くので、MIR だけで分かる。
+- 「証明済みの境界チェックは dead code として消えているので proved_unreachable と印を付ける」→
+  Rattle の境界チェック（オーバーフロー、ゼロ除算、キャストも）は最初から実行時テストではなく証明ゴールで、
+  MIR に分岐として現れない。印を付ける相手が無く、分母にも入らない。
+  MIR に `Unreachable` として残るのは網羅的 `match` の「その他」などで、これは証明の結果を読まなくても
+  MIR だけで分かる（ダンプでは `unreachable` のアームとして、パスから除く）。
   ただし「panic しないと証明された関数の panic パス」は契約を見ないと分からず、`diverges` のまま。
 
 ## 8. この環境でできないこと

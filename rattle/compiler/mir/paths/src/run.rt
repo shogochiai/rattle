@@ -255,8 +255,9 @@ impl Run {
     ///
     /// A loop starts paths only if a path reaches its next round, and those paths may reach the
     /// next round of another loop, or a label's decision. So this counts again until it finds no
-    /// more such loops. That takes two passes, unless a coroutine goes on from inside a loop that it
-    /// can't reach from above.
+    /// more such loops. That takes one pass if no loop comes round, and two for most other
+    /// functions: more only if the paths from a loop's top reach the next round of a loop that the
+    /// others don't.
     pub(crate) fn count(&mut self, function: &Function<'_>) {
         self.only = None;
         self.end = None;
