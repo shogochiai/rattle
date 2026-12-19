@@ -24,7 +24,8 @@ Idris2 の `--dump-paths-json` 相当の機能を Rattle に入れる。つま�
 | 本物のフロントエンド（Rattle 製）が新コードを受理するか | **済（型検査・借用検査まで）。** ステージ 1 のコンパイラで `mir_paths`、`cli`、`bootstrap` の `interface` / `codegen-interface` / `mir` が通った（`handover/dump-all.sh`） |
 | コンパイラ自身の全クレートへの適用 | **済。** 77 クレート・44,210 関数を 11 分でダンプ、`check_dump.py` のエラー 0（12 節） |
 | 本物のフロントエンド＋バックエンドで作った第 2 世代のコンパイラ | **済。** `handover/rebuild.sh` で 77 クレートをステージ 1 のコンパイラにコンパイル・リンクさせた（18 分、`rattle/build/dumppaths/bootstrap`）。`tests/paths.sh` が通り、全 77 クレートのダンプと MIR がステージ 1 のものとバイト単位で一致 |
-| コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（8 節）。**未確認** |
+| コンパイラ自身の証明（`//compiler:proved`） | 全体は実行不可（8 節）。**新しいコードの分は手動で確認済み**（13 節: `mir_paths` と `interpreter` は `typing` まで通過） |
+| 第 2 期: 改名、証明の確認、分子（`interpret --record-paths`）、ソース位置 | 13 節 |
 
 ## 3. 調査でわかった重要事項
 
@@ -185,10 +186,12 @@ handover/dump-all.sh COMPILER                  # コンパイラ自身の全ク�
 
 ## 8. この環境でできないこと
 
-- ステージ 2 以降（証明器入りの `rattle`）のビルドと `bazel test //compiler:proved`。
-  32 GiB と Bazel と長時間が要る。**新しいコードの証明ゴールは未確認。** `mir_paths` と `cli` は
-  `#![never_panics]` なので、演算子・添字・`unwrap` を使わない書き方にしてあり、レビューでも
-  「記録や手書きの証明は要らないはず」という読みだったが、証明器を実際に回してはいない。
+（第 1 期の時点の記述。第 2 期で、証明器入りの `rattle` はこの環境でも作れ、新しいクレートの証明は
+Bazel 無しで手動で回せると分かった。13 節を参照。）
+
+- `bazel test //compiler:proved` の全体。32 GiB と Bazel と長時間が要る。Bazel の配布元
+  （`releases.bazel.build` など）はこの環境のネットワーク設定で拒否される。
+- `compiler/cli/rattle`（バイナリ本体）の証明。`proof_megabytes = 21500`（21.5 GB）で、下に 209 クレートある。
 - `bazel test //compiler/mir/paths/tests:paths_test` そのもの。同じスクリプトを手で
   `RATTLE=rattle/build/stage1/bootstrap bash rattle/compiler/mir/paths/tests/paths.sh 作業フォルダ` として通した。
 
@@ -267,3 +270,114 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
   負のキー（`i8` の -1 は `"255"`、`i64` の -1 は `"18446744073709551615"`）、`i128` の `match`（`cond` になる）、
   クロージャ（`...::closure-1::Fn::call`）、9 個の `if`（512 本で `listed: null`）。
 
+
+## 13. 第 2 期: 改名、証明の確認、分子の記録、ソース位置
+
+利用者の指示（第 1 期の「次にやること」への回答）: 1. 証明を回して直す、2. オプション名はハイフン入りでよい、
+3. 分子（実行時にどのパスを通ったか）を `interpret` に足す、4. 分岐ごとのソース位置を型付き本体から出す。
+
+### 13.1 状態
+
+| 項目 | 状態 |
+|---|---|
+| 2. 改名 | **済。** `--dump-paths` / `--dump-paths-limit`（コミット `7e0c99a74`） |
+| 完全版コンパイラ（証明器と `interpret` 入りの `rattle`） | **この環境で作れる。** `handover/full.sh GIVEN` → `rattle/build/dumppaths/rattle`（差分ビルドなら 1 分半） |
+| 1. 証明: `mir_paths`（新クレート全体） | **済。** `contracts` → `theorem` → `typing` が通り、未証明ゴール 0（`mir_paths_test` が見るのは `typing` の出力があること） |
+| 1. 証明: `interpreter`（記録のフック入り） | **済。** 同じく `typing` まで通過（`interpreter_test` 相当）。手書きの証明・spec・Allows の変更は不要だった |
+| 1. 証明: `cli`（オプション解析と `write_paths`） | 進行中（下に 75 クレート。`handover/prove.sh ... backend compiler/cli ...`） |
+| 1. 証明: `cli/rattle`（バイナリ本体。`interpret.rt` の 10 行ほどの変更） | **未確認。** 21.5 GB 要るので、この環境では回せない |
+| 3. 分子の記録 | **済。** `rattle interpret --record-paths FILE.json [--record-paths-limit COUNT]` |
+| 3. 記録の検証 | **済。** `tests/taken.sh`（期待値は手計算と一致）、リポジトリのテストプログラム 88 本で記録とダンプが整合（13.5） |
+| 4. ソース位置 | 未着手（調査中） |
+
+### 13.2 完全版コンパイラの作り方と、バイナリの世代の注意
+
+```sh
+cp rattle/build/dumppaths/bootstrap /tmp/given          # 第 1 期の第 2 世代コンパイラの写し
+handover/full.sh /tmp/given                             # rattle/build/dumppaths/rattle（初回は 210 クレート）
+IMAGE=no JOBS=3 handover/full.sh /tmp/given             # ソースを直したあとの作り直し（1 分半）
+```
+
+**コンパイラは、ソースハッシュの違うバイナリが書いたファイルを読まない。** ソースを 1 行でも直して作り直すと、
+以前のバイナリが書いた `.interface` / `.mir` / `.contracts` などは全部読めなくなる。だから:
+
+- ライブラリの MIR（`rattle/build/lib`）は、コンパイラを作り直すたびに消して作り直す（1 分弱）:
+  `rm -rf rattle/build/lib && DUMPS=build/lib handover/dump-all.sh rattle/build/dumppaths/rattle library/std`
+- **証明には、固定した 1 つのバイナリを使う。** `rattle/build/proofs/rattle` は記録機能を入れる前の完全版の写しで、
+  これに「今のソース」を普通の入力として証明させる（証明器が読むのはソースで、証明器自身のソースではない）。
+  こうすると、下位クレートの契約（6 分〜）を作り直さずに済む。
+
+### 13.3 証明を Bazel 無しで回す
+
+`bazel/proofs.bzl` と `bazel/dev.bzl` がやることを、`handover/prove.sh` が手でなぞる。
+
+```sh
+P=rattle/build/proofs                     # 作業フォルダ（数 GB になる）。$P/rattle が証明に使うバイナリ
+handover/prove.sh $P/rattle $P front compiler/mir/paths:mir_paths logic   # 論理の検査。1 回だけ（1 分強）
+handover/prove.sh $P/rattle $P front compiler/mir/paths:mir_paths below   # 下の 14 クレートの interface と contracts（6 分）
+handover/prove.sh $P/rattle $P front compiler/mir/paths:mir_paths trial   # theorem --trial。残ったゴールを表示（18 秒）
+handover/prove.sh $P/rattle $P front compiler/mir/paths:mir_paths full    # contracts → theorem → typing（30 秒）
+handover/prove.sh $P/rattle $P front compiler/interpreter below           # 下にもう 2 クレート（30 秒）
+handover/prove.sh $P/rattle $P front compiler/interpreter trial           # 1 分半
+handover/prove.sh $P/rattle $P front compiler/interpreter full            # 2 分強
+handover/prove.sh $P/rattle $P backend compiler/cli logic                 # backend の論理（x86 の模型入り）。50 秒
+handover/prove.sh $P/rattle $P backend compiler/cli below                 # 下の 75 クレート。長い
+```
+
+- `trial` は `--only 名前の接頭辞` で関数を絞れる（証明上の名前。`m::f` は `m-f`、メソッドは
+  `denotation-frame-impl-Frame-a-step` のような形）。該当なしはエラーになる。
+- **`trial` が本当にゴールを見つけることは確かめた。** `fn sanity(numbers: &[usize]) -> usize { numbers[0] + 1 }`
+  を一時的に足すと `goal in_bounds-numbers` と `goal overflow_add-result` が報告され、消すと 0 に戻る。
+- 出力があるステップは飛ばすので、下位クレートのソースを直したら `$P/名前.*` を消してから回す。
+- 証明の対象クレートのソースを直したら、`$P/mir_paths.{contracts,theorem,typing}` などを消して `full` をやり直す。
+- 証明のために契約を弱めたり `requires` を足したりはしていない。`proved = False`、`unproved`、`axioms` も足していない。
+
+### 13.4 分子の記録: 何を足したか
+
+- **オプション**: `rattle interpret ... --record-paths FILE.json`、`--record-paths-limit COUNT`（既定 256）。
+  `compiler/cli/src/arguments.rt`、`compiler/cli/rattle/src/interpret.rt`。
+- **`mir_paths` に 2 ファイル**:
+  - `src/chart.rt`: 関数の本体に番号を振り（関数本体が 0、分岐のアームは連番、ブロック・ループ・storage は 1 つずつ）、
+    各文が「何番の分岐か／何番のループか／どの内側の本体に入るか／戻らない呼び出しか」を引けるようにする。
+    番号の振り方はダンプと同じ「書かれた順」。
+  - `src/taken.rt`: `Taken`（記録全体）と `Trail`（1 回の呼び出しが今いる本体の列と、たどっているパス）。
+    関数は最初に呼ばれた時に chart を作る。JSON を書くのもここ。
+  - `src/never.rt`: 「戻らない呼び出し」の判定を `run.rt` から切り出して、両方で使う。
+- **インタプリタ**（`compiler/interpreter`）: `Evaluator` に `taken: Option<Taken>`、`Frame` に `id`、`arm`
+  （直前の `Cond` / `Switch` が取ったアーム）、`trail`。`Frame::step` は記録中だけ `step_recorded` に回る。
+  `step_recorded` は、これから実行する文を分類し（`Seen`）、実行後に記録へ知らせる。記録なしの経路に足したのは
+  「記録中か」の判定 1 つと、`cond` / `switch` でのアーム番号の保存だけ。
+  結果は別の入口 `Program::run_recording(...) -> (Run, Taken)` で返す（`Run` の型は変えていない）。
+- **書式**は `rattle/compiler/mir/paths/README.md` の「What a run took」。関数ごとに `calls`、分岐ごとのアームの回数 `arms`、
+  終わりまで行ったパス `taken`（回数つき）、実行が終わった時に途中だったパス `cut`、上限を超えた分 `unlisted`。
+- **記録するのはインタプリタだけ。** コンパイルした実行ファイルには何も入らない。`interpret` をオプション無しで
+  走らせた時の差は 13.6。
+
+### 13.5 記録の検証
+
+```sh
+RATTLE=$PWD/rattle/build/dumppaths/rattle bash rattle/compiler/mir/paths/tests/taken.sh /tmp/taken-test   # 50 秒
+handover/record-all.sh rattle/build/dumppaths/rattle /tmp/record-all     # テストプログラム全部。6 分半
+python3 handover/coverage.py --dump app.json lib/*.json --record app.taken.json --functions --missed
+```
+
+- `tests/taken.sh`（Bazel では `//compiler/mir/paths/tests:taken_test`）: `walks.rt`（分岐・ループ・switch・再帰・
+  コルーチンの再開・呼ばれない関数）と `falls.rt`（呼び出しの中で panic）を記録つきで走らせ、テストクレート自身の
+  関数の記録を期待値と比べる。期待値は手計算と一致。ほかに: 記録の有無で結果が変わらない、通ったパスがすべて
+  同じ実行で作ったダンプの列挙に入っている、上限 0 でも回数が変わらない、始められない実行は古い記録を残さない、
+  オプションの誤用 5 種。
+- `handover/record-all.sh`: `rattle/tests/programs` の `main.rt` 121 本のうち、単体でコンパイルできた 88 本を
+  記録なし・ありの両方で走らせた。**88 本すべてで、結果ファイルと標準出力が記録の有無で同じ、通ったパスは全部
+  ダンプに列挙されたもの、回数の検算も一致**（25,837 回の呼び出し。`coverage.py --strict` の警告 0）。
+  残り 33 本は、別クレートが要る（32 本）か、60 秒で終わらない（1 本）。
+  記録に現れた形: ラベルからの始点（コルーチン。3 本）、ループ（48 本）、`cut`（16 本）、`diverges`、`abort`。
+- `handover/coverage.py`: ダンプと記録を突き合わせて、クレートごと（`--functions` で関数ごと）に
+  関数・ブランチ・パスのカバレッジを出す。`--missed` で通っていないアームとパス、`--strict` で不整合があれば失敗。
+- **単体テスト（`#[test]`）は対象外。** `#[test]` はハーネスがネイティブで走らせるので、インタプリタを通らない。
+  `rattle interpret` が走らせるのは `main` だけ。テストの分子を取るには、`interpret` に「どの関数を走らせるか」の
+  オプションを足す必要がある（未実装）。
+
+### 13.6 オーバーヘッド
+
+`handover/overhead.sh PROGRAM.rt RUNS WORK NEW NEW_LIB [OLD OLD_LIB]` で測る。
+（数値は最終報告の時点で追記する。暫定値: 呼び出しの多いベンチマークで、記録あり約 +18%、記録なしは誤差の範囲。）
