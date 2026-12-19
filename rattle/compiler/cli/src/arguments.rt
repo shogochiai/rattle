@@ -90,6 +90,11 @@ options:
                             (default: 100 KiB)
   --threads COUNT           how many threads to use (default: 1, or for build, up to one per processor)
   --seed NUMBER             what decides the interpret step's choices, such as its schedule (default: 0)
+  --record-paths FILE       where the interpret step also writes, as JSON, the paths that the run
+                            took through each function, in the numbers that --dump-paths gives
+  --record-paths-limit COUNT
+                            how many different paths --record-paths lists for a function; it only
+                            counts the times that the run took any other (default: 256)
 
 options of build, object and verdict, which by default make a dev build. That specializes generic
 code, inlines small functions and allocates registers, and compiles quickly:
@@ -155,6 +160,9 @@ starts, or of table space stops with SIGTRAP and no message, unless memory runs 
 /// With more paths than this, a function's are counted but not listed.
 const DEFAULT_LISTED_PATHS: u64 = 256;
 
+/// A run's record lists this many of the paths that it took through a function.
+const DEFAULT_RECORDED_PATHS: u64 = 256;
+
 #[derive(Clone, Copy)]
 pub enum Step {
     Build,
@@ -203,6 +211,8 @@ pub struct Arguments<'a> {
     pub export_output: Option<&'a str>,
     pub paths_output: Option<&'a str>,
     paths_limit: Option<u64>,
+    pub record_output: Option<&'a str>,
+    record_limit: Option<u64>,
     pub image: Option<&'a str>,
     pub axioms: Vec<&'a str>,
     /// Their names have dots, unlike a foreign function's path.
@@ -262,6 +272,8 @@ impl<'a> Arguments<'a> {
             export_output: None,
             paths_output: None,
             paths_limit: None,
+            record_output: None,
+            record_limit: None,
             image: None,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
@@ -372,6 +384,12 @@ impl<'a> Arguments<'a> {
         if arguments.seed.is_some() && !matches!(arguments.step, Step::Interpret) {
             return Err(String::from("error: only `interpret` takes `--seed`"));
         }
+        if arguments.record_output.is_some() && !matches!(arguments.step, Step::Interpret) {
+            return Err(String::from("error: only `interpret` takes `--record-paths`"));
+        }
+        if arguments.record_limit.is_some() && arguments.record_output.is_none() {
+            return Err(String::from("error: `--record-paths-limit` needs `--record-paths`"));
+        }
         arguments.check_image()?;
         arguments.check_processor()?;
         arguments.check_mir()?;
@@ -447,7 +465,8 @@ impl<'a> Arguments<'a> {
 
     fn check_outputs(&self) -> Result<(), String> {
         let overwrites = |path: &str| format!("error: writing {path} would overwrite an input");
-        match self.codegen_output.or(self.export_output).or(self.paths_output) {
+        let other = self.codegen_output.or(self.export_output);
+        match other.or(self.paths_output).or(self.record_output) {
             _ if self.may_read(self.output) => Err(overwrites(self.output)),
             Some(path) if self.may_read(path) => Err(overwrites(path)),
             Some(path) if path == self.output => Err(format!("error: both outputs are {path}")),
@@ -546,6 +565,11 @@ impl<'a> Arguments<'a> {
     /// How many paths a function may have for `--dump-paths` to list them.
     pub fn paths_limit(&self) -> u64 {
         self.paths_limit.unwrap_or(DEFAULT_LISTED_PATHS)
+    }
+
+    /// How many of the paths that a run took through a function `--record-paths` lists.
+    pub fn record_limit(&self) -> u64 {
+        self.record_limit.unwrap_or(DEFAULT_RECORDED_PATHS)
     }
 
     /// Whether to tell of each function that a pass gave up on. A default build doesn't, and nor
@@ -649,6 +673,9 @@ impl<'a> Arguments<'a> {
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
             "--threads" => self.threads = Some(parse_count(value)?),
             "--seed" => self.seed = Some(parse_amount(value)?),
+            "--record-paths" if value.ends_with(".json") => self.record_output = Some(value),
+            "--record-paths" => return Err(format!("error: {value} doesn't end in `.json`")),
+            "--record-paths-limit" => self.record_limit = Some(parse_amount(value)?),
             _ => set_effort(&mut self.effort, option, value)?,
         }
         Ok(())

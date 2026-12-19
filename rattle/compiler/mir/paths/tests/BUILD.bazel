@@ -13,3 +13,17 @@ logic_test(
     ],
     program = "paths.sh",
 )
+
+logic_test(
+    name = "taken_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = [
+        "falls.json",
+        "falls.rt",
+        "walks.json",
+        "walks.rt",
+        "//library/core:core_files",
+    ],
+    program = "taken.sh",
+)

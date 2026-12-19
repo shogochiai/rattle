@@ -21,6 +21,7 @@ use crate::program::Program;
 use crate::types::Types;
 use layout::{Concrete, Environment, Layout, View};
 use mir::{AbortKind, Declaration, Generics, List, Local, Term, TermIndex, Ty};
+use mir_paths::Taken;
 use std::mem;
 
 pub(crate) const TYPE_OVERFLOW: Outcome = Outcome::Aborted(AbortKind::TypeOverflow);
@@ -34,6 +35,8 @@ pub(crate) struct Evaluator<'a> {
     pub(crate) world: World,
     /// The values that the running `decode` has begun.
     pub(crate) decoded: u64,
+    /// The paths that the run has taken, if it records them.
+    pub(crate) taken: Option<Taken>,
 }
 
 /// The state of one call.

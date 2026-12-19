@@ -6,13 +6,13 @@
 //! A pass reads the statements in written order, and keeps how many paths reach the next one. That
 //! is enough, since a body's only backward jumps are to the tops of its loops, and a path ends there.
 
-use base::ItemId;
-use mir::{Arm, Body, Entry, Function, List, Operand, Statement, Term, Ty, Walk};
+use crate::never::{Nevers, is_set};
+use mir::{Arm, Body, Entry, Function, List, Operand, Statement, Ty, Walk};
 use std::mem::replace;
 
 /// Where a path starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Start {
+pub enum Start {
     /// The function's first statement.
     Entry,
     /// A label, where a coroutine goes on.
@@ -23,7 +23,7 @@ pub(crate) enum Start {
 
 /// Where a path ends.
 #[derive(Clone, Copy)]
-pub(crate) enum End {
+pub enum End {
     Return,
     /// The end of this loop's body, or an exit to its top. The next round is another path.
     Repeat(usize),
@@ -182,8 +182,6 @@ struct Rest<'a> {
 
 #[derive(Drop)]
 pub(crate) struct Run {
-    /// Lowering gives this type to the result of a call that never returns.
-    never: ItemId,
     /// The start of the one path to follow. With none, the pass counts the paths from every start.
     only: Option<Start>,
     /// Whether the path to follow has started.
@@ -196,9 +194,8 @@ pub(crate) struct Run {
     reached: Vec<u64>,
     /// How many `WithStorage` and `WithWitness` are around it. A coroutine goes on from no label there.
     storages: usize,
-    /// For each term and each local in scope, whether it is that type or has it.
-    never_terms: Vec<bool>,
-    never_locals: Vec<bool>,
+    /// Which calls never return.
+    nevers: Nevers,
     /// How many labels a coroutine has.
     label_count: u32,
     /// The labels that a count has met where a coroutine could go on, whether or not it does.
@@ -222,15 +219,13 @@ pub(crate) struct Run {
 impl Run {
     pub(crate) fn new() -> Self {
         Run {
-            never: ItemId::root("{never}"),
             only: None,
             has_started: false,
             reaching: 0,
             open: Vec::new(),
             reached: Vec::new(),
             storages: 0,
-            never_terms: Vec::new(),
-            never_locals: Vec::new(),
+            nevers: Nevers::new(),
             label_count: 0,
             met: Vec::new(),
             decisions: 0,
@@ -333,14 +328,7 @@ impl Run {
         self.met.clear();
         self.decisions = 0;
         self.loops = 0;
-        self.never_terms.clear();
-        self.never_locals.clear();
-        for _ in 0..function.generics.parameter_count {
-            self.never_terms.push(false);
-        }
-        self.add_terms(function.generics.terms.clone());
-        self.add_locals(function.parameters.clone());
-        self.add_locals(function.variables.clone());
+        self.nevers.begin(function);
 
         let is_coroutine = match &function.entry {
             Entry::Start => {
@@ -360,26 +348,6 @@ impl Run {
         self.reaching = if starts_here { 1 } else { 0 };
     }
 
-    fn add_terms(&mut self, terms: List<'_, Term<'_>>) {
-        for term in terms {
-            let is_never = match term {
-                Term::Named(id, _) => id == self.never,
-                _ => false,
-            };
-            self.never_terms.push(is_never);
-        }
-    }
-
-    fn add_locals(&mut self, types: List<'_, Ty>) {
-        for ty in types {
-            let is_never = match ty {
-                Ty::Term(index) => has(&self.never_terms, index as usize),
-                _ => false,
-            };
-            self.never_locals.push(is_never);
-        }
-    }
-
     fn statement<'a>(&mut self, walk: &mut Walk<'a, Frame<'a>>, statement: Statement<'a>) {
         match statement {
             Statement::Assign(..)
@@ -388,7 +356,7 @@ impl Run {
             | Statement::Bulk(..)
             | Statement::ReadConstant(..) => {}
             Statement::Call(result, _, _) => {
-                if has(&self.never_locals, result as usize) {
+                if self.nevers.has(result) {
                     self.end_here(End::Diverges);
                 }
             }
@@ -397,13 +365,9 @@ impl Run {
                 walk.enter(body, Frame::Storage);
             }
             Statement::WithWitness(_, _, terms, variables, body) => {
-                let frame = Frame::Witness(self.never_terms.len(), self.never_locals.len());
-                // The witness is one more term, and the statement's own come after it.
-                self.never_terms.push(false);
-                self.add_terms(terms);
-                self.add_locals(variables);
+                let (terms, locals) = self.nevers.open(terms, variables);
                 self.storages = self.storages.saturating_add(1);
-                walk.enter(body, frame);
+                walk.enter(body, Frame::Witness(terms, locals));
             }
             Statement::Cond(condition, on_true, on_false) => {
                 let always = match condition {
@@ -456,8 +420,7 @@ impl Run {
         match frame {
             Frame::Storage => self.storages = self.storages.saturating_sub(1),
             Frame::Witness(terms, locals) => {
-                self.never_terms.truncate(terms);
-                self.never_locals.truncate(locals);
+                self.nevers.close(terms, locals);
                 self.storages = self.storages.saturating_sub(1);
             }
             Frame::Block => {
@@ -611,7 +574,7 @@ impl Run {
         match self.only {
             None => {
                 self.found.repeats.push(false);
-                if has(&self.seeds, index) {
+                if is_set(&self.seeds, index) {
                     self.reaching = self.reaching.saturating_add(1);
                 }
             }
@@ -704,14 +667,6 @@ impl Run {
 
     fn take(&mut self) -> u64 {
         replace(&mut self.reaching, 0)
-    }
-}
-
-/// Whether the list has this entry, and it is set.
-fn has(flags: &[bool], index: usize) -> bool {
-    match flags.get(index) {
-        Some(flag) => *flag,
-        None => false,
     }
 }
 

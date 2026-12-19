@@ -15,6 +15,9 @@ use std::io::Write;
 #[never_panics]
 #[unconfined]
 pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
+    if let Some(path) = arguments.record_output {
+        disk::remove_old(path)?;
+    }
     let (mut units, mut foreign) = (Vec::new(), Vec::new());
     for path in &arguments.inputs {
         let (_, (unit, own)) = disk::read_with_limits::<(Unit, Foreign)>(
@@ -59,7 +62,16 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
     options.system_calls = runtime::system_call_names();
     options.limits = arguments.effort();
     options.seed = arguments.seed.unwrap_or(0);
-    let run = program.run(main, &[], &options);
+    let run = match arguments.record_output {
+        Some(path) => {
+            let (run, taken) = program.run_recording(
+                main, &[], &options, arguments.record_limit(),
+            );
+            disk::write(path, taken.finish(arguments.crate_name).as_bytes())?;
+            run
+        }
+        None => program.run(main, &[], &options),
+    };
     std::io::stdout().write_all(run.stdout()).map_err(
         |error| format!("error: can't print the program's output: {error}"),
     )?;

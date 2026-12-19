@@ -7,11 +7,18 @@
 #![total(derives)]
 #![never_panics]
 
+mod chart;
 mod json;
+mod never;
 mod run;
+mod taken;
+
+pub use crate::chart::{Chart, Mark};
+pub use crate::run::{End, Start};
+pub use crate::taken::{Taken, Trail};
 
 use crate::json::{push_count, push_index, push_indices, push_string};
-use crate::run::{Choice, Decision, End, Ends, Found, Run, Start};
+use crate::run::{Choice, Decision, Ends, Found, Run};
 use base::ItemId;
 use mir::{Entry, Function, PackedFunction};
 use std::mem::replace;

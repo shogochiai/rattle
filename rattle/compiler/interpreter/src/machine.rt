@@ -37,6 +37,7 @@ use base::ItemId;
 use layout::Concrete;
 use limits::Limit;
 use mir::{AbortKind, PackedDeclaration, Ty};
+use mir_paths::Taken;
 use std::mem;
 
 #[derive(Drop)]
@@ -70,6 +71,7 @@ impl<'a> Machine<'a> {
                 program,
                 world: World::new(options),
                 decoded: 0,
+                taken: None,
             },
             threads: Vec::new(),
             steps_left: steps,
@@ -83,6 +85,32 @@ impl<'a> Machine<'a> {
     {
         let outcome = self.run_to_end(entry, arguments);
         self.report(outcome)
+    }
+
+    /// Runs as `run` does, and also gives the paths that the run took. `limit` is how many
+    /// different ones the record lists for a function.
+    pub(crate) fn run_recording(mut self, entry: ItemId, arguments: &[u128], limit: u64) -> (Run, Taken)
+        requires { self.threads ≡ [] }
+    {
+        self.evaluator.taken = Some(Taken::new(limit));
+        let outcome = self.run_to_end(entry, arguments);
+        let taken = self.stop_recording(limit);
+        (self.report(outcome), taken)
+    }
+
+    /// Takes the run's record. The calls that are still running were each on a path, which the
+    /// run's end cuts short.
+    fn stop_recording(&mut self, limit: u64) -> Taken {
+        let mut taken = match self.evaluator.taken.take() {
+            Some(taken) => taken,
+            None => Taken::new(limit),
+        };
+        for thread in self.threads.iter() {
+            for frame in thread.frames.iter() {
+                frame.stop(&mut taken);
+            }
+        }
+        taken
     }
 
     pub(crate) fn compute(
