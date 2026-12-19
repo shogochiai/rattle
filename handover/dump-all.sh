@@ -8,6 +8,7 @@
 # mir ステップは本体の型検査と借用検査もするので、新しいクレートを本物のフロントエンドが受理するかも
 # これで分かる。できている出力は飛ばす（ソースを直したら、そのクレート以降の出力を消すこと）。
 # JOBS は同時に走らせる mir ステップの数（既定 2）。インターフェースの 2 ステップは別に並べて走る。
+# DUMPS で出力先を変えられる（rattle フォルダからの相対パス。既定は build/dumps）。
 
 set -euo pipefail
 
@@ -16,7 +17,7 @@ target=${2:-compiler/cli/bootstrap}
 cd "$(dirname "$0")/../rattle"
 source bootstrap/steps.sh
 
-folder=build/dumps
+folder=${DUMPS:-build/dumps}
 jobs_limit=${JOBS:-2}
 mkdir -p "$folder"
 

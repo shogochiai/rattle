@@ -27,7 +27,7 @@ The dump leaves out what no run of a proved program reaches, and says what it le
 - **An arm that a constant condition never takes.** Lowering writes some `Cond`s on constants. One is around the code that only a resumed coroutine enters, which has a label inside it. Such a decision has `"always"`, the arm that it takes.
 - **Dead code**, which is after a call that never returns, or in an arm that a constant rules out. A decision that no path reaches has `"dead"`, and a loop there starts no paths, and neither does a label in an arm of such a decision. A loop also starts none if nothing reaches its next round, as in `loop { break }`.
 
-An `Unreachable` elsewhere ends the paths that reach it, with the end `"unreachable"`, and so does a decision that has no arm left to take. Those paths are not ones to cover either, though the arms that they take still count as `branches`. The compiler writes such an `Unreachable` as the whole body of a function that nothing can call, such as a method of an enum with no variants, and after a `match` whose arms it tries one after another, for when none of them matches.
+An `Unreachable` elsewhere ends the paths that reach it, with the end `"unreachable"`, and so does a decision that has no arm left to take. Those paths are not ones to cover either, though the arms that they take still count as `branches`. The compiler writes such an `Unreachable` as the whole body of a function that nothing can call, such as a method of an enum with no variants. It can also write one after a `match` whose arms it tries one after another, for when none of them matches.
 
 Most of what a proof rules out is not in MIR at all. That an index is in bounds, that a sum doesn't overflow and that a cast fits are goals, and nothing tests them when the program runs. So they are no decisions, and add no paths. In the Rust dialect an index is checked by a call that may panic, which is no decision of its caller either.
 
@@ -49,10 +49,10 @@ Each function has these.
 
 | Field | Meaning |
 |---|---|
-| `name` | Its path, such as `app::shapes::area` or `app::impl-Shape-for-Square::area`. A closure's or a coroutine's has the compiler's names for those. |
+| `name` | Its path, such as `app::shapes::area` or `app::impl-Shape-for-Square::area`. A closure's is like `app::run::closure-1::Fn::call`, and the `poll` of an `async fn` like `app::fetch::future::impl-Future::poll`. |
 | `id` | The hash of that path, which the compiler's other files name it by, as 16 hex digits |
 | `entry` | `"start"`, or `"resume"` for a coroutine |
-| `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last, as strings of digits, since a key can be as large as a `u128`; and `unreachable`, `always` and `dead` as above, where they apply |
+| `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; and `unreachable`, `always` and `dead` as above, where they apply. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
 | `loops` | How many loops it has |
 | `repeating` | The loops that have a next round, and so start paths |
 | `labels` | A coroutine's labels that start paths, in the order of the body |

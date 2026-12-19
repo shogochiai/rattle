@@ -23,7 +23,7 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 | 実機テスト | **済。** `tests/paths.sh` がステージ 1 のコンパイラで通る。期待値 `tests/shapes.json` は実機の出力で、15 関数すべてが手計算の予測と一致 |
 | 本物のフロントエンド（Rattle 製）が新コードを受理するか | **済（型検査・借用検査まで）。** ステージ 1 のコンパイラで `mir_paths`、`cli`、`bootstrap` の `interface` / `codegen-interface` / `mir` が通った（`handover/dump-all.sh`） |
 | コンパイラ自身の全クレートへの適用 | **済。** 77 クレート・44,210 関数を 11 分でダンプ、`check_dump.py` のエラー 0（12 節） |
-| 本物のフロントエンド＋バックエンドで作った第 2 世代のコンパイラ | 実行中（`handover/rebuild.sh`）。結果は下の「状態の追記」 |
+| 本物のフロントエンド＋バックエンドで作った第 2 世代のコンパイラ | **済。** `handover/rebuild.sh` で 77 クレートをステージ 1 のコンパイラにコンパイル・リンクさせた（18 分、`rattle/build/dumppaths/bootstrap`）。`tests/paths.sh` が通り、全 77 クレートのダンプと MIR がステージ 1 のものとバイト単位で一致 |
 | コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（8 節）。**未確認** |
 
 ## 3. 調査でわかった重要事項
@@ -114,6 +114,11 @@ handover/stage1.sh   # ステージ 1。rattle/build/stage1/bootstrap ができ�
 
 - この作業をした環境は 4 コア / 15.7 GiB。`JOBS=3`（1 ジョブ最大 4 GiB）。スワップ 24G を足したが、
   ステージ 1 の間メモリは 2〜4 GiB しか使わず、スワップは使われなかった。
+- ステージ 1 の実測（4 コア）: 構文 5 分、名前解決 46 分、MIR 2679 バッチ 104 分（`JOBS=3`）、
+  組み立て 54 分（`JOBS=4`。到達項目の調査 43 巡で 27 分、コード片 420 個で 22 分）。合わせて約 3.5 時間。
+  変更入りの木だけで最初からやるなら `handover/stage1.sh`（= `bootstrap.sh` のステージ 1）で同じくらい。
+- できたステージ 1 のコンパイラの速さ: `core` の `interface` 67 秒、`codegen-interface` 84 秒、
+  `mir --dumppaths` は 1 分未満。コンパイラ全 77 クレートのダンプが 11 分。
 - Bazel は入っていない。`bootstrap.sh` と `bootstrap/steps.sh` は Bazel 無しで動く。
 - `rattle/build/` は `.gitignore` 済み。
 
@@ -234,4 +239,10 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
   `check_dump.py` の検査（通るアームの集合、終わり方の内訳、順序と重複、合計）もエラー 0。
 - 上限 20,000 で `typeck`（1,869 関数、27,531 パス）を全部列挙させても整合し、MIR の出力は変わらない。
 - 新クレート自身は 66 関数・1,774 パス。`cli::steps::write_paths` は 6 パスで、ソースから手で数えた結果と一致。
+- 第 2 世代のコンパイラ（`rattle/build/dumppaths/bootstrap`）は同じ 77 クレートを 2 分半でダンプし、
+  出力はステージ 1 のものと全部同じ（`DUMPS=build/dumps2 handover/dump-all.sh rattle/build/dumppaths/bootstrap`）。
+- ほかに実機で確かめた形: ループの中の `await`（ラベルとループの両方が始点になる）、ガード付きや範囲の `match`
+  （`cond` の列になる。`Unreachable` は出ない）、`match items[2] { _ => 0 }`（`unreachable: [1]` の `cond`）、
+  負のキー（`i8` の -1 は `"255"`、`i64` の -1 は `"18446744073709551615"`）、`i128` の `match`（`cond` になる）、
+  クロージャ（`...::closure-1::Fn::call`）、9 個の `if`（512 本で `listed: null`）。
 
