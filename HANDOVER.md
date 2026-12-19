@@ -258,6 +258,10 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
 - 新クレート自身は 66 関数・1,774 パス。`cli::steps::write_paths` は 6 パスで、ソースから手で数えた結果と一致。
 - 第 2 世代のコンパイラ（`rattle/build/dumppaths/bootstrap`）は同じ 77 クレートを 2 分半でダンプし、
   出力はステージ 1 のものと全部同じ（`DUMPS=build/dumps2 handover/dump-all.sh rattle/build/dumppaths/bootstrap`）。
+- リポジトリのテストプログラム（`reference/tests/programs` と `tests/programs` の 273 ファイル）にも一括でかけた:
+  単体でコンパイルできた 199 本（1,929 関数、コルーチン 16 個）のダンプはすべて検査を通り、内部エラーは 0。
+  残り 74 本は別クレートが要るなどの理由でコンパイル自体が拒否され、ダンプは残らなかった（仕様どおり）。
+  ほかに `async` のテスト 5 クレート（コルーチン 33 個）も検査を通った。
 - ほかに実機で確かめた形: ループの中の `await`（ラベルとループの両方が始点になる）、ガード付きや範囲の `match`
   （`cond` の列になる。`Unreachable` は出ない）、`match items[2] { _ => 0 }`（`unreachable: [1]` の `cond`）、
   負のキー（`i8` の -1 は `"255"`、`i64` の -1 は `"18446744073709551615"`）、`i128` の `match`（`cond` になる）、
