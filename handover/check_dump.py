@@ -5,10 +5,12 @@
 
 調べること（どれもコンパイラの中の別々の計算どうしの突き合わせ）:
   - 関数ごとに、終わり方の内訳の合計がパス数に等しい
-  - 上限以下なら全部のパスが並び、超えていれば null
+  - 上限以下なら全部のパスが並び、超えているか数が頭打ち (u64::MAX) なら null
   - 並んだパスの終わり方の内訳が、数えた内訳に等しい
-  - パスの選択は、分岐の番号が増える順で、アームの番号が範囲内、定数条件なら always のアーム
-  - 並んだパスが通る（分岐, アーム）の組は、死んでいない分岐のアームのすべてで、それだけ
+  - パスの選択は、分岐の番号が増える順で、アームの番号が範囲内、定数条件なら always のアーム、
+    unreachable のアームは通らない
+  - 並んだパスが通る（分岐, アーム）の組は、死んでいない分岐の「通れるアーム」のすべてで、それだけ
+  - switch のキーは 10 進数の文字列
   - 同じ始点の中でパスに重複が無く、選択の列は辞書順
   - 始点は、入口（コルーチンなら各ラベル）と、周回するループ
   - arms / branches / totals が分岐の一覧から計算し直した値に等しい
@@ -39,6 +41,9 @@ def check_function(function, limit):
         elif kind == "switch":
             if len(d["keys"]) + 1 != d["arms"]:
                 errors += fail(name, f"decision {index} has {d['arms']} arms for {len(d['keys'])} lists of keys")
+            if not all(isinstance(key, str) and key.isdigit() and str(int(key)) == key and int(key) < 2**128
+                       for keys in d["keys"] for key in keys):
+                errors += fail(name, f"decision {index} has keys that are not numbers in strings: {d['keys']}")
             if "always" in d:
                 errors += fail(name, f"decision {index} is a switch with an arm that it always takes")
         else:
@@ -72,10 +77,10 @@ def check_function(function, limit):
 
     listed = function["listed"]
     if listed is None:
-        if paths <= limit:
+        if paths <= limit and paths < 2**64 - 1:
             errors += fail(name, f"{paths} paths are within the limit, but not listed")
         return errors, 1
-    if paths > limit:
+    if paths > limit or paths >= 2**64 - 1:
         errors += fail(name, f"{paths} paths are over the limit, but listed")
     if len(listed) != paths:
         errors += fail(name, f"{len(listed)} paths are listed of {paths}")
@@ -108,7 +113,7 @@ def check_function(function, limit):
                 break
             before = decision
             d = decisions[decision]
-            if arm >= d["arms"] or d.get("always", arm) != arm:
+            if arm >= d["arms"] or d.get("always", arm) != arm or arm in d.get("unreachable", []):
                 errors += fail(name, f"a path takes arm {arm} of decision {decision}")
             if d.get("dead"):
                 errors += fail(name, f"a path reaches decision {decision}, which is dead")
@@ -125,7 +130,8 @@ def check_function(function, limit):
         if d.get("dead"):
             continue
         for arm in [d["always"]] if "always" in d else range(d["arms"]):
-            wanted.add((index, arm))
+            if arm not in d.get("unreachable", []):
+                wanted.add((index, arm))
     if taken != wanted and len(listed) == paths:
         errors += fail(name, f"the paths take {sorted(taken ^ wanted)} or not, against the decisions")
     return errors, 0

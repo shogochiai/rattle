@@ -15,6 +15,16 @@ def sat(a, b):
     return min(U64, a + b)
 
 
+def starts_unreachable(body):
+    return bool(body) and body[0][0] == "unreachable"
+
+
+def next_open(arm, unreachable):
+    while arm in unreachable:
+        arm += 1
+    return arm
+
+
 # ---- structured bodies -------------------------------------------------------------------------
 # A statement is a tuple:
 #   ("simple",)                     Assign and the like
@@ -55,7 +65,10 @@ class Run:
         self.has_started = False
         self.reaching = 0
         self.open = []
+        self.reached = []
+        self.storages = 0
         self.label_count = 0
+        self.met = []
         self.decisions = 0
         self.loops = 0
         self.seeds = []
@@ -129,6 +142,9 @@ class Run:
 
     def begin(self, function):
         self.open = []
+        self.reached = []
+        self.storages = 0
+        self.met = []
         self.decisions = 0
         self.loops = 0
         is_coroutine = function["labels"] is not None
@@ -148,23 +164,22 @@ class Run:
             if statement[1]:
                 self.end_here(("diverges",))
         elif kind == "storage":
+            self.storages += 1
             walk.enter(statement[1], ("storage",))
         elif kind == "cond":
             const = statement[1]
             always = None if const is None else (0 if const else 1)
-            if self.only is None:
-                self.note(False, 2, always)
-            self.decide(walk, 2, always, statement[2], [], statement[3])
+            decision = self.new_decision(False, 2, always)
+            self.decide(walk, decision, statement[2], [], statement[3])
         elif kind == "switch":
             arms = list(statement[1])
             count = len(arms) + 1
-            if self.only is None:
-                self.note(True, count, None)
+            decision = self.new_decision(True, count, None)
             if arms:
                 first = arms.pop(0)
-                self.decide(walk, count, None, first, arms, statement[2])
+                self.decide(walk, decision, first, arms, statement[2])
             else:
-                self.decide(walk, count, None, statement[2], arms, None)
+                self.decide(walk, decision, statement[2], arms, None)
         elif kind == "block":
             self.open.append([None, 0])
             walk.enter(statement[1], ("block",))
@@ -190,7 +205,7 @@ class Run:
     def leave(self, walk, frame):
         kind = frame[0]
         if kind == "storage":
-            pass
+            self.storages = max(self.storages - 1, 0)
         elif kind == "block":
             block = self.open.pop()
             self.reaching = sat(self.reaching, block[1])
@@ -200,43 +215,66 @@ class Run:
         elif kind == "arm":
             self.next_arm(walk, frame[1])
 
-    def note(self, is_switch, arms, always):
-        self.found["decisions"].append(
-            {"is_switch": is_switch, "arms": arms, "unreachable": [], "always": always, "is_dead": self.reaching == 0}
-        )
+    @staticmethod
+    def new_decision(is_switch, arms, always):
+        return {"is_switch": is_switch, "arms": arms, "unreachable": [], "always": always, "is_dead": False}
 
-    def decide(self, walk, count, always, first, arms, last):
-        decision = self.decisions
+    def decide(self, walk, decision, first, arms, last):
+        index = self.decisions
         self.decisions += 1
         given = self.take()
-        if self.only is not None and given != 0:
-            only = self.choose(decision, count, always)
+
+        arm = 0
+        if starts_unreachable(first):
+            decision["unreachable"].append(arm)
+        for later in arms:
+            arm += 1
+            if starts_unreachable(later):
+                decision["unreachable"].append(arm)
+        if last is not None:
+            arm += 1
+            if starts_unreachable(last):
+                decision["unreachable"].append(arm)
+        if decision["always"] is not None:
+            open_ = 0 if decision["always"] in decision["unreachable"] else 1
         else:
-            only = always
-        rest = {"decision": decision, "arm": 0, "only": only, "given": given, "fallen": 0, "arms": arms, "last": last}
+            open_ = max(decision["arms"] - len(decision["unreachable"]), 0)
+
+        flow = given
+        if open_ == 0:
+            self.finish(("unreachable",), given)
+            flow = 0
+        if self.only is not None and flow != 0:
+            only = self.choose(index, decision, open_)
+        else:
+            only = decision["always"]
+        if self.only is None:
+            decision["is_dead"] = given == 0
+            self.found["decisions"].append(decision)
+        self.reached.append(given)
+        rest = {"arm": 0, "only": only, "given": flow, "fallen": 0, "arms": arms, "last": last}
         self.start_arm(rest, first)
         walk.enter(first, ("arm", rest))
 
-    def choose(self, decision, count, always):
+    def choose(self, index, decision, open_):
         if self.used < len(self.choices):
             choice = self.choices[self.used]
-            if choice[0] != decision:
+            arm = next_open(choice[1], decision["unreachable"])
+            if choice[0] != index or arm >= decision["arms"]:
                 self.is_broken = True
-            arm = choice[1]
+            self.choices[self.used] = (choice[0], arm, choice[2])
         else:
-            if always is not None:
-                arm, later = always, 0
+            if decision["always"] is not None:
+                arm, later = decision["always"], 0
             else:
-                arm, later = 0, max(count - 1, 0)
-            self.choices.append((decision, arm, later))
+                arm, later = next_open(0, decision["unreachable"]), max(open_ - 1, 0)
+            self.choices.append((index, arm, later))
         self.used += 1
         return arm
 
     def start_arm(self, rest, body):
-        is_taken = rest["only"] is None or rest["only"] == rest["arm"]
-        self.reaching = rest["given"] if is_taken else 0
-        if self.only is None and body and body[0][0] == "unreachable":
-            self.found["decisions"][rest["decision"]]["unreachable"].append(rest["arm"])
+        is_chosen = rest["only"] is None or rest["only"] == rest["arm"]
+        self.reaching = rest["given"] if is_chosen and not starts_unreachable(body) else 0
 
     def next_arm(self, walk, rest):
         rest["fallen"] = sat(rest["fallen"], self.reaching)
@@ -253,6 +291,8 @@ class Run:
             walk.enter(body, ("arm", rest))
         else:
             self.reaching = rest["fallen"]
+            if self.reached:
+                self.reached.pop()
 
     def start_loop(self, index):
         if self.only is None:
@@ -265,10 +305,15 @@ class Run:
                 self.reaching = 1
 
     def start_label(self, label):
+        if self.storages != 0:
+            return
         if self.only is None:
-            if label < self.label_count and label not in self.found["labels"]:
-                self.found["labels"].append(label)
-                self.reaching = sat(self.reaching, 1)
+            if label < self.label_count and label not in self.met:
+                self.met.append(label)
+                is_stored = self.reached[-1] != 0 if self.reached else True
+                if is_stored:
+                    self.found["labels"].append(label)
+                    self.reaching = sat(self.reaching, 1)
         else:
             if self.only == ("label", label) and not self.has_started:
                 self.has_started = True
@@ -319,7 +364,7 @@ def dump(function, limit):
     for value in found["ends"].values():
         total = sat(total, value)
     listed = None
-    if total <= limit:
+    if total <= limit and total != U64:
         starts = []
         if function["labels"] is not None:
             starts += [("label", k) for k in found["labels"]]
@@ -348,7 +393,7 @@ class Numbering:
     def __init__(self, body):
         self.decision = {}
         self.loop = {}
-        self.label_at = {}
+        self.unreachable = []
         self.visit(body)
 
     def visit(self, body):
@@ -356,10 +401,14 @@ class Numbering:
             kind = statement[0]
             if kind == "cond":
                 self.decision[id(statement)] = len(self.decision)
+                arms = [statement[2], statement[3]]
+                self.unreachable.append([a for a, arm in enumerate(arms) if starts_unreachable(arm)])
                 self.visit(statement[2])
                 self.visit(statement[3])
             elif kind == "switch":
                 self.decision[id(statement)] = len(self.decision)
+                arms = list(statement[1]) + [statement[2]]
+                self.unreachable.append([a for a, arm in enumerate(arms) if starts_unreachable(arm)])
                 for arm in statement[1]:
                     self.visit(arm)
                 self.visit(statement[2])
@@ -411,20 +460,20 @@ def reference(function):
             return ("go", [(None, (statement[1], 0, ("block", b, i + 1, statement, kont)))])
         if kind == "loop":
             return ("go", [(None, (statement[1], 0, ("loop", b, i + 1, statement, kont)))])
-        if kind == "cond":
+        if kind in ("cond", "switch"):
             d = numbering.decision[id(statement)]
             inner = ("plain", b, i + 1, statement, kont)
-            arms = [statement[2], statement[3]]
-            if statement[1] is None:
-                taken = [0, 1]
+            if kind == "cond":
+                arms = [statement[2], statement[3]]
+                taken = [0, 1] if statement[1] is None else [0 if statement[1] else 1]
             else:
-                taken = [0 if statement[1] else 1]
+                arms = list(statement[1]) + [statement[2]]
+                taken = list(range(len(arms)))
+            # A proved program takes no arm that starts with Unreachable.
+            taken = [a for a in taken if not starts_unreachable(arms[a])]
+            if not taken:
+                return ("end", ("unreachable",))
             return ("go", [((d, a), (arms[a], 0, inner)) for a in taken])
-        if kind == "switch":
-            d = numbering.decision[id(statement)]
-            inner = ("plain", b, i + 1, statement, kont)
-            arms = list(statement[1]) + [statement[2]]
-            return ("go", [((d, a), (arm, 0, inner)) for a, arm in enumerate(arms)])
         if kind == "exit":
             remaining = statement[1]
             k = kont
@@ -445,77 +494,75 @@ def reference(function):
             return ("end", ("unreachable",))
         raise AssertionError(kind)
 
-    # Every point, by walking the tree: where each label and each loop's top is.
+    # Where each loop's top is, and where a coroutine can go on: at the first of each label that is in
+    # no storage, as the interpreter finds it. With it, the decision whose arm the label is in.
     label_points = {}
     loop_tops = {}
 
-    def collect(b, kont):
+    def collect(b, kont, in_storage, decision):
         for i, statement in enumerate(b):
             kind = statement[0]
             if kind == "label":
-                if statement[1] not in label_points:
-                    label_points[statement[1]] = (b, i, kont)
+                if not in_storage and statement[1] not in label_points:
+                    label_points[statement[1]] = ((b, i, kont), decision)
             elif kind == "storage":
-                collect(statement[1], ("plain", b, i + 1, statement, kont))
+                collect(statement[1], ("plain", b, i + 1, statement, kont), True, decision)
             elif kind == "block":
-                collect(statement[1], ("block", b, i + 1, statement, kont))
+                collect(statement[1], ("block", b, i + 1, statement, kont), in_storage, decision)
             elif kind == "loop":
                 inner = ("loop", b, i + 1, statement, kont)
                 loop_tops[numbering.loop[id(statement)]] = (statement[1], 0, inner)
-                collect(statement[1], inner)
+                collect(statement[1], inner, in_storage, decision)
             elif kind == "cond":
                 inner = ("plain", b, i + 1, statement, kont)
-                collect(statement[2], inner)
-                collect(statement[3], inner)
+                d = numbering.decision[id(statement)]
+                collect(statement[2], inner, in_storage, d)
+                collect(statement[3], inner, in_storage, d)
             elif kind == "switch":
                 inner = ("plain", b, i + 1, statement, kont)
+                d = numbering.decision[id(statement)]
                 for arm in statement[1]:
-                    collect(arm, inner)
-                collect(statement[2], inner)
+                    collect(arm, inner, in_storage, d)
+                collect(statement[2], inner, in_storage, d)
 
-    collect(body, None)
+    collect(body, None, False, None)
+
+    def explore(points):
+        """Which loops come round and which decisions are reached, from these points on."""
+        seen, repeating, reached = set(), set(), set()
+        todo = list(points)
+        while todo:
+            point = todo.pop()
+            k = key(point)
+            if k in seen:
+                continue
+            seen.add(k)
+            b, i, _ = point
+            if i < len(b) and b[i][0] in ("cond", "switch"):
+                reached.add(numbering.decision[id(b[i])])
+            result = step(point)
+            if result[0] == "go":
+                todo.extend(p for _, p in result[1])
+            elif result[0] == "back":
+                repeating.add(result[1])
+                todo.append(result[2])
+        return repeating, reached
 
     if function["labels"] is not None:
-        real = [(("label", k), p) for k, p in sorted(label_points.items()) if k < function["labels"]]
-        # The engine lists labels in written order.
-        order = []
-
-        def written(b):
-            for statement in b:
-                kind = statement[0]
-                if kind == "label" and statement[1] not in order:
-                    order.append(statement[1])
-                elif kind in ("storage", "block", "loop"):
-                    written(statement[1])
-                elif kind == "cond":
-                    written(statement[2])
-                    written(statement[3])
-                elif kind == "switch":
-                    for arm in statement[1]:
-                        written(arm)
-                    written(statement[2])
-
-        written(body)
-        real.sort(key=lambda it: order.index(it[0][1]))
+        # In written order, which is the order the dict was filled in.
+        candidates = [(k, point, d) for k, (point, d) in label_points.items() if k < function["labels"]]
+        # A label is stored, to go on from, only where a run reaches the decision that it is in.
+        live = [k for k, _, d in candidates if d is None]
+        while True:
+            repeating, reached = explore([point for k, point, _ in candidates if k in live])
+            now = [k for k, _, d in candidates if d is None or d in reached]
+            if now == live:
+                break
+            live = now
+        real = [(("label", k), point) for k, point, _ in candidates if k in live]
     else:
         real = [(("entry",), (body, 0, None))]
-
-    # Which loops have a later round: plain reachability with the back edges followed.
-    seen = set()
-    repeating = set()
-    todo = [p for _, p in real]
-    while todo:
-        point = todo.pop()
-        k = key(point)
-        if k in seen:
-            continue
-        seen.add(k)
-        result = step(point)
-        if result[0] == "go":
-            todo.extend(p for _, p in result[1])
-        elif result[0] == "back":
-            repeating.add(result[1])
-            todo.append(result[2])
+        repeating, reached = explore([point for _, point in real])
 
     starts = real + [(("loop", i), loop_tops[i]) for i in sorted(repeating)]
 
@@ -535,37 +582,22 @@ def reference(function):
                     stack.append((after, choices if choice is None else choices + (choice,)))
         paths.extend(found)
 
-    # Which decisions a path can reach at all.
-    live_decisions = set()
-    for k_ in seen:
-        pass
-    reached = set()
-    todo = [p for _, p in starts]
-    seen2 = set()
-    while todo:
-        point = todo.pop()
-        k = key(point)
-        if k in seen2:
-            continue
-        seen2.add(k)
-        b, i, kont = point
-        if i < len(b) and b[i][0] in ("cond", "switch"):
-            reached.add(numbering.decision[id(b[i])])
-        result = step(point)
-        if result[0] == "go":
-            todo.extend(p for _, p in result[1])
-    return paths, sorted(repeating), reached, len(numbering.decision), len(numbering.loop)
+    labels = [start[1] for start, _ in real if start[0] == "label"]
+    return paths, sorted(repeating), reached, numbering, labels
 
 
 # ---- random bodies -----------------------------------------------------------------------------
 def random_body(rng, depth, scopes, labels, budget):
-    """scopes: how many blocks and loops are open."""
+    """scopes: how many blocks and loops are open. budget: [statements left, whether jumps are rare]."""
     body = []
     for _ in range(rng.randint(0, 6)):
         if budget[0] <= 0:
             break
         budget[0] -= 1
         roll = rng.random()
+        # With few jumps, more paths go on to the next decision, so there are many more of them.
+        if budget[1] and roll >= 0.76 and rng.random() < 0.8:
+            roll = rng.random() * 0.76
         if roll < 0.18 or depth > 5:
             body.append(("simple",))
         elif roll < 0.24:
@@ -574,10 +606,10 @@ def random_body(rng, depth, scopes, labels, budget):
             body.append(("storage", random_body(rng, depth + 1, scopes, labels, budget)))
         elif roll < 0.48:
             const = rng.choice([None, None, None, None, True, False])
-            body.append(("cond", const, random_body(rng, depth + 1, scopes, labels, budget), random_body(rng, depth + 1, scopes, labels, budget)))
+            body.append(("cond", const, random_arm(rng, depth, scopes, labels, budget), random_arm(rng, depth, scopes, labels, budget)))
         elif roll < 0.56:
-            arms = [random_body(rng, depth + 1, scopes, labels, budget) for _ in range(rng.randint(0, 3))]
-            body.append(("switch", arms, random_body(rng, depth + 1, scopes, labels, budget)))
+            arms = [random_arm(rng, depth, scopes, labels, budget) for _ in range(rng.randint(0, 4))]
+            body.append(("switch", arms, random_arm(rng, depth, scopes, labels, budget)))
         elif roll < 0.66:
             body.append(("block", random_body(rng, depth + 1, scopes + 1, labels, budget)))
         elif roll < 0.76:
@@ -604,11 +636,46 @@ def random_body(rng, depth, scopes, labels, budget):
     return body
 
 
-def check(function, limit=100000):
+def random_arm(rng, depth, scopes, labels, budget):
+    """An arm, which now and then starts with Unreachable, as a failed bounds check does."""
+    body = random_body(rng, depth + 1, scopes, labels, budget)
+    if rng.random() < 0.2:
+        body.insert(0, ("unreachable",))
+    return body
+
+
+def random_chain(rng, scopes, labels):
+    """One decision after another, so that the number of paths is the product of their arms."""
+    body = []
+    for _ in range(rng.randint(3, 11)):
+        arms = []
+        for _ in range(rng.choice([2, 2, 2, 3])):
+            arm = random_body(rng, 4, scopes, labels, [rng.randint(0, 3), True])
+            if rng.random() < 0.08:
+                arm.insert(0, ("unreachable",))
+            arms.append(arm)
+        if len(arms) == 2:
+            body.append(("cond", rng.choice([None] * 9 + [True, False]), arms[0], arms[1]))
+        else:
+            body.append(("switch", arms[:-1], arms[-1]))
+        if rng.random() < 0.15:
+            body.append(("simple",))
+    if rng.random() < 0.3:
+        body = [("loop", body)] if rng.random() < 0.5 else [("block", [("loop", body)])]
+    return body
+
+
+def check(function, limit=20000):
     found, total, listed, passes = dump(function, limit)
-    ref_paths, ref_repeating, ref_reached, decision_count, loop_count = reference(function)
+    if total > 3 * limit:
+        # The reference finds the paths one at a time.
+        return None, passes
+    ref_paths, ref_repeating, ref_reached, numbering, ref_labels = reference(function)
+    decision_count, loop_count = len(numbering.decision), len(numbering.loop)
     assert len(found["decisions"]) == decision_count
     assert len(found["repeats"]) == loop_count
+    assert [d["unreachable"] for d in found["decisions"]] == numbering.unreachable
+    assert found["labels"] == ref_labels, (found["labels"], ref_labels)
     assert [i for i, r in enumerate(found["repeats"]) if r] == ref_repeating, (found["repeats"], ref_repeating)
     assert total == len(ref_paths), (total, len(ref_paths))
     kinds = {}
@@ -620,6 +687,14 @@ def check(function, limit=100000):
     if listed is not None:
         assert listed == ref_paths, "the lists differ"
         assert len(set(listed)) == len(listed), "a path is listed twice"
+        # Each arm that a path can take is taken by one, and no other arm is.
+        taken = {choice for _, choices, _ in listed for choice in choices}
+        wanted = set()
+        for index, d in enumerate(found["decisions"]):
+            if not d["is_dead"]:
+                arms = [d["always"]] if d["always"] is not None else range(d["arms"])
+                wanted |= {(index, arm) for arm in arms if arm not in d["unreachable"]}
+        assert taken == wanted, (taken ^ wanted)
     return total, passes
 
 
@@ -627,11 +702,18 @@ def main():
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 20000
     rng = random.Random(seed)
-    most, most_passes, coroutines, big = 0, 0, 0, 0
+    most, most_passes, coroutines, big, skipped = 0, 0, 0, 0, 0
     for round_ in range(rounds):
         labels = rng.choice([None, None, None, 1, 2, 3])
-        budget = [rng.randint(1, 150)]
-        body = random_body(rng, 0, 0, labels, budget)
+        calm = rng.random() < 0.3
+        budget = [rng.randint(1, 70 if calm else 150), calm]
+        if rng.random() < 0.08:
+            wrapped = rng.random() < 0.5
+            body = random_chain(rng, 1 if wrapped else 0, labels)
+            if wrapped:
+                body = [("block", body)]
+        else:
+            body = random_body(rng, 0, 0, labels, budget)
         if labels is not None:
             body.insert(0, ("label", 0))
             coroutines += 1
@@ -642,10 +724,14 @@ def main():
             print("FAILED at round", round_, "seed", seed)
             print(function)
             raise
-        most = max(most, total)
         most_passes = max(most_passes, passes)
+        if total is None:
+            skipped += 1
+            continue
+        most = max(most, total)
         big += total > 50
-    print(f"ok: {rounds} bodies, {coroutines} coroutines, most paths {most}, {big} with over 50, most passes {most_passes}")
+    print(f"ok: {rounds} bodies, {coroutines} coroutines, most paths {most}, {big} with over 50, "
+          f"{skipped} too large for the reference, most passes {most_passes}")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 //! One function of each shape that the dump tells apart. `shapes.json` is what it says of them.
 
+use core::future::ready;
+
 pub enum Shape {
     Dot,
     Line(u8),
@@ -78,9 +80,19 @@ pub fn third(items: &[u8; 4]) -> u8 {
     items[2]
 }
 
-/// Code after a return, which no path reaches.
-pub fn early(n: u8) -> u8 {
-    return n;
-    #[allow(unreachable_code)]
+/// A decision after a call that never returns, which no path reaches.
+pub fn stops(n: u8) -> u8 {
+    panic!();
     if n > 1 { 1 } else { 0 }
+}
+
+/// A condition that is a constant takes one arm, and no path takes the other.
+pub fn fixed(n: u8) -> u8 {
+    if false { 0 } else { n }
+}
+
+/// A coroutine, whose paths start at its labels and not at its entry.
+pub async fn twice(n: u8) -> u8 {
+    let first = ready(n).await;
+    ready(first).await
 }

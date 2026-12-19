@@ -102,7 +102,8 @@ impl Dump {
         self.text.push_str(",\"ends\":");
         push_ends(&mut self.text, &ends);
         self.text.push_str(",\"listed\":");
-        if paths > self.limit {
+        // A count that stopped at the most it can hold is of more paths than can be listed.
+        if paths > self.limit || paths == u64::MAX {
             self.text.push_str("null");
             self.unlisted = self.unlisted.saturating_add(1);
         } else if !self.list(&function, paths) {
@@ -244,7 +245,10 @@ fn push_decision(out: &mut String, decision: &Decision) {
                 if at != 0 {
                     out.push(',');
                 }
+                // A key can be too large for a reader that keeps numbers as floats.
+                out.push('"');
                 out.push_str(&format!("{key}"));
+                out.push('"');
             }
             out.push(']');
         }
