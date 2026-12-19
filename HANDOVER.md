@@ -14,16 +14,17 @@ Idris2 の `--dumppaths-json` 相当の機能を Rattle に入れる。つまり
 |---|---|
 | リポジトリ調査 | 済（3 節） |
 | 設計 | 済（4 節）。書式は `rattle/compiler/mir/paths/README.md` |
-| 実装 | 書き終えた |
-| アルゴリズムの検算 | 済。Python 模型を総当たりの参照実装と乱数で突き合わせて一致（5 節）。レビュー後の改訂版でも 14 万件 |
-| 別エージェントによる敵対的レビュー | 意味論は済（指摘を反映。11 節）。コンパイル可否と CLI は下の「状態の追記」を見る |
+| 実装 | 済 |
+| アルゴリズムの検算 | 済。Python 模型を総当たりの参照実装と乱数で突き合わせて一致（5 節）。レビュー後の改訂版で 14 万件 |
+| 別エージェントによる敵対的レビュー（意味論・コンパイル可否・CLI の 3 本） | 済。指摘は反映した（11 節） |
 | ステージ 0（AnTT のビルド） | 済。4 コアで 16 分 |
 | 参照フロントエンド（ステージ 0）が新コードを受理するか | **済。** `mir_paths` と変更した `cli` を、スキップ無しで MIR まで通した（6 節の `delta-stage1.sh front`） |
-| ステージ 1（素の木の `bootstrap` コンパイラ） | 実行中。構文 5 分、名前解決 46 分、MIR 2679 バッチ（3 並列で毎分 70 前後）、その後に組み立て |
-| 変更入りの木のステージ 1（`--dumppaths` 付き `bootstrap`） | 素の木の MIR が済んだら `delta-stage1.sh finish` で作る |
-| 本物のフロントエンド（Rattle 製）が新コードを受理するか | 未確認。ステージ 1 のバイナリで `mir_paths` と `cli` をコンパイルして確かめる |
-| 実機テスト、期待値 `tests/shapes.json` | 未着手。実機の出力を手で検算してから置く |
-| コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（8 節） |
+| 変更入りの木のステージ 1（`--dumppaths` 付き `bootstrap`） | **済。** `rattle/build/stage1/bootstrap`（6 節の `delta-stage1.sh finish`、54 分） |
+| 実機テスト | **済。** `tests/paths.sh` がステージ 1 のコンパイラで通る。期待値 `tests/shapes.json` は実機の出力で、15 関数すべてが手計算の予測と一致 |
+| 本物のフロントエンド（Rattle 製）が新コードを受理するか | **済（型検査・借用検査まで）。** ステージ 1 のコンパイラで `mir_paths`、`cli`、`bootstrap` の `interface` / `codegen-interface` / `mir` が通った（`handover/dump-all.sh`） |
+| コンパイラ自身の全クレートへの適用 | **済。** 77 クレート・44,210 関数を 11 分でダンプ、`check_dump.py` のエラー 0（12 節） |
+| 本物のフロントエンド＋バックエンドで作った第 2 世代のコンパイラ | 実行中（`handover/rebuild.sh`）。結果は下の「状態の追記」 |
+| コンパイラ自身の証明（`//compiler:proved`） | この環境では実行不可（8 節）。**未確認** |
 
 ## 3. 調査でわかった重要事項
 
@@ -164,20 +165,22 @@ python3 handover/check_dump.py FILE.json...   # ダンプの中の、別々に�
 
 - ステージ 2 以降（証明器入りの `rattle`）のビルドと `bazel test //compiler:proved`。
   32 GiB と Bazel と長時間が要る。**新しいコードの証明ゴールは未確認。** `mir_paths` と `cli` は
-  `#![never_panics]` なので、演算子・添字・`unwrap` を使わない書き方にしてあるが、ループの不変条件の
-  レコードなどが要ると言われる可能性はある。
+  `#![never_panics]` なので、演算子・添字・`unwrap` を使わない書き方にしてあり、レビューでも
+  「記録や手書きの証明は要らないはず」という読みだったが、証明器を実際に回してはいない。
+- `bazel test //compiler/mir/paths/tests:paths_test` そのもの。同じスクリプトを手で
+  `RATTLE=rattle/build/stage1/bootstrap bash rattle/compiler/mir/paths/tests/paths.sh 作業フォルダ` として通した。
 
 ## 9. 次にやること
 
-1. 素の木のステージ 1 の完成を待つ（`handover/stage1.sh` は中断しても続きから再開する）。
-2. `delta-stage1.sh finish` で変更入りのステージ 1 を作る。
-3. そのバイナリで `mir_paths` と `cli` をコンパイルし（`rebuild.sh`）、本物のフロントエンドのエラーを直す。
-4. `rattle/compiler/mir/paths/tests/shapes.rt` に `mir --dumppaths` をかけ、出力を手で検算して
-   `shapes.json` として置く。`paths.sh` を通す。
-5. コンパイラ自身のクレート（`core`、`std`、`mir` など）にかけて、落ちないこと・数え上げと列挙が
-   合うことを確かめる（`check_dump.py`）。
-6. 余力があれば: 関数ごとのソース位置（`Session::written`）、型付き本体からの分岐ごとの Span、
-   `interpret` ステップでの実行時ヒット（分子）。
+1. Bazel と 32 GiB のある環境で `bazel test //compiler/mir/paths:mir_paths_test //compiler/cli:cli_test`
+   を回し、証明ゴールが残れば直す（コンパイラが、貼るべきレコードや答えを表示する）。
+   `lib.rt` の `(*key).to_string()` は `typeck/src/checker/literals.rt` に同じ形の前例がある。
+2. `cli` の `specs/Allows.antt` に `("steps::write_paths", calls_named [ "close", "openat", "write" ]),`
+   を足せるか試す（今は `steps` 全体の `unrestricted` に含まれていて、何も証明されていない。レビューの提案）。
+3. 上流に出すなら: オプション名をハイフン入り（`--dump-paths`）にするか相談、新規ファイルの著作権行、
+   `HANDOVER.md` と `handover/` を外す。
+4. 余力があれば: 関数ごとのソース位置（`Session::written`）、型付き本体からの分岐ごとの Span、
+   `interpret` ステップでの実行時ヒット（分子）、契約を読んで「panic しない関数の `diverges` パス」を除く。
 
 ## 10. 証明について分かっていること（未検証）
 
@@ -190,3 +193,45 @@ python3 handover/check_dump.py FILE.json...   # ダンプの中の、別々に�
 - `specs/Allows.antt` は `("", allocations)`。`cli` 側の呼び出し元 `steps::write_paths` は
   `#[unconfined]` で、`steps` は `unrestricted`。
 - どれも `bazel test //compiler/mir/paths:mir_paths_test //compiler/cli:cli_test` で確かめる必要がある。
+
+## 11. レビューで見つかったことと対処
+
+別エージェント 3 本（意味論／コンパイルと証明の可否／CLI とビルド・文書）に、読むだけの敵対的レビューをさせた。
+
+| 指摘 | 対処 |
+|---|---|
+| テスト用ソースの `early` は死んだ分岐にならない（elaboration が `return` の後ろを捨てる）。`dead`・`always`・コルーチンの形が無い | `stops`（`panic!();` の後ろの分岐）、`fixed`（`if false`）、`twice`（`async fn`）に差し替え・追加 |
+| 届かないコードの中のラベルがパスの始点になる | ラベルを含む分岐にパスが届くときだけ始点にする |
+| 先頭が `Unreachable` のアームへのパスが本数と上限を食う | そのアームはパスが通らないことにした（分岐の `unreachable` には載る） |
+| switch のキーや頭打ちの数が 2^53 を超える JSON 数値になる | キーは文字列にした。数は数値のまま（README に明記） |
+| 上限を `u64::MAX` にすると、頭打ちの関数を際限なく列挙する | 頭打ちなら列挙しない |
+| `WithStorage` / `WithWitness` の中のラベル（コンパイラは書かない） | 始点にしない |
+| **通常の添字は Rattle 方言では分岐を書かない**（README・テスト・この文書の誤り） | 記述を訂正。実機の出力でも `third` は分岐 0 |
+| `paths_test` が、まだ無い `shapes.json` を参照している | 実機の出力を検算して `shapes.json` を置いた |
+| `--if-io-tests` と併用すると、古いダンプが空の MIR の横に残る | 併用を拒否する（`a step takes only one of ...`） |
+| 「数え上げは 2 回」という記述（周回するループが無ければ 1 回） | README とコメントを訂正 |
+| `write_paths` が `Allows.antt` で `unrestricted` のまま | 未対処（9 節の 2）。証明を回せないので足していない |
+| 証明は一度も回っていない | 未対処（8 節） |
+
+レビューが「問題なし」と確認した主な点: 呼んでいる関数・メソッドの名前と型（`requires` 付きのものは無い）、
+網羅性・可変性・ムーブ、ループ不変条件のレコードが要らないこと、`BUILD.bazel` と登録、ブートストラップの
+スクリプトが新クレートを拾うこと、スタック深さのテストに行が要らないこと。
+
+## 12. 実測（ステージ 1 のコンパイラで、コンパイラ自身の 77 クレートをダンプ）
+
+```sh
+handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/dumps/*.json
+```
+
+- 関数 44,210、分岐 57,483（`switch` 29,010、`cond` 28,473）、アーム 139,348、うち取りうるもの 124,512。
+- 先頭が `Unreachable` のアームは 14,830（全部が `switch` の「その他」、つまり網羅的 `match`。`switch` の 51% がこれを持つ）。定数条件 6、死んだ分岐 0、
+  コルーチン 0（コンパイラは `async` を使っていない）。
+- ループ 6,706（全部が周回する）。
+- パス数の中央値は 1。1 本だけの関数が 56%、16 本以下が 96.2%、256 本以下（既定の上限内）が 99.8%。
+  上限を超えて列挙されなかった関数は 86。最大は `driver::constants::resolve_and_compute` の約 1.76 兆本（分岐 85）。
+- 終わり方: `abort` 14、`diverges` 5,172、`unreachable` 7（どれも本体全体が `Unreachable` の、呼ばれえない関数）、`fault` 0。
+- 列挙した関数すべてで「数えた本数 = 列挙した本数」（違えばコンパイラが内部エラーで止まる）。
+  `check_dump.py` の検査（通るアームの集合、終わり方の内訳、順序と重複、合計）もエラー 0。
+- 上限 20,000 で `typeck`（1,869 関数、27,531 パス）を全部列挙させても整合し、MIR の出力は変わらない。
+- 新クレート自身は 66 関数・1,774 パス。`cli::steps::write_paths` は 6 パスで、ソースから手で数えた結果と一致。
+
