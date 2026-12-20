@@ -170,12 +170,19 @@ finding.rt（19 本）は Pages、Finder、Keys、Catalog を、splicing.rt（6 
    - doc は「キーがすべて異なり、検索でどれも見つかるか」と言う。しかし u64::MAX を含む異なるキーには
      false を返す。find も position もそのキーを見つけるのに、である。
    - 原因は 192 行の `key == u64::MAX` の判定。`least = key + 1` があふれないように置いてある。
-   - 契約（`result ≡ true → FindsAll`）は破れていない。
-   - resolve（`definitions/paths/stored.rt:157` から `resolver/loaded.rt:353`）は、この false を
-     `Error::IdCollision` にする。なので id がたまたま u64::MAX の項目を持つライブラリは、誤解を招く
-     エラーで拒まれる（確率は項目ごとに約 2^-64）。
+   - 契約（`result ≡ true → FindsAll`）は破れていない。仕様の `FindsAll` は u64::MAX を除かないので、
+     doc とだけ食い違う。
+   - 今は表に出る影響が無い（コードを読んだ限り。端から端までは再現していない）。呼び出し元は 2 つとも、
+     速い道を選ぶためにだけ使い、見るのは core と std がファイルに置く id だけ
+     （`Interface::paths_in_place`）。resolve の `StoredPaths::agree_with`（`definitions/paths/stored.rt:157`）は
+     `Loaded::with_parts` からしか呼ばれず、そこで `.ok()?`（`resolver/loaded.rt:113`）が `IdCollision` を
+     `None` にするので、ビルドは共有の開始を使わずに進むだけ。types の `Below::finds_files` は `finds_each`
+     に戻る。初めは「誤解を招くエラーでライブラリが拒まれる」と書いたが、上流に知らせる文面を 2 体の
+     エージェントに確かめさせたときに、誤りとわかった。
    - 再現するテストは finding.rt の `the_largest_key_is_found_but_finds_all_says_no`。今の挙動を表明して
-     いるので、直したら反転させる。
+     いるので、直したら反転させる。前のキーと比べる形に直したコピーは、上流の `Keys` のテストと、u64::MAX を
+     含むキーや並びの崩れたキーのテストを通った（インタプリタで。証明は回していない）。
+   - 上流に知らせる文面は `handover/coverage/finds-all-issue.md`。
 2. **`stored_checksum`**（compiler/encoding/src/file.rt:118-125）。
    - 末尾 8 バイトを上位から読む（ビッグエンディアン）。一方、書くときはリトルエンディアン。
    - 呼び出し元は stored_checksum どうしを比べるだけなので、今は誤りにならない。doc にバイト順を書くとよい。
@@ -183,7 +190,8 @@ finding.rt（19 本）は Pages、Finder、Keys、Catalog を、splicing.rt（6 
 
 ### 3.4 上流に出すか
 
-結論: 効く。ただし今は PR ではなく、このフォークに置いておき、finds_all だけを issue にするのがよい。
+結論: 効く。ただし今は PR ではなく、このフォークに置いておき、finds_all だけを短い issue で知らせるのが
+よい（影響は無いが、doc と食い違う）。
 
 - **効く**: 今あるテストに、通っていないアームの一覧を見ながら足すだけで、encoding はアームが 46% から 94% に
   なった。食い違いも 2 つ見つかった。残ったアームはどれも、ダンプの位置から理由を説明できた。
@@ -493,4 +501,5 @@ CAS に 2 回続けて負けるパスを通らなかった（上限の無い版�
 - `handover/coverage/exprc_cases/`、`inflate_cases/`、`tally_cases/`: テストのプログラム
 - `handover/coverage/tally/`: スレッドを使う例のクレート（4.4 節。テストされる側。契約と証明は無い）
 - `handover/coverage/encoding-tests.patch`: encoding のテストのパッチ（3.2 節）
+- `handover/coverage/finds-all-issue.md`: `Keys::finds_all` の件を上流に知らせる文面と、確かめたこと（3.3 節）
 - 作業フォルダ（コミットしない）: `rattle/build/cover/…`、`rattle/build/selfcov/…`、`rattle/build/pilot/…`
