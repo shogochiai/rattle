@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# handover/cover.sh reads a label as a folder below the rattle folder, after the "//". So this one is
+# ../handover/coverage/tally, which is no label that Bazel takes: the rule is for cover.sh and seeds.sh only.
+program_test(
+    name = "tally_cases",
+    proved = False,
+    deps = [
+        "//../handover/coverage/tally",
+        "//library/std",
+    ],
+)

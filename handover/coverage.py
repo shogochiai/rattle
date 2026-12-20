@@ -275,7 +275,8 @@ def main():
             order.append(function["id"])
 
     taken = {}
-    outside = 0
+    # The functions of the records that are in no dump, each once however many records have it.
+    outside = set()
     for path in options.record:
         with open(path) as file:
             record = json.load(file)
@@ -284,7 +285,7 @@ def main():
         inside = 0
         for function in record["functions"]:
             if function["id"] not in functions:
-                outside += 1
+                outside.add(function["id"])
                 continue
             inside += 1
             taken.setdefault(function["id"], Taken(function["name"])).add(function, warn)
@@ -359,7 +360,7 @@ def main():
         if total["off_list"]:
             print(f"  {total['off_list']} paths that the runs took are not in the dump")
     if outside:
-        print(f"{outside} recorded functions are in none of the dumps (or not under --only), and are left out")
+        print(f"{len(outside)} recorded functions are in none of the dumps (or not under --only), and are left out")
 
     if options.files:
         files = {}

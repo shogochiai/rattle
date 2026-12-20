@@ -26,7 +26,7 @@ step codegen-interface core "$core"
 below=(--interface core.interface --codegen-interface core.codegen-interface)
 
 # The dump names a file as the command line does, so the sources are compiled from here.
-cp "$here/shapes.rt" "$here"/spots/*.rt "$here"/spots/*.rs .
+cp "$here/shapes.rt" "$here/ends.rt" "$here/exact.rt" "$here"/spots/*.rt "$here"/spots/*.rs .
 
 step mir shapes "${below[@]}" shapes.rt
 mv shapes.mir plain.mir
@@ -40,6 +40,15 @@ cmp plain.mir shapes.mir
 # in a static, and nowhere for a method that a derive made. `spots.rt` says why each is where it is.
 step mir spots "${below[@]}" --dump-paths spots.json spots.rt
 diff -u "$here/spots/spots.json" spots.json
+
+# Paths that end at an `Unreachable` and at an `Abort`, and 2^64 paths, which a count doesn't hold. The compiler
+# writes no `"fault"`. With the largest limit, only the count that stopped keeps those paths from being listed.
+step mir ends "${below[@]}" --dump-paths ends.json --dump-paths-limit 18446744073709551615 ends.rt
+diff -u "$here/ends.json" ends.json
+
+# 2^63 paths, which a count holds.
+step mir exact "${below[@]}" --dump-paths exact.json exact.rt
+diff -u "$here/exact.json" exact.json
 
 # Over the limit, a function's paths are only counted. No count depends on the limit.
 step mir shapes "${below[@]}" --dump-paths counted.json --dump-paths-limit 0 shapes.rt

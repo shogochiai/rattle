@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the threads of a worker pool share: numbered tickets up to a cap, a value that the first thread
+//! to need it works out for all of them, and a queue of jobs from producers to consumers.
+//!
+//! It is ordinary safe Rattle with no contracts and no proofs, and its crate is unproved. Its types keep
+//! threads from racing on data, and nothing here shows more: a test has to check the rest. Some of its
+//! arms run only when threads interleave in certain ways.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::thread;
+
+/// Hands out the numbers from 0 up to a cap, each to one caller, to any number of threads.
+#[derive(Drop)]
+pub struct Tickets {
+    next: AtomicU32,
+    cap: u32,
+}
+
+impl Tickets {
+    pub fn new(cap: u32) -> Tickets {
+        Tickets {
+            next: AtomicU32::new(0),
+            cap,
+        }
+    }
+
+    /// The next number, or `None` once all of them have been handed out.
+    pub fn take(&self) -> Option<u32> {
+        let mut seen = self.next.load(Ordering::Relaxed);
+        loop {
+            if seen >= self.cap {
+                return None;
+            }
+            match self.next.compare_exchange_weak(seen, seen + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(seen),
+                // Another thread took `seen` first.
+                Err(found) => seen = found,
+            }
+        }
+    }
+
+    /// How many numbers have been handed out.
+    pub fn issued(&self) -> u32 {
+        self.next.load(Ordering::Acquire)
+    }
+}
+
+/// Nobody has started to work out the value.
+const EMPTY: u32 = 0;
+
+/// A thread is working it out.
+const BUSY: u32 = 1;
+
+/// The value is there.
+const READY: u32 = 2;
+
+/// A number that the first thread to ask for it works out, and that every thread then gets.
+#[derive(Drop)]
+pub struct Shared {
+    state: AtomicU32,
+    value: AtomicU64,
+}
+
+impl Shared {
+    pub fn new() -> Shared {
+        Shared {
+            state: AtomicU32::new(EMPTY),
+            value: AtomicU64::new(0),
+        }
+    }
+
+    /// The value, if a thread has worked it out.
+    pub fn get(&self) -> Option<u64> {
+        if self.state.load(Ordering::Acquire) == READY {
+            Some(self.value.load(Ordering::Relaxed))
+        } else {
+            None
+        }
+    }
+
+    /// The value. The first caller works it out with `make`, and a caller that comes while that runs waits
+    /// for it, so only one call of `make` ever runs.
+    pub fn get_or_make<F: FnOnce() -> u64 + Drop>(&self, make: F) -> u64 {
+        if let Some(value) = self.get() {
+            return value;
+        }
+        match self.state.compare_exchange(EMPTY, BUSY, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => {
+                let value = make();
+                self.value.store(value, Ordering::Relaxed);
+                self.state.store(READY, Ordering::Release);
+                value
+            }
+            Err(found) => {
+                if found != READY {
+                    // Another thread is still working it out.
+                    while self.state.load(Ordering::Acquire) != READY {
+                        thread::yield_now();
+                    }
+                }
+                self.value.load(Ordering::Relaxed)
+            }
+        }
+    }
+}
+
+/// The jobs that have been pushed and not taken.
+#[derive(Drop)]
+struct Pending {
+    jobs: VecDeque<u32>,
+    /// How many producers may still push.
+    open: u32,
+}
+
+/// A queue of at most `room` jobs from producers to consumers. A producer that finds it full sleeps until a
+/// consumer takes a job, and a consumer that finds it empty sleeps until a producer pushes one or the last
+/// producer closes.
+#[derive(Drop)]
+pub struct Jobs {
+    pending: Mutex<Pending>,
+    room: usize,
+    /// Notified when a job is pushed, and when the last producer closes.
+    more: Condvar,
+    /// Notified when a job is taken.
+    less: Condvar,
+}
+
+impl Jobs {
+    pub fn new(producers: u32, room: usize) -> Jobs {
+        Jobs {
+            pending: Mutex::new(Pending {
+                jobs: VecDeque::new(),
+                open: producers,
+            }),
+            room,
+            more: Condvar::new(),
+            less: Condvar::new(),
+        }
+    }
+
+    pub fn push(&self, job: u32) {
+        let mut pending = self.pending.lock();
+        while pending.jobs.len() >= self.room {
+            pending = self.less.wait(pending);
+        }
+        pending.jobs.push_back(job);
+        drop(pending);
+        self.more.notify_one();
+    }
+
+    /// A producer says that it will push no more. It is the last one if this returns `true`.
+    pub fn close(&self) -> bool {
+        let mut pending = self.pending.lock();
+        pending.open -= 1;
+        let is_last = pending.open == 0;
+        drop(pending);
+        if is_last {
+            self.more.notify_all();
+        }
+        is_last
+    }
+
+    /// The next job, or `None` once every producer has closed and the queue is empty.
+    pub fn take(&self) -> Option<u32> {
+        let mut pending = self.pending.lock();
+        loop {
+            if let Some(job) = pending.jobs.pop_front() {
+                drop(pending);
+                self.less.notify_one();
+                return Some(job);
+            }
+            if pending.open == 0 {
+                return None;
+            }
+            pending = self.more.wait(pending);
+        }
+    }
+}

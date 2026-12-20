@@ -7,6 +7,10 @@ logic_test(
     size = "small",
     compiler = "//bazel:rattle",
     data = [
+        "ends.json",
+        "ends.rt",
+        "exact.json",
+        "exact.rt",
         "shapes.json",
         "shapes.rt",
         "spots/inner.rt",

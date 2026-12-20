@@ -1,0 +1,712 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Tests `exprc::interpret` and `exprc::compile`, and was written to take the paths that the
+//! coverage report (`handover/cover.sh`) showed untaken in the crate `exprc`.
+//!
+//! The expected values come from outside the code under test: what an expression prints is worked
+//! out by hand from README.md and `src/expr.rt` (64-bit words, wrapping arithmetic); a program is
+//! checked against the ELF specification, and its code against the x86 manual's encodings, which
+//! GNU `as` gives too. `main` returns 0 if every check holds, and otherwise the code of the check
+//! that failed: from 1 to 180 for the 36 cases that are also compiled (see `CASES`), and from 181
+//! to 200 for the expressions that are only interpreted and then freed (see `freed_cases`).
+
+use exprc::expr::{BinOp, Expr, UnOp, free};
+use exprc::{compile, interpret};
+
+// ---- Building expressions
+
+fn num(n: i64) -> Expr {
+    Expr::Const(n)
+}
+
+fn un(op: UnOp, operand: Expr) -> Expr {
+    Expr::Un(op, Box::new(operand))
+}
+
+fn bin(op: BinOp, left: Expr, right: Expr) -> Expr {
+    Expr::Bin(op, Box::new(left), Box::new(right))
+}
+
+// ---- The ELF specification (System V ABI, and its x86-64 supplement)
+
+/// The `width` bytes at `at`, read as a little-endian number, if the file has them.
+fn field(file: &[u8], at: usize, width: usize) -> Option<u64> {
+    if width > 8 || at > file.len() || width > file.len() - at {
+        return None;
+    }
+    let mut value = 0u64;
+    let mut i = width;
+    while i > 0 {
+        i -= 1;
+        value = (value << 8) | file[at + i] as u64;
+    }
+    Some(value)
+}
+
+/// If `file` is an ELF executable for x86-64 that the specification lets Linux load, the offset in
+/// the file of its entry point, and the top and the size of its writable segment.
+fn layout(file: &[u8]) -> Option<(usize, u64, u64)> {
+    let len = file.len() as u64;
+    // e_ident: the magic number, ELFCLASS64 (2), ELFDATA2LSB (1) and EV_CURRENT (1)
+    if file.len() < 64 || file[0] != 0x7F || file[1] != b'E' || file[2] != b'L' || file[3] != b'F' {
+        return None;
+    }
+    if file[4] != 2 || file[5] != 1 || file[6] != 1 {
+        return None;
+    }
+    // e_type ET_EXEC (2), e_machine EM_X86_64 (62), e_version EV_CURRENT (1)
+    if field(file, 16, 2)? != 2 || field(file, 18, 2)? != 62 || field(file, 20, 4)? != 1 {
+        return None;
+    }
+    let entry = field(file, 24, 8)?;
+    let phoff = field(file, 32, 8)?;
+    let shoff = field(file, 40, 8)?;
+    // e_ehsize and e_phentsize, the sizes of Elf64_Ehdr and Elf64_Phdr
+    if field(file, 52, 2)? != 64 || field(file, 54, 2)? != 56 {
+        return None;
+    }
+    let phnum = field(file, 56, 2)?;
+    let shentsize = field(file, 58, 2)?;
+    let shnum = field(file, 60, 2)?;
+    // The program headers lie in the file, and so do the section headers if there are any.
+    if phnum == 0 || phoff > len || 56 * phnum > len - phoff {
+        return None;
+    }
+    if shnum != 0 && (shoff > len || shentsize * shnum > len - shoff) {
+        return None;
+    }
+
+    let mut end = 0u64;
+    let mut last_top = 0u64;
+    let mut code = None;
+    let mut stack = None;
+    let mut i = 0u64;
+    while i < phnum {
+        let at = (phoff + 56 * i) as usize;
+        let kind = field(file, at, 4)?;
+        let flags = field(file, at + 4, 4)?;
+        let offset = field(file, at + 8, 8)?;
+        let address = field(file, at + 16, 8)?;
+        let in_file = field(file, at + 32, 8)?;
+        let in_memory = field(file, at + 40, 8)?;
+        let align = field(file, at + 48, 8)?;
+        // PT_LOAD
+        if kind == 1 {
+            // Its bytes are in the file and fit in its memory, and loadable segments are sorted
+            // by address and don't overlap.
+            if offset > len || in_file > len - offset || in_file > in_memory {
+                return None;
+            }
+            if address < last_top || in_memory > u64::MAX - address {
+                return None;
+            }
+            last_top = address + in_memory;
+            // p_align is 0, 1 or a power of 2, and the address is the offset modulo p_align.
+            if align > 1 && ((align & (align - 1)) != 0 || address % align != offset % align) {
+                return None;
+            }
+            if offset + in_file > end {
+                end = offset + in_file;
+            }
+            // PF_X: the entry point is in an executable segment, in the part that the file fills.
+            if (flags & 1) != 0 && address <= entry && entry - address < in_file {
+                code = Some((offset + (entry - address)) as usize);
+            }
+            // PF_W
+            if (flags & 2) != 0 {
+                stack = Some((last_top, in_memory));
+            }
+        }
+        i += 1;
+    }
+    // The file is as long as its segments make it.
+    if end != len {
+        return None;
+    }
+    let (top, room) = stack?;
+    Some((code?, top, room))
+}
+
+// ---- The x86 manual (Intel SDM volume 2): the code around an expression's
+
+/// `mov rsp, imm64` is REX.W B8+r io, and rsp is register 4.
+const SET_STACK: [u8; 2] = [0x48, 0xBC];
+
+/// What `link` puts after the expression's code: it prints `rax` in decimal and a newline, and
+/// exits with 0. Each line is one instruction; GNU `as` assembles the same text to these bytes.
+const PRINT_AND_EXIT: [u8; 150] = [
+    // push '\n': mov rdx, 10 (REX.W C7 /0 id); push rdx (50+r)
+    0x48, 0xC7, 0xC2, 0x0A, 0x00, 0x00, 0x00, 0x52,
+    // mov rbx, rax (REX.W 89 /r); test rbx, rbx (REX.W 85 /r); jns +3 (79 cb); neg rax (REX.W F7 /3)
+    0x48, 0x89, 0xC3, 0x48, 0x85, 0xDB, 0x79, 0x03, 0x48, 0xF7, 0xD8,
+    // A digit: mov rdx, 0; mov rcx, 10; div rcx (REX.W F7 /6); mov rcx, '0'; add rdx, rcx
+    // (REX.W 01 /r); push rdx
+    0x48, 0xC7, 0xC2, 0x00, 0x00, 0x00, 0x00, 0x48, 0xC7, 0xC1, 0x0A, 0x00, 0x00, 0x00,
+    0x48, 0xF7, 0xF1, 0x48, 0xC7, 0xC1, 0x30, 0x00, 0x00, 0x00, 0x48, 0x01, 0xCA, 0x52,
+    // test rax, rax; jne -33 (75 cb), back to the digit
+    0x48, 0x85, 0xC0, 0x75, 0xDF,
+    // test rbx, rbx; jns +8; mov rdx, '-'; push rdx
+    0x48, 0x85, 0xDB, 0x79, 0x08, 0x48, 0xC7, 0xC2, 0x2D, 0x00, 0x00, 0x00, 0x52,
+    // A character: mov rax, 1 (write); mov rdi, 1; mov rsi, rsp; mov rdx, 1; syscall (0F 05);
+    // sub rax, rdx (REX.W 29 /r)
+    0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0x48, 0xC7, 0xC7, 0x01, 0x00, 0x00, 0x00,
+    0x48, 0x89, 0xE6, 0x48, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x48, 0x29, 0xD0,
+    // test rax, rax; jns +16; mov rax, 231 (exit_group); mov rdi, 1; syscall
+    0x48, 0x85, 0xC0, 0x79, 0x10, 0x48, 0xC7, 0xC0, 0xE7, 0x00, 0x00, 0x00,
+    0x48, 0xC7, 0xC7, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    // pop rcx (58+r); mov rax, 0x5555_5555_4000 (REX.W B8+r io); sub rax, rsp
+    0x59, 0x48, 0xB8, 0x00, 0x40, 0x55, 0x55, 0x55, 0x55, 0x00, 0x00, 0x48, 0x29, 0xE0,
+    // test rax, rax; jne -69, back to the character
+    0x48, 0x85, 0xC0, 0x75, 0xBB,
+    // mov rax, 231; mov rdi, 0; syscall
+    0x48, 0xC7, 0xC0, 0xE7, 0x00, 0x00, 0x00, 0x48, 0xC7, 0xC7, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x05,
+];
+
+/// Whether `file` is a valid executable whose code, from its entry point to the end of the file,
+/// sets `rsp` to the top of its writable segment, runs `body` and then prints `rax` and exits, and
+/// whose writable segment has room for `pushes` words.
+fn runs(file: &[u8], body: &[u8], pushes: u64) -> bool {
+    let Some((at, top, room)) = layout(file) else {
+        return false;
+    };
+    let code = &file[at..];
+    room >= 8 * pushes
+        && code.len() == SET_STACK.len() + 8 + body.len() + PRINT_AND_EXIT.len()
+        && &code[..2] == &SET_STACK[..]
+        && field(code, 2, 8) == Some(top)
+        && &code[10..10 + body.len()] == body
+        && &code[10 + body.len()..] == &PRINT_AND_EXIT[..]
+}
+
+// ---- What an expression means, worked out apart from `exprc`
+
+/// The value of an expression as README.md and `src/expr.rt` define it, on 64-bit two's complement
+/// words whose arithmetic wraps. It is written on `i64`, where `exprc` computes on `u64`.
+fn value(expr: &Expr) -> i64 {
+    match expr {
+        Expr::Const(n) => *n,
+        Expr::Un(op, operand) => {
+            let x = value(&**operand);
+            match *op {
+                UnOp::Neg => 0i64.wrapping_sub(x),
+                UnOp::Not => -1 - x,
+            }
+        }
+        Expr::Bin(op, left, right) => {
+            let (x, y) = (value(&**left), value(&**right));
+            match *op {
+                BinOp::Add => x.wrapping_add(y),
+                BinOp::Sub => x.wrapping_sub(y),
+                BinOp::Mul => x.wrapping_mul(y),
+                BinOp::And => x & y,
+                BinOp::Or => x | y,
+                BinOp::Xor => x ^ y,
+            }
+        }
+    }
+}
+
+/// A number in decimal, with a minus sign if it is negative, and a newline: what README.md says that
+/// a compiled program prints.
+fn line(n: i64) -> Vec<u8> {
+    // The magnitude, which a u64 holds even for i64::MIN
+    let mut magnitude = n.unsigned_abs();
+    let mut digits = Vec::new();
+    loop {
+        digits.push(b'0' + (magnitude % 10) as u8);
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    let mut text = Vec::new();
+    if n < 0 {
+        text.push(b'-');
+    }
+    while let Some(digit) = digits.pop() {
+        text.push(digit);
+    }
+    text.push(b'\n');
+    text
+}
+
+/// How many words the code of an expression has pushed and not yet popped, at most: a `Bin` keeps
+/// its right operand on the stack while its left one is computed, and printing pushes up to 21
+/// (a newline, 19 digits and a sign), once the expression's are gone.
+fn pushes(expr: &Expr) -> u64 {
+    let deepest = depth(expr);
+    if deepest > 21 { deepest } else { 21 }
+}
+
+fn depth(expr: &Expr) -> u64 {
+    match expr {
+        Expr::Const(_) => 0,
+        Expr::Un(_, operand) => depth(&**operand),
+        Expr::Bin(_, left, right) => {
+            let (left, right) = (1 + depth(&**left), depth(&**right));
+            if left > right { left } else { right }
+        }
+    }
+}
+
+// ---- Deep expressions, and their code from the x86 manual's encodings
+
+/// How long the chains of `Bin` are. The deepest program keeps 600 words on its stack at once,
+/// which is more than a page.
+const DEEP: u16 = 600;
+
+/// How many times the chain of `Un` turns `Not` and then `Neg`.
+const TURNS: u8 = 100;
+
+/// mov rax, k (REX.W C7 /0 id), for a k below 2^31
+fn put_mov(code: &mut Vec<u8>, k: u16) {
+    code.extend_from_slice(&[0x48, 0xC7, 0xC0, (k % 256) as u8, (k / 256) as u8, 0x00, 0x00]);
+}
+
+/// `((1 + 2) + 3) + ... + DEEP`, whose left operands nest: its value is DEEP (DEEP + 1) / 2.
+fn left_chain() -> Expr {
+    let mut expr = num(1);
+    let mut k = 2;
+    while k <= DEEP {
+        expr = bin(BinOp::Add, expr, num(k as i64));
+        k += 1;
+    }
+    expr
+}
+
+/// mov rax, DEEP; push rax; mov rax, DEEP - 1; push rax; ...; mov rax, 1; and then DEEP - 1 times
+/// pop rcx; add rax, rcx
+fn left_chain_code() -> Vec<u8> {
+    let mut code = Vec::new();
+    let mut k = DEEP;
+    while k >= 2 {
+        put_mov(&mut code, k);
+        code.push(0x50);
+        k -= 1;
+    }
+    put_mov(&mut code, 1);
+    let mut i = 1;
+    while i < DEEP {
+        code.extend_from_slice(&[0x59, 0x48, 0x01, 0xC8]);
+        i += 1;
+    }
+    code
+}
+
+/// `1 - (2 - (3 - ... - (DEEP - 1 - DEEP)))`, whose right operands nest: for an even DEEP, its
+/// value is -DEEP / 2, as each pair k - (k + 1) adds -1.
+fn right_chain() -> Expr {
+    let mut expr = num(DEEP as i64);
+    let mut k = DEEP - 1;
+    while k >= 1 {
+        expr = bin(BinOp::Sub, num(k as i64), expr);
+        k -= 1;
+    }
+    expr
+}
+
+/// mov rax, DEEP; and then for each k from DEEP - 1 down to 1, push rax; mov rax, k; pop rcx;
+/// sub rax, rcx
+fn right_chain_code() -> Vec<u8> {
+    let mut code = Vec::new();
+    put_mov(&mut code, DEEP);
+    let mut k = DEEP - 1;
+    while k >= 1 {
+        code.push(0x50);
+        put_mov(&mut code, k);
+        code.extend_from_slice(&[0x59, 0x48, 0x29, 0xC8]);
+        k -= 1;
+    }
+    code
+}
+
+/// The right chain's code; push rax; the left chain's; pop rcx; imul rax, rcx
+fn both_chains_code() -> Vec<u8> {
+    let mut code = right_chain_code();
+    code.push(0x50);
+    code.extend_from_slice(&left_chain_code());
+    code.extend_from_slice(&[0x59, 0x48, 0x0F, 0xAF, 0xC1]);
+    code
+}
+
+/// `Neg (Not x)` is x + 1, so this is i64::MAX - 49 + TURNS, which wraps.
+fn unary_chain() -> Expr {
+    let mut expr = num(i64::MAX - 49);
+    let mut i = 0;
+    while i < TURNS {
+        expr = un(UnOp::Neg, un(UnOp::Not, expr));
+        i += 1;
+    }
+    expr
+}
+
+/// mov rax, 0x7FFF_FFFF_FFFF_FFCE (REX.W B8+r io); and TURNS times not rax; neg rax
+fn unary_chain_code() -> Vec<u8> {
+    let mut code = vec![0x48, 0xB8, 0xCE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
+    let mut i = 0;
+    while i < TURNS {
+        code.extend_from_slice(&[0x48, 0xF7, 0xD0, 0x48, 0xF7, 0xD8]);
+        i += 1;
+    }
+    code
+}
+
+// ---- The cases
+
+/// How many cases `case` has. Each takes five codes: `n` if `interpret` gives the wrong text,
+/// `CASES + n` if `value` disagrees with the text, `2 * CASES + n` if the program is wrong,
+/// `3 * CASES + n` if a second compilation differs, and `4 * CASES + n` if the program is the same
+/// as an earlier case's.
+const CASES: u8 = 36;
+
+/// Case `n`: an expression, what its program prints (worked out by hand), and the code that leaves
+/// its value in `rax`. Each instruction is encoded by hand from the x86 manual, and GNU `as` gives
+/// the same bytes. `Bin(op, left, right)` computes `right`, pushes it, computes `left`, pops the
+/// right operand into `rcx`, and applies `op` to `rax` and `rcx`, as `visit` in `src/evaluate.rt`
+/// says: "A right operand waits on the stack while the left one is computed."
+fn case(n: u8) -> (Expr, &'static str, Vec<u8>) {
+    match n {
+        // mov rax, imm32 (REX.W C7 /0 id) sign-extends its four bytes, so it serves from -2^31 to
+        // 2^31 - 1, and mov rax, imm64 (REX.W B8+r io) serves the rest.
+        1 => (num(0), "0\n", vec![0x48, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x00]),
+        2 => (num(7), "7\n", vec![0x48, 0xC7, 0xC0, 0x07, 0x00, 0x00, 0x00]),
+        3 => (num(255), "255\n", vec![0x48, 0xC7, 0xC0, 0xFF, 0x00, 0x00, 0x00]),
+        4 => (num(-128), "-128\n", vec![0x48, 0xC7, 0xC0, 0x80, 0xFF, 0xFF, 0xFF]),
+        5 => (num(-1), "-1\n", vec![0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF]),
+        6 => (num(2147483647), "2147483647\n", vec![0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0x7F]),
+        7 => (
+            num(2147483648),
+            "2147483648\n",
+            vec![0x48, 0xB8, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00],
+        ),
+        8 => (num(-2147483648), "-2147483648\n", vec![0x48, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x80]),
+        9 => (
+            num(-2147483649),
+            "-2147483649\n",
+            vec![0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF],
+        ),
+        10 => (
+            num(1234567890123),
+            "1234567890123\n",
+            vec![0x48, 0xB8, 0xCB, 0x04, 0xFB, 0x71, 0x1F, 0x01, 0x00, 0x00],
+        ),
+        11 => (
+            num(i64::MAX),
+            "9223372036854775807\n",
+            vec![0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F],
+        ),
+        12 => (
+            num(i64::MIN),
+            "-9223372036854775808\n",
+            vec![0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80],
+        ),
+        // neg rax (REX.W F7 /3) and not rax (REX.W F7 /2)
+        13 => (
+            un(UnOp::Neg, num(5)),
+            "-5\n",
+            vec![0x48, 0xC7, 0xC0, 0x05, 0x00, 0x00, 0x00, 0x48, 0xF7, 0xD8],
+        ),
+        14 => (
+            un(UnOp::Neg, num(i64::MIN)),
+            "-9223372036854775808\n",
+            vec![0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x48, 0xF7, 0xD8],
+        ),
+        15 => (
+            un(UnOp::Not, num(5)),
+            "-6\n",
+            vec![0x48, 0xC7, 0xC0, 0x05, 0x00, 0x00, 0x00, 0x48, 0xF7, 0xD0],
+        ),
+        16 => (
+            un(UnOp::Not, num(i64::MIN)),
+            "9223372036854775807\n",
+            vec![0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x48, 0xF7, 0xD0],
+        ),
+        // push rax (50+r), pop rcx (58+r), and add rax, rcx (REX.W 01 /r)
+        17 => (
+            bin(BinOp::Add, num(2), num(3)),
+            "5\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x03, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x02, 0x00, 0x00, 0x00, 0x59, 0x48, 0x01, 0xC8,
+            ],
+        ),
+        18 => (
+            bin(BinOp::Add, num(i64::MAX), num(1)),
+            "-9223372036854775808\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x59, 0x48, 0x01, 0xC8,
+            ],
+        ),
+        // sub rax, rcx (REX.W 29 /r)
+        19 => (
+            bin(BinOp::Sub, num(2), num(3)),
+            "-1\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x03, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x02, 0x00, 0x00, 0x00, 0x59, 0x48, 0x29, 0xC8,
+            ],
+        ),
+        20 => (
+            bin(BinOp::Sub, num(i64::MIN), num(1)),
+            "9223372036854775807\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x59, 0x48, 0x29, 0xC8,
+            ],
+        ),
+        // imul rax, rcx (REX.W 0F AF /r)
+        21 => (
+            bin(BinOp::Mul, num(6), num(7)),
+            "42\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x07, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x06, 0x00, 0x00, 0x00, 0x59, 0x48, 0x0F, 0xAF, 0xC1,
+            ],
+        ),
+        22 => (
+            bin(BinOp::Mul, num(-3), num(4)),
+            "-12\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x04, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0xFD, 0xFF, 0xFF, 0xFF, 0x59, 0x48, 0x0F, 0xAF, 0xC1,
+            ],
+        ),
+        // 2^32 * 2^32 = 2^64, which wraps to 0
+        23 => (
+            bin(BinOp::Mul, num(4294967296), num(4294967296)),
+            "0\n",
+            vec![
+                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x59, 0x48, 0x0F, 0xAF, 0xC1,
+            ],
+        ),
+        24 => (
+            bin(BinOp::Mul, num(i64::MIN), num(-1)),
+            "-9223372036854775808\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, 0x50,
+                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x59, 0x48, 0x0F, 0xAF, 0xC1,
+            ],
+        ),
+        // and rax, rcx (REX.W 21 /r); -256 & 1000 clears the low byte of 1000 = 0x3E8
+        25 => (
+            bin(BinOp::And, num(12), num(10)),
+            "8\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x0A, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x0C, 0x00, 0x00, 0x00, 0x59, 0x48, 0x21, 0xC8,
+            ],
+        ),
+        26 => (
+            bin(BinOp::And, num(-256), num(1000)),
+            "768\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0xE8, 0x03, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x00, 0xFF, 0xFF, 0xFF, 0x59, 0x48, 0x21, 0xC8,
+            ],
+        ),
+        // or rax, rcx (REX.W 09 /r)
+        27 => (
+            bin(BinOp::Or, num(12), num(10)),
+            "14\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x0A, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x0C, 0x00, 0x00, 0x00, 0x59, 0x48, 0x09, 0xC8,
+            ],
+        ),
+        28 => (
+            bin(BinOp::Or, num(i64::MIN), num(1)),
+            "-9223372036854775807\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x59, 0x48, 0x09, 0xC8,
+            ],
+        ),
+        // xor rax, rcx (REX.W 31 /r)
+        29 => (
+            bin(BinOp::Xor, num(12), num(10)),
+            "6\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x0A, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x0C, 0x00, 0x00, 0x00, 0x59, 0x48, 0x31, 0xC8,
+            ],
+        ),
+        30 => (
+            bin(BinOp::Xor, num(-1), num(5)),
+            "-6\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x05, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, 0x59, 0x48, 0x31, 0xC8,
+            ],
+        ),
+        // README.md's example, `1 2 add 7 mul neg`
+        31 => (
+            un(UnOp::Neg, bin(BinOp::Mul, bin(BinOp::Add, num(1), num(2)), num(7))),
+            "-21\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x07, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x02, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0x59, 0x48, 0x01, 0xC8,
+                0x59, 0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xF7, 0xD8,
+            ],
+        ),
+        // Every operator in one expression: !(((7 + 5) * (9 - 12)) ^ ((-6 & 13) | -3))
+        // = !(-36 ^ (8 | -3)) = !(-36 ^ -3) = !33 = -34
+        32 => (
+            un(
+                UnOp::Not,
+                bin(
+                    BinOp::Xor,
+                    bin(BinOp::Mul, bin(BinOp::Add, num(7), num(5)), bin(BinOp::Sub, num(9), num(12))),
+                    bin(BinOp::Or, bin(BinOp::And, num(-6), num(13)), un(UnOp::Neg, num(3))),
+                ),
+            ),
+            "-34\n",
+            vec![
+                0x48, 0xC7, 0xC0, 0x03, 0x00, 0x00, 0x00, 0x48, 0xF7, 0xD8, 0x50,
+                0x48, 0xC7, 0xC0, 0x0D, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0xFA, 0xFF, 0xFF, 0xFF, 0x59, 0x48, 0x21, 0xC8, 0x59, 0x48, 0x09, 0xC8, 0x50,
+                0x48, 0xC7, 0xC0, 0x0C, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x09, 0x00, 0x00, 0x00, 0x59, 0x48, 0x29, 0xC8, 0x50,
+                0x48, 0xC7, 0xC0, 0x05, 0x00, 0x00, 0x00, 0x50,
+                0x48, 0xC7, 0xC0, 0x07, 0x00, 0x00, 0x00, 0x59, 0x48, 0x01, 0xC8,
+                0x59, 0x48, 0x0F, 0xAF, 0xC1, 0x59, 0x48, 0x31, 0xC8, 0x48, 0xF7, 0xD0,
+            ],
+        ),
+        // Deep nesting: 600 * 601 / 2 = 180300 with DEEP - 1 = 599 words on the stack at once, and
+        // -600 / 2 = -300 with one
+        33 => (left_chain(), "180300\n", left_chain_code()),
+        34 => (right_chain(), "-300\n", right_chain_code()),
+        // Both operands deep: 180300 * -300, with 600 words on the stack at once
+        35 => (bin(BinOp::Mul, left_chain(), right_chain()), "-54090000\n", both_chains_code()),
+        // 2^63 - 1 - 49 + 100 = 2^63 + 50, which wraps to -2^63 + 50
+        _ => (unary_chain(), "-9223372036854775758\n", unary_chain_code()),
+    }
+}
+
+/// What `interpret` gives for an expression, and the program that `compile` makes of it.
+fn both(expr: Expr) -> (String, Vec<u8>) {
+    let printed = interpret(&expr);
+    (printed, compile(expr))
+}
+
+/// Checks every case of `case`, and returns the code of the first check that fails, or 0.
+fn compiled_cases() -> u8 {
+    let mut programs: Vec<Vec<u8>> = Vec::new();
+    let mut n = 1;
+    while n <= CASES {
+        let (expr, text, body) = case(n);
+        let reckoned = line(value(&expr));
+        let words = pushes(&expr);
+        let (printed, program) = both(expr);
+        let (twin, _, _) = case(n);
+        let again = compile(twin);
+        if printed.as_bytes() != text.as_bytes() {
+            return n;
+        }
+        if reckoned.as_slice() != text.as_bytes() {
+            return CASES + n;
+        }
+        if !runs(&program, &body, words) {
+            return 2 * CASES + n;
+        }
+        if again != program {
+            return 3 * CASES + n;
+        }
+        for earlier in &programs {
+            if *earlier == program {
+                return 4 * CASES + n;
+            }
+        }
+        programs.push(program);
+        n += 1;
+    }
+    0
+}
+
+/// Checks that `interpret` gives `texts[i]` for `exprs[i]`, and then gives the expressions to
+/// `free`. Returns `code` if there are not as many expressions as texts, `code + 1 + i` if the
+/// first that differs is `exprs[i]`, and otherwise 0.
+fn printed_then_freed(exprs: Vec<Expr>, texts: &[&str], code: u8) -> u8 {
+    let mut failed = 0;
+    if exprs.len() != texts.len() {
+        failed = code;
+    }
+    let mut i = 0;
+    while failed == 0 && i < exprs.len() {
+        if interpret(&exprs[i]).as_bytes() != texts[i].as_bytes() {
+            failed = code + 1 + i as u8;
+        }
+        i += 1;
+    }
+    free(exprs);
+    failed
+}
+
+/// Codes from 181: expressions that only `interpret` checks, and that are then given to `free`,
+/// which takes them apart without recursion. The run would fault if `free` freed a box twice or
+/// read one after freeing it.
+fn freed_cases() -> u8 {
+    // Operators copied by `to_vec`, which clones a slice in bulk, and by `clone`. Each gives what
+    // README.md's meaning gives for 12 and 10, worked out by hand.
+    let unary_ops: &[UnOp] = &[UnOp::Neg, UnOp::Not];
+    let binary_ops: &[BinOp] = &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::And, BinOp::Or, BinOp::Xor];
+    let unary = unary_ops.to_vec();
+    let binary = binary_ops.to_vec();
+
+    // A vector whose last expression, the first that `free` takes, is a `Un`
+    let mut exprs = Vec::new();
+    for &op in &unary {
+        exprs.push(un(op, num(12)));
+    }
+    let failed = printed_then_freed(exprs, &["-12\n", "-13\n"], 181);
+    if failed != 0 {
+        return failed;
+    }
+
+    // One whose last is a `Bin`, with a `Un` and a `Const` below it: 10 - !12 = 10 - -13 = 23
+    let mut exprs = Vec::new();
+    for &op in &binary {
+        exprs.push(bin(op, num(12), num(10)));
+    }
+    exprs.push(bin(BinOp::Sub.clone(), num(10), un(UnOp::Not.clone(), num(12))));
+    let failed = printed_then_freed(
+        exprs,
+        &["22\n", "2\n", "120\n", "8\n", "14\n", "6\n", "23\n"],
+        184,
+    );
+    if failed != 0 {
+        return failed;
+    }
+
+    // One whose last is a `Const`: the decimal digits of numbers around powers of ten
+    let exprs = vec![
+        num(9),
+        num(10),
+        num(-10),
+        num(99),
+        num(-100),
+        num(999999999999999999),
+        num(-1000000000000000000),
+    ];
+    let failed = printed_then_freed(
+        exprs,
+        &["9\n", "10\n", "-10\n", "99\n", "-100\n", "999999999999999999\n", "-1000000000000000000\n"],
+        192,
+    );
+    if failed != 0 {
+        return failed;
+    }
+
+    // And no expressions at all
+    printed_then_freed(Vec::new(), &[], 200)
+}
+
+fn main() -> u8 {
+    let failed = compiled_cases();
+    if failed != 0 {
+        return failed;
+    }
+    freed_cases()
+}

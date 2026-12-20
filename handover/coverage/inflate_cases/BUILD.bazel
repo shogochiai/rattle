@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+program_test(
+    name = "inflate_cases",
+    proved = False,
+    deps = [
+        "//examples/zlib/format",
+        "//examples/zlib/zip",
+        "//library/std",
+    ],
+)

@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Producers and consumers use `tally` from several threads at once. The checks are of what holds
+//! however the threads interleave, and each one that fails gives its own status, from 1 to 15.
+
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use tally::{Jobs, Shared, Tickets};
+
+const ROUNDS: u32 = 6;
+const PRODUCERS: u32 = 3;
+const CONSUMERS: u32 = 2;
+const CAP: u32 = 8;
+/// How many jobs the queue holds.
+const ROOM: usize = 2;
+
+/// Works the shared value out slowly, so that other threads come while it does.
+fn slow_value(round: u32) -> u64 {
+    let mut total: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 40 {
+        total += i * (round as u64 + 1);
+        i += 1;
+    }
+    total
+}
+
+fn counters(count: u32) -> Vec<AtomicU32> {
+    let mut all = Vec::new();
+    let mut i = 0;
+    while i < count {
+        all.push(AtomicU32::new(0));
+        i += 1;
+    }
+    all
+}
+
+/// Adds one to the counter of `at`, or to `stray` if there is none.
+fn count_at(all: &Vec<AtomicU32>, at: u32, stray: &AtomicU32) {
+    match all.get(at as usize) {
+        Some(counter) => {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        None => {
+            stray.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether every counter is at most 1, and whether every one is at least 1.
+fn at_most_and_least_once(all: &Vec<AtomicU32>) -> (bool, bool) {
+    let mut at_most = true;
+    let mut at_least = true;
+    for counter in all {
+        let count = counter.load(Ordering::Relaxed);
+        if count > 1 {
+            at_most = false;
+        }
+        if count == 0 {
+            at_least = false;
+        }
+    }
+    (at_most, at_least)
+}
+
+fn round(number: u32) -> u8 {
+    let tickets = Tickets::new(CAP);
+    let shared = Shared::new();
+    let jobs = Jobs::new(PRODUCERS, ROOM);
+    let gate = Barrier::new((PRODUCERS + CONSUMERS) as usize);
+    let makes = AtomicU32::new(0);
+    let wrong_values = AtomicU32::new(0);
+    let stray = AtomicU32::new(0);
+    let lasts = AtomicU32::new(0);
+    let handed = counters(CAP);
+    let done = counters(CAP);
+    if shared.get().is_some() {
+        // `get` gives a value before any thread has made one.
+        return 15;
+    }
+    let expected = slow_value(number);
+
+    let (tickets, shared, jobs, gate) = (&tickets, &shared, &jobs, &gate);
+    let (makes, wrong_values, stray, lasts, handed, done) = (&makes, &wrong_values, &stray, &lasts, &handed, &done);
+    thread::scope(|scope| {
+        let mut worker = 0;
+        while worker < PRODUCERS + CONSUMERS {
+            scope.spawn(move || {
+                gate.wait();
+                let value = shared.get_or_make(move || {
+                    makes.fetch_add(1, Ordering::Relaxed);
+                    slow_value(number)
+                });
+                if value != expected {
+                    wrong_values.fetch_add(1, Ordering::Relaxed);
+                }
+                if worker < PRODUCERS {
+                    while let Some(ticket) = tickets.take() {
+                        count_at(handed, ticket, stray);
+                        jobs.push(ticket);
+                    }
+                    if jobs.close() {
+                        lasts.fetch_add(1, Ordering::Relaxed);
+                    }
+                } else {
+                    while let Some(job) = jobs.take() {
+                        count_at(done, job, stray);
+                    }
+                }
+            });
+            worker += 1;
+        }
+    });
+
+    let (handed_at_most, handed_at_least) = at_most_and_least_once(handed);
+    let (done_at_most, done_at_least) = at_most_and_least_once(done);
+    let late = move || {
+        makes.fetch_add(1, Ordering::Relaxed);
+        0u64
+    };
+    if makes.load(Ordering::Relaxed) != 1 {
+        // `make` ran more than once, or never.
+        1
+    } else if wrong_values.load(Ordering::Relaxed) != 0 {
+        // A thread got another value than the one that `make` gave.
+        2
+    } else if stray.load(Ordering::Relaxed) != 0 {
+        // A ticket or a job was not below the cap.
+        3
+    } else if !handed_at_most {
+        // A ticket was handed out twice.
+        4
+    } else if !handed_at_least {
+        // A ticket below the cap was never handed out.
+        5
+    } else if tickets.issued() != CAP {
+        // The tickets do not say that they handed out as many as the cap.
+        6
+    } else if tickets.take().is_some() {
+        // A ticket came after all of them had been taken.
+        7
+    } else if !done_at_most {
+        // A job was taken twice.
+        8
+    } else if !done_at_least {
+        // A job was lost.
+        9
+    } else if lasts.load(Ordering::Relaxed) != 1 {
+        // Not exactly one producer was the last to close.
+        10
+    } else if jobs.take().is_some() {
+        // A job came after every producer had closed and the consumers had emptied the queue.
+        11
+    } else if shared.get() != Some(expected) {
+        // `get` doesn't give the value.
+        12
+    } else if shared.get_or_make(late) != expected {
+        // A late caller got another value.
+        13
+    } else if makes.load(Ordering::Relaxed) != 1 {
+        // A late caller ran its `make` too.
+        14
+    } else {
+        0
+    }
+}
+
+fn main() -> u8 {
+    let mut number = 0;
+    while number < ROUNDS {
+        let status = round(number);
+        if status != 0 {
+            return status;
+        }
+        number += 1;
+    }
+    0
+}
