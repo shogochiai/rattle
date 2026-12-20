@@ -313,7 +313,7 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
 | 4. ソース位置 | **済。** 判断ごとの `at`（`path:line:column`）・`from`・`macros`、関数ごとの `at`（13.7）。全 210 クレートで判断の 98.07% に位置が付く |
 | `#[test]` の分子 | **道具を用意した。** コンパイラは変えずに、テストを 1 つ選んで走らせるルートを作り、テストごとに `interpret` する（`handover/record-tests.sh`、13.5） |
 | 参照フロントエンド（ステージ 0）が第 2 期のソースを受理するか | **済（最終のソースで）。** 最初に変わった `mir_paths` から後ろの 7 クレートと、ソースのハッシュを持つ `compiler_source`（236 バッチ）を MIR まで通し、スキップ 0。`compiler/cli/rattle` はステージ 0 が作らないので入らない（`delta-stage1.sh redo` → `front`、2 並列）。バックグラウンドの 30 分の時間切れで止まった分は、出来た出力を使って続きから走らせた（最後の続きが 17 分） |
-| 上流への PR の用意 | **済。** `handover/upstream.sh` が、`claude/dumppaths` にコミットされた木から `claude/dumppaths-upstream`（上流の `main` の上に `rattle/` の変更だけの 1 コミット）を作る。本文は `handover/upstream-pr.md`。fork に push 済み（`ca4172253`、46 ファイル、すべて `rattle/` の中）。PR はまだ出していない（13.11） |
+| 上流への PR の用意 | **済。** `handover/upstream.sh` が、`claude/dumppaths` にコミットされた木から `claude/dumppaths-upstream`（上流の `main` の上に `rattle/` の変更だけの 1 コミット）を作る。本文は `handover/upstream-pr.md`。fork に push 済み（`b6fc73f38`、50 ファイル、すべて `rattle/` の中。第 3 期の paths のテストと README の直しを含む）。PR はまだ出していない（13.11） |
 
 ### 13.2 完全版コンパイラの作り方と、バイナリの世代の注意
 
@@ -690,7 +690,9 @@ done
   ```sh
   handover/upstream.sh                                            # claude/dumppaths から作る（main の上に 1 コミット）
   git push -u origin claude/dumppaths-upstream                    # 初回
-  git push --force-with-lease origin claude/dumppaths-upstream    # claude/dumppaths を進めて作り直した時
+  # claude/dumppaths を進めて作り直した時。このクローンは main しか追っていないので、期待値を書く
+  git ls-remote origin refs/heads/claude/dumppaths-upstream       # fork の今のコミット。前に push したものか確かめる
+  git push --force-with-lease=claude/dumppaths-upstream:<そのハッシュ> origin claude/dumppaths-upstream
   ```
 
   スクリプトは、`rattle/` の外に `main` との違いがあれば失敗し、木が前と同じなら何もしない。作業ツリーと
@@ -721,6 +723,10 @@ done
 
 詳しい結果は **`handover/coverage/README.md`**。ここには要点と、木に入れたものを書く。
 
+その README、この節、paths の README と PR の本文は、別のエージェントがデータとコンパイラに照らして確かめ、
+その指摘をさらに別のエージェントが反証しようとした。指摘は 30 件（テストの数字 8、paths 7、スレッド 15）で、
+どれも確かめられたので、直した。
+
 ### 14.1 道具（handover/）
 
 - `cover.sh`: main を持つテストのプログラムを、その下のクレートごとダンプ付きで作り、インタプリタで記録して、
@@ -750,12 +756,15 @@ done
     これを IdCollision にする。`stored_checksum` はバイト順が doc に無い。
   - 上流は "not accepting contributions"（PR 117 本でマージ 0）。なので PR にせず、このフォークに置き、
     finds_all を issue にするのを勧める。
-- **スレッド**。インタプリタのスケジューラは seed で決まる。
-  - chunks（fork-join）は、20 seed のどれでも同じアームを通る。
+- **スレッド**。インタプリタのスケジューラは seed で決まる（同じビルドなら、同じ seed で同じ実行になる。
+  コードを変えると、同じ seed でもスケジュールが変わる）。
+  - chunks（fork-join、証明済み）自身は、20 seed のどれでも同じアームを通る。アロケータの heap では、6 本の
+    アームが一部の seed でだけ通った（ほかのスレッドを待つ側など）。
   - コンパイラの `Row::take` の競合の側は、2 スレッドのテストで 8 seed のどれでも通った。swap を
     check-then-act に壊した版は 5 seed のすべてで落ちた。
-  - 新しく書いた例 tally（`handover/coverage/tally`）は、30 seed で通りうるアームとパスを全部通した。壊した
-    版 2 つも、30 seed のすべてで捕まえた。検証役が 30 seed の記録をバイト単位で再現した。
+  - 新しく書いた例 tally（`handover/coverage/tally`、契約と証明の無い安全な Rattle）は、30 seed で通りうる
+    アームとパスを全部通した。壊した版 2 つも、30 seed のすべてで捕まえた。検証役が 30 seed の記録をバイト
+    単位で再現した。
   - ただし、カバレッジが 100% でもバグが無いとは言えない。SeqCst の対照の公開の順序のバグは、全部のアームを
     通した seed でも出ないことがあった。キューの上限を 1 つずらした版と LIFO にした版は、テストが見ていない
     ので、カバレッジも同じまま 30 seed のすべてで通った。カバレッジは、壊した版で検査を確かめることと組にする。
