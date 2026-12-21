@@ -10,6 +10,12 @@
 //!
 //! Checking again is most of what this costs, so only the items that have a decision to place are
 //! checked. The others have just the place of their own header, which their text gives.
+//!
+//! A place is found in tables that are made once: the modules and the expansions by id, and the line
+//! breaks of each module. Counting from the start of a file and of a line, and looking through every
+//! module and every expansion, for each place would take time in the square of the size of a crate that
+//! is one big file, or that has many modules or expansions (the items that macro calls and derives
+//! write outside the bodies, and the items written in a body).
 
 use crate::render;
 use base::{ItemId, SourceFile, Span};
@@ -18,12 +24,13 @@ use codegen::Unit;
 use driver::Session;
 use mir_paths::{Chart, Source, Whence, Written};
 use pool::Pool;
-use resolve::Expansion;
+use resolve::{Breaks, Expansion};
 use std::collections::{HashMap, HashSet};
 
 /// What the typed bodies say of the unit's functions, by the id that each function has in MIR.
 #[unconfined]
 pub fn of_unit(session: &Session, unit: &Unit, pool: &Pool) -> HashMap<ItemId, Source> {
+    let files = Files::of(session);
     // A function's name is its path, so what is written inside it has a longer one.
     let (mut functions, mut deciding, mut homes) = (HashSet::new(), HashSet::new(), Vec::new());
     for function in unit.functions() {
@@ -60,7 +67,7 @@ pub fn of_unit(session: &Session, unit: &Unit, pool: &Pool) -> HashMap<ItemId, S
     }
 
     let mut all = HashMap::new();
-    for sources in pool.map(&ids, |id| of_item(session, *id)) {
+    for sources in pool.map(&ids, |id| of_item(session, &files, *id)) {
         for (id, source) in sources {
             all.insert(id, source);
         }
@@ -70,7 +77,7 @@ pub fn of_unit(session: &Session, unit: &Unit, pool: &Pool) -> HashMap<ItemId, S
         let id = function.id();
         if !all.contains_key(&id)
             && let Some(around) = written_around(session, id, function.name().as_str())
-            && let Some(at) = of_header(session, around)
+            && let Some(at) = of_header(session, &files, around)
         {
             all.insert(id, Source { at: Some(at), decisions: Vec::new() });
         }
@@ -116,10 +123,11 @@ fn id_of(path: &str) -> ItemId {
 }
 
 /// Where the item with this id starts, if there is one.
-fn of_header(session: &Session, id: ItemId) -> Option<String> {
+fn of_header(session: &Session, files: &Files, id: ItemId) -> Option<String> {
     let (file, item) = session.written(id)?;
     let here = Here {
         session,
+        files,
         file,
         body: None,
     };
@@ -128,7 +136,7 @@ fn of_header(session: &Session, id: ItemId) -> Option<String> {
 
 /// What one item's typed bodies say of the functions that they are lowered to. An id that isn't of an
 /// item with a body gives none: its function is a part of another item's body, or it is built in.
-fn of_item(session: &Session, id: ItemId) -> Vec<(ItemId, Source)> {
+fn of_item(session: &Session, files: &Files, id: ItemId) -> Vec<(ItemId, Source)> {
     let mut all = Vec::new();
     if session.items().find(id).is_none() {
         return all;
@@ -141,6 +149,7 @@ fn of_item(session: &Session, id: ItemId) -> Vec<(ItemId, Source)> {
     };
     let here = Here {
         session,
+        files,
         file,
         body: expansion.as_ref(),
     };
@@ -246,6 +255,7 @@ fn decided(body: Ranged<'_>) -> Vec<Decided> {
 #[derive(Clone, Copy)]
 struct Here<'a> {
     session: &'a Session,
+    files: &'a Files,
     /// A module, or an expansion outside the bodies.
     file: ItemId,
     /// The item with the macro calls of its body replaced, if it has any. The spans of its typed
@@ -290,44 +300,103 @@ impl<'a> Here<'a> {
 
     /// The text of a module's file, or of an expansion.
     fn source(self, file: ItemId) -> Option<&'a SourceFile> {
-        for module in self.session.modules() {
-            if module.id() == file {
-                return Some(module.source());
-            }
+        if let Some(position) = self.files.module(file) {
+            return Some(self.session.modules().get(position)?.source());
         }
-        for expansion in self.session.expansions() {
-            if expansion.id == file {
-                return Some(expansion.file.source());
-            }
-        }
-        None
+        let position = self.files.expansion(file)?;
+        Some(self.session.expansions().get(position)?.file.source())
     }
 
     /// Moves a span of the item's file out of each expansion, and says where it is in a module. It adds
     /// the macro calls that it leaves, the innermost first.
     fn outside(self, mut span: Span, calls: &mut Vec<String>) -> Option<String> {
-        let mut file = self.file;
+        let expansions = self.session.expansions();
+        let (mut file, mut end) = (self.file, expansions.len());
         // Each expansion comes after the one that it is in.
-        for it in self.session.expansions().iter().rev() {
-            if it.id == file {
-                span = out_of(it, span, calls);
-                file = it.parent;
-                // What no call in the item led to, such as what a library writes beside `main`, is at
-                // the whole item. Its place is then where the item starts, after its attributes.
-                if span == it.span
-                    && let Some(source) = self.source(file)
-                {
-                    span = render::header_of(source, span);
-                }
+        while let Some(position) = self.files.expansion_before(file, end)
+            && let Some(it) = expansions.get(position)
+        {
+            span = out_of(it, span, calls);
+            (file, end) = (it.parent, position);
+            // What no call in the item led to, such as what a library writes beside `main`, is at
+            // the whole item. Its place is then where the item starts, after its attributes.
+            if span == it.span
+                && let Some(source) = self.source(file)
+            {
+                span = render::header_of(source, span);
             }
         }
-        for module in self.session.modules() {
-            if module.id() == file {
-                return Some(render::place(module.path(), module.source(), span));
-            }
-        }
-        None
+        let position = self.files.module(file)?;
+        let module = self.session.modules().get(position)?;
+        Some(self.files.place(position, module.path(), module.source(), span))
     }
+}
+
+/// The crate's modules and expansions by id, and the line breaks of each module, made once so that a
+/// place is found without looking through them all or counting from the start of its text.
+#[derive(Drop)]
+struct Files {
+    /// Each module's id and its position in `Session::modules`, sorted.
+    modules: Vec<(ItemId, usize)>,
+    /// Each expansion's id and its position in `Session::expansions`, sorted.
+    expansions: Vec<(ItemId, usize)>,
+    /// Those of each module's text, in the order of `Session::modules`.
+    breaks: Vec<Breaks>,
+}
+
+impl Files {
+    fn of(session: &Session) -> Self {
+        let (mut modules, mut breaks) = (Vec::new(), Vec::new());
+        for (position, module) in session.modules().iter().enumerate() {
+            modules.push((module.id(), position));
+            breaks.push(Breaks::of(module.source().as_str()));
+        }
+        let mut expansions = Vec::new();
+        for (position, expansion) in session.expansions().iter().enumerate() {
+            expansions.push((expansion.id, position));
+        }
+        modules.sort_unstable();
+        expansions.sort_unstable();
+        Files {
+            modules,
+            expansions,
+            breaks,
+        }
+    }
+
+    /// The position of the first module that has this id.
+    fn module(&self, id: ItemId) -> Option<usize> {
+        first_of(&self.modules, id)
+    }
+
+    /// The position of the first expansion that has this id.
+    fn expansion(&self, id: ItemId) -> Option<usize> {
+        first_of(&self.expansions, id)
+    }
+
+    /// The position of the last expansion before `end` that has this id.
+    fn expansion_before(&self, id: ItemId, end: usize) -> Option<usize> {
+        let count = self.expansions.partition_point(|it| *it < (id, end));
+        let &(found, position) = self.expansions.get(count.checked_sub(1)?)?;
+        (found == id).then_some(position)
+    }
+
+    /// What `render::place` says of a span of the module at this position in `Session::modules`.
+    fn place(&self, position: usize, path: &str, source: &SourceFile, span: Span) -> String {
+        let Some(breaks) = self.breaks.get(position) else {
+            return render::place(path, source, span);
+        };
+        // `SourceFile::line` and `column` take a span that starts past the end to start at the end.
+        let start = (span.start() as usize).min(source.as_str().len());
+        let (line, column) = breaks.line_and_column(start);
+        format!("{path}:{line}:{column}")
+    }
+}
+
+/// The position in the first pair that has this id, in pairs sorted by id.
+fn first_of(pairs: &[(ItemId, usize)], id: ItemId) -> Option<usize> {
+    let &(found, position) = pairs.get(pairs.partition_point(|it| it.0 < id))?;
+    (found == id).then_some(position)
 }
 
 /// Moves a span of an expansion to the file of the item that led to it, as an error is moved: what a
