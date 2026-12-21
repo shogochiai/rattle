@@ -6,7 +6,10 @@
 `#[test]`、スレッドを使うプログラムの 3 つ（2026-12-19〜20）。
 
 数字は `rattle/build/dumppaths/rattle`（完全版）と、それが作ったライブラリの出力 `rattle/build/dumps-fin` で
-測った。用語は rattle/compiler/mir/paths/README.md に合わせる。アーム（`branches`）は、パスが通りうる分岐先。
+測った（そのバイナリは今は `rattle/build/dumppaths-old/rattle` にある。`rattle/build/dumppaths/rattle` は
+HANDOVER.md 15 の修正の後のものに置き換え、それと組になる出力は `rattle/build/dumps-new3`。`LIBRARY` には、
+`RATTLE` と同じバイナリが作ったものを渡すこと）。
+用語は rattle/compiler/mir/paths/README.md に合わせる。アーム（`branches`）は、パスが通りうる分岐先。
 パス（`paths`）は Ball–Larus のパスで、ループの 1 周ごとに区切る。
 
 ## 1. 道具（handover/）
