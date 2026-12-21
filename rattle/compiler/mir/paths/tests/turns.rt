@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program whose run takes the ways through a body that are easy to number wrong: a `continue`
+//! to an outer loop, a loop inside the scope that opens a `dyn`, a pause inside a loop, and a
+//! decision after one that no run reaches. `turns.json` is what the run's record says of them.
+
+use core::future::Future;
+use core::task::{Context, Poll, Waker};
+
+/// Its inner loop goes on to the next round of the outer one, and also leaves it.
+fn nested(limit: u8) -> u8 {
+    let mut total = 0u8;
+    let mut i = 0u8;
+    'outer: loop {
+        if i >= limit {
+            break;
+        }
+        let mut j = 0u8;
+        loop {
+            if j > i {
+                break;
+            }
+            if j == 2 {
+                i = i.wrapping_add(1);
+                continue 'outer;
+            }
+            if j == 5 {
+                break 'outer;
+            }
+            total = total.wrapping_add(1);
+            j = j.wrapping_add(1);
+        }
+        i = i.wrapping_add(1);
+    }
+    total
+}
+
+trait Parent: Drop {
+    fn child(&self) -> Self;
+
+    fn age(&self) -> u32;
+}
+
+#[derive(Drop)]
+struct Counted(u32);
+
+impl Parent for Counted {
+    fn child(&self) -> Self {
+        Counted(self.0.wrapping_add(1))
+    }
+
+    fn age(&self) -> u32 {
+        self.0
+    }
+}
+
+/// The child's type is the one that `parent` hides, so the loop is in the scope that opens it. One
+/// call returns from inside the loop, and the last one panics there.
+fn check(parent: &dyn Parent, limit: u32) -> u32 {
+    let child = parent.child();
+    let mut n = 0u32;
+    while n < 3 {
+        if child.age().wrapping_add(n) > limit {
+            panic!("too old");
+        }
+        if child.age() == 5 {
+            return 99;
+        }
+        n = n.wrapping_add(1);
+    }
+    child.age()
+}
+
+/// Opens the type once for each round of the outer loop, and goes on to the next from inside.
+fn twice(parent: &dyn Parent, rounds: u32) -> u32 {
+    let mut sum = 0u32;
+    let mut n = 0u32;
+    'outer: loop {
+        if n >= rounds {
+            break;
+        }
+        n = n.wrapping_add(1);
+        let child = parent.child();
+        let mut k = 0u32;
+        loop {
+            let grandchild = child.child();
+            k = k.wrapping_add(1);
+            if k > rounds {
+                break;
+            }
+            if grandchild.age().wrapping_add(k).wrapping_add(n) % 4 == 0 {
+                continue 'outer;
+            }
+            sum = sum.wrapping_add(grandchild.age());
+        }
+    }
+    sum
+}
+
+/// No run reaches its second decision, which still has a number.
+fn mixed(n: u8) -> u8 {
+    if n > 5 {
+        panic!();
+        if n > 7 {
+            return 1;
+        }
+    }
+    if n > 2 { 2 } else { 3 }
+}
+
+/// Is pending once, and then ready.
+#[derive(Drop)]
+struct Pause(bool);
+
+impl Future for Pause {
+    type Output = ();
+
+    fn poll(&pin mut self, _context: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+/// A coroutine that pauses in each round of its loop. No run reaches its first pause, whose label
+/// starts no path.
+async fn waits(n: u8) -> u8 {
+    if n > 200 {
+        panic!();
+        Pause(false).await;
+    }
+    let mut k = 0u8;
+    while k < n {
+        Pause(false).await;
+        k = k.wrapping_add(1);
+    }
+    k
+}
+
+fn polled(n: u8) -> u8 {
+    let mut future = waits(n);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = Future::poll(&pin mut future, &mut context) {
+            return v;
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    let mut sum = nested(4);
+    sum = sum.wrapping_add(mixed(1)).wrapping_add(mixed(3)).wrapping_add(mixed(4));
+    sum = sum.wrapping_add(polled(0)).wrapping_add(polled(2));
+    let mut ages = check(&Counted(1), 10).wrapping_add(check(&Counted(4), 10));
+    ages = ages.wrapping_add(twice(&Counted(1), 3)).wrapping_add(twice(&Counted(2), 2));
+    ages = ages.wrapping_add(check(&Counted(7), 9));
+    sum.wrapping_add(ages as u8)
+}

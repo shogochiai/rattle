@@ -7,7 +7,7 @@ use crate::arguments::{Arguments, has_name};
 use crate::disk::Summed;
 use crate::header::Kind;
 use crate::stored::{self, Input};
-use crate::{disk, messages, render};
+use crate::{disk, messages, places, render};
 use base::{ItemId, Name};
 use codegen::{BuildError, Unit};
 use driver::{Diagnostic, Loaded, Session, Tests};
@@ -17,6 +17,7 @@ use files::Disk;
 use hosted::{Boundary, Image};
 use link_versions::Versions;
 use mir_library::{Foreign, Layouts};
+use mir_paths::Dump;
 use object::Object;
 use pool::Pool;
 use resolve::Interface;
@@ -119,6 +120,9 @@ fn add_layouts(versions: &mut Versions, interface: &Interface, layouts: &Arc<Uni
 
 #[unconfined]
 pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    if let Some(path) = arguments.paths_output {
+        disk::remove_old(path)?;
+    }
     let mut session = open(arguments, pool)?;
     let mir = match session.check(pool) {
         Ok(batches) => Ok((
@@ -127,7 +131,41 @@ pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         )),
         Err(errors) => Err(errors),
     };
-    finish(arguments, session, mir)
+    // The dump needs the session, which writing the MIR ends. It is written after the MIR, so that a dump
+    // that can't be written leaves the MIR as the step without it would.
+    let mut paths = None;
+    if let Some(path) = arguments.paths_output
+        && let Ok((unit, _)) = &mir
+    {
+        paths = Some((path, paths_of(arguments, &session, unit, pool)?));
+    }
+    finish(arguments, session, mir)?;
+    match paths {
+        Some((path, dump)) => disk::write(path, dump.as_bytes()),
+        None => Ok(()),
+    }
+}
+
+/// What `--dump-paths` asks for: the decisions and the paths of each function, and where the typed
+/// bodies say that they are written.
+#[unconfined]
+fn paths_of(
+    arguments: &Arguments<'_>,
+    session: &Session,
+    unit: &Unit,
+    pool: &Pool,
+) -> Result<String, String> {
+    let sources = places::of_unit(session, unit, pool);
+    let mut dump = Dump::new(arguments.crate_name, arguments.paths_limit());
+    for function in unit.functions() {
+        let (id, name) = (function.id(), function.name().as_str());
+        if !dump.add(id, name, function.item(), sources.get(&id)) {
+            return Err(format!(
+                "error: internal: `--dump-paths` lists other paths in `{name}` than it counts"
+            ));
+        }
+    }
+    Ok(dump.finish())
 }
 
 #[unconfined]

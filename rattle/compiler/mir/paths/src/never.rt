@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which calls never return. Lowering gives the result of such a call the type `{never}`.
+
+use base::ItemId;
+use mir::{Function, List, Local, Term, Ty};
+
+/// For each term and each local in scope, whether it is that type or has it.
+#[derive(Drop)]
+pub(crate) struct Nevers {
+    never: ItemId,
+    terms: Vec<bool>,
+    locals: Vec<bool>,
+}
+
+impl Nevers {
+    pub(crate) fn new() -> Self {
+        Nevers {
+            never: ItemId::root("{never}"),
+            terms: Vec::new(),
+            locals: Vec::new(),
+        }
+    }
+
+    /// Starts on a function, with its own terms and locals.
+    pub(crate) fn begin(&mut self, function: &Function<'_>) {
+        self.terms.clear();
+        self.locals.clear();
+        for _ in 0..function.generics.parameter_count {
+            self.terms.push(false);
+        }
+        self.add_terms(function.generics.terms.clone());
+        self.add_locals(function.parameters.clone());
+        self.add_locals(function.variables.clone());
+    }
+
+    /// Adds what a `WithWitness` brings. It gives how many terms and locals there were outside it,
+    /// which `close` takes where its body ends.
+    pub(crate) fn open(
+        &mut self,
+        terms: List<'_, Term<'_>>,
+        variables: List<'_, Ty>,
+    ) -> (usize, usize) {
+        let outside = (self.terms.len(), self.locals.len());
+        // The witness is one more term, and the statement's own come after it.
+        self.terms.push(false);
+        self.add_terms(terms);
+        self.add_locals(variables);
+        outside
+    }
+
+    pub(crate) fn close(&mut self, terms: usize, locals: usize) {
+        self.terms.truncate(terms);
+        self.locals.truncate(locals);
+    }
+
+    /// Whether a call that puts its result in this local never returns.
+    pub(crate) fn has(&self, local: Local) -> bool {
+        is_set(&self.locals, local as usize)
+    }
+
+    fn add_terms(&mut self, terms: List<'_, Term<'_>>) {
+        for term in terms {
+            let is_never = match term {
+                Term::Named(id, _) => id == self.never,
+                _ => false,
+            };
+            self.terms.push(is_never);
+        }
+    }
+
+    fn add_locals(&mut self, types: List<'_, Ty>) {
+        for ty in types {
+            let is_never = match ty {
+                Ty::Term(index) => is_set(&self.terms, index as usize),
+                _ => false,
+            };
+            self.locals.push(is_never);
+        }
+    }
+}
+
+/// Whether the list has this entry, and it is set.
+pub(crate) fn is_set(flags: &[bool], index: usize) -> bool {
+    match flags.get(index) {
+        Some(flag) => *flag,
+        None => false,
+    }
+}

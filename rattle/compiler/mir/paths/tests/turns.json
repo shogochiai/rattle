@@ -1,0 +1,51 @@
+{"name":"turns::main","id":"e378b9d10053d522","calls":1,"arms":[],"taken":[],"cut":[
+ {"start":["entry"],"choices":[],"count":1}],"unlisted":0}
+{"name":"turns::nested","id":"7f0c780b61c43e90","calls":1,"arms":[[1,4],[2,9],[2,7],[0,7]],"taken":[
+ {"start":["entry"],"choices":[[0,1],[1,1],[2,1],[3,1]],"end":["repeat",1],"count":1},
+ {"start":["loop",1],"choices":[[1,0]],"end":["repeat",0],"count":2},
+ {"start":["loop",0],"choices":[[0,1],[1,1],[2,1],[3,1]],"end":["repeat",1],"count":3},
+ {"start":["loop",1],"choices":[[1,1],[2,1],[3,1]],"end":["repeat",1],"count":3},
+ {"start":["loop",1],"choices":[[1,1],[2,0]],"end":["repeat",0],"count":2},
+ {"start":["loop",0],"choices":[[0,0]],"end":["return"],"count":1}],"cut":[],"unlisted":0}
+{"name":"turns::mixed","id":"784574671ada27d4","calls":3,"arms":[[0,3],[0,0],[2,1]],"taken":[
+ {"start":["entry"],"choices":[[0,1],[2,1]],"end":["return"],"count":1},
+ {"start":["entry"],"choices":[[0,1],[2,0]],"end":["return"],"count":2}],"cut":[],"unlisted":0}
+{"name":"turns::polled","id":"1c2bc86e707fc9b5","calls":2,"arms":[[2,2]],"taken":[
+ {"start":["entry"],"choices":[[0,0]],"end":["return"],"count":1},
+ {"start":["entry"],"choices":[[0,1]],"end":["repeat",0],"count":1},
+ {"start":["loop",0],"choices":[[0,1]],"end":["repeat",0],"count":1},
+ {"start":["loop",0],"choices":[[0,0]],"end":["return"],"count":1}],"cut":[],"unlisted":0}
+{"name":"turns::waits","id":"f50c29309916cbef","calls":2,"arms":[],"taken":[
+ {"start":["entry"],"choices":[],"end":["return"],"count":2}],"cut":[],"unlisted":0}
+{"name":"turns::waits::future::impl-Future::poll","id":"bb1dcfdd8ef4fff0","calls":4,"arms":[[0,2],[0,0],[0,0],[2,2],[0,2],[2,2]],"taken":[
+ {"start":["label",0],"choices":[[0,1],[3,1]],"end":["return"],"count":1},
+ {"start":["label",0],"choices":[[0,1],[3,0],[4,1],[5,0]],"end":["return"],"count":1},
+ {"start":["label",2],"choices":[[5,1]],"end":["repeat",0],"count":2},
+ {"start":["loop",0],"choices":[[3,0],[4,1],[5,0]],"end":["return"],"count":1},
+ {"start":["loop",0],"choices":[[3,1]],"end":["return"],"count":1}],"cut":[],"unlisted":0}
+{"name":"turns::waits::future::impl-Drop::drop","id":"f3ad744e20c783ca","calls":2,"arms":[[0,0,0,2]],"taken":[
+ {"start":["entry"],"choices":[[0,3]],"end":["return"],"count":2}],"cut":[],"unlisted":0}
+{"name":"turns::impl-Future-for-Pause::poll","id":"91f7fb7b28424ff2","calls":4,"arms":[[2,2]],"taken":[
+ {"start":["entry"],"choices":[[0,1]],"end":["return"],"count":2},
+ {"start":["entry"],"choices":[[0,0]],"end":["return"],"count":2}],"cut":[],"unlisted":0}
+{"name":"turns::impl-Future-for-Pause::finish","id":"0edfce31328d9254","calls":2,"arms":[],"taken":[
+ {"start":["entry"],"choices":[],"end":["return"],"count":2}],"cut":[],"unlisted":0}
+{"name":"turns::check","id":"74574fb85c358951","calls":3,"arms":[[7,1],[1,6],[1,5]],"taken":[
+ {"start":["entry"],"choices":[[0,0],[1,1],[2,1]],"end":["repeat",0],"count":2},
+ {"start":["loop",0],"choices":[[0,0],[1,1],[2,1]],"end":["repeat",0],"count":3},
+ {"start":["loop",0],"choices":[[0,1]],"end":["return"],"count":1},
+ {"start":["entry"],"choices":[[0,0],[1,1],[2,0]],"end":["return"],"count":1},
+ {"start":["loop",0],"choices":[[0,0],[1,0]],"end":["diverges"],"count":1}],"cut":[],"unlisted":0}
+{"name":"turns::impl-Parent-for-Counted::child","id":"beab807d24086c52","calls":22,"arms":[],"taken":[
+ {"start":["entry"],"choices":[],"end":["return"],"count":22}],"cut":[],"unlisted":0}
+{"name":"turns::impl-Parent-for-Counted::age","id":"727ce9819434f2c5","calls":35,"arms":[],"taken":[
+ {"start":["entry"],"choices":[],"end":["return"],"count":35}],"cut":[],"unlisted":0}
+{"name":"turns::Counted::impl-Drop::drop","id":"bb222f152de74488","calls":21,"arms":[],"taken":[
+ {"start":["entry"],"choices":[],"end":["return"],"count":21}],"cut":[],"unlisted":0}
+{"name":"turns::twice","id":"90e5fdb95c6b9145","calls":2,"arms":[[2,5],[2,12],[3,9]],"taken":[
+ {"start":["entry"],"choices":[[0,1],[1,1],[2,1]],"end":["repeat",1],"count":2},
+ {"start":["loop",1],"choices":[[1,1],[2,1]],"end":["repeat",1],"count":4},
+ {"start":["loop",1],"choices":[[1,0]],"end":["repeat",0],"count":2},
+ {"start":["loop",0],"choices":[[0,1],[1,1],[2,1]],"end":["repeat",1],"count":3},
+ {"start":["loop",1],"choices":[[1,1],[2,0]],"end":["repeat",0],"count":3},
+ {"start":["loop",0],"choices":[[0,0]],"end":["return"],"count":2}],"cut":[],"unlisted":0}

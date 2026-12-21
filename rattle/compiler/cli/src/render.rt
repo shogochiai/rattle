@@ -86,6 +86,21 @@ pub fn diagnostic(path: &str, source: &SourceFile, span: Span, message: &str) ->
     format!("error: {message}\n{}\n", excerpt(path, source, shown, None))
 }
 
+/// Where a span starts, as the first line of an excerpt says it.
+pub fn place(path: &str, source: &SourceFile, span: Span) -> String {
+    let (line, column) = (source.line(0, span), source.column(0, span));
+    format!("{path}:{line}:{column}")
+}
+
+/// The start of an item's header, which comes after its attributes.
+pub fn header_of(source: &SourceFile, item: Span) -> Span {
+    let after = match source.as_str().as_bytes().get(item.start() as usize..) {
+        Some(text) => checked::to_u32(attributes_len(text)),
+        None => 0,
+    };
+    Span::new(item.start().saturating_add(after), 0)
+}
+
 /// The length of the attributes that the text starts with, up to the next token.
 fn attributes_len(text: &[u8]) -> usize {
     let (mut len, mut depth) = (0usize, 0usize);

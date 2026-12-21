@@ -15,6 +15,8 @@ faulted: Overflow
 
 `rattle interpret` does the same for a crate's `main`, and takes a `--seed`.
 
+`Program::run_recording` is the same run, and also gives the paths that it took through each function, in the numbers of [the dump of a crate's paths](../mir/paths). `rattle interpret --record-paths` writes them. What the recorder keeps is beside the run and decides nothing in it.
+
 A position such as `[2, 4]` means the fourth statement inside the function's second, in whichever branch was taken.
 
 The crate is proved safe, and `specs/Holding.antt` says what it keeps true of the handles and values that it holds. It isn't proved to agree with the semantics. The compiler trusts it to compute constants, and a program's proof is about the MIR that holds their values. `tests/` has most of the semantics' examples, ported by hand.

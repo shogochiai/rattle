@@ -69,6 +69,10 @@ fn run() -> Result<(), String>
 
     let arguments = Arguments::parse(&words)?;
     disk::remove_old_output(arguments.output)?;
+    // A run that can't start leaves no record of its paths, so an old one must not outlive it.
+    if let Some(record) = arguments.record_output {
+        disk::remove_old(record)?;
+    }
     if !arguments.if_io_tests.is_empty() && !testing::has_io_test(&arguments.if_io_tests)? {
         return disk::write(arguments.output, &[]);
     }
