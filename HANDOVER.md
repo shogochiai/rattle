@@ -27,7 +27,7 @@ Idris2 の `--dump-paths-json` 相当の機能を Rattle に入れる。つま�
 | コンパイラ自身の証明（`//compiler:proved`） | 全体は実行不可（8 節）。**新しいコードの分は手動で確認済み**（13.3 と 15.3: `mir_paths`・`interpreter`・`cli` は最終のソースで `typing` まで通過。`cli/rattle` だけは 21.5 GB 要るので未確認） |
 | 第 2 期: 改名、証明の確認、分子（`interpret --record-paths`）、ソース位置 | 13 節 |
 | 第 3 期: テストでのパスカバレッジ（examples、コンパイラ自身、スレッド） | 14 節と `handover/coverage/README.md` |
-| 第 4 期: 大きなクレートでの `--dump-paths` の時間 | **直した**（15 節）。位置を求めるたびにテキストや展開の一覧を端から見ていたのを、1 回だけ作る表で引くようにした。ダンプはバイト単位で同じで、`cli` の証明も通り、参照フロントエンド（ステージ 0）も受理する。3000 関数の `mir` ステップ（ダンプ付き）が 325 秒 → 12 秒。上流向けのブランチにはまだ入れていない（13.1） |
+| 第 4 期: 大きなクレートでの `--dump-paths` の時間 | **直した**（15 節）。位置を求めるたびにテキストや展開の一覧を端から見ていたのを、1 回だけ作る表で引くようにした。ダンプはバイト単位で同じで、`cli` の証明も通り、参照フロントエンド（ステージ 0）も受理する。3000 関数の `mir` ステップ（ダンプ付き）が 325 秒 → 12 秒。上流向けのブランチにも入れて、fork に push した（`e7073bd55`、13.1） |
 
 ## 3. 調査でわかった重要事項
 
@@ -205,8 +205,8 @@ Bazel 無しで手動で回せると分かった。13 節を参照。）
 
 ## 9. 次にやること
 
-（第 2 期の終わりの時点。第 1 期にここへ挙げた 4 つは、証明を手で回す（13.3）、改名（13.1）、ソース位置と
-分子（13.4〜13.7）として済んだ。）
+（第 2 期の終わりに書き、第 3 期と第 4 期（`e7073bd55` の push まで）で直した。第 1 期にここへ挙げた 4 つは、
+証明を手で回す（13.3）、改名（13.1）、ソース位置と分子（13.4〜13.7）として済んだ。）
 
 1. **Bazel と 32 GiB のある環境で、本物のテストと証明を回す。**
    `bazel test //compiler/mir/paths/tests:paths_test //compiler/mir/paths/tests:taken_test
@@ -217,9 +217,9 @@ Bazel 無しで手動で回せると分かった。13 節を参照。）
 2. `steps::paths_of` と `places::of_unit` の allowance を狭められるか試す（今はどちらも `unrestricted`。
    `steps` 全体が元から `unrestricted` で、`of_unit` は `Pool::map` に `pool` の Allows の項が無いため）。
 3. 上流への PR は、ブランチ（`HANDOVER.md` と `handover/` を外した 1 コミット）と英語の本文を用意してある
-   （13.11）。ただし fork の `claude/dumppaths-upstream`（`b6fc73f38`）には 15 の修正がまだ入っていないので、
-   出す前に `handover/upstream.sh` で作り直して push し直す（13.1）。新しいファイルの著作権行（今は SPDX 行
-   だけ）は、出す前に上流の流儀を確かめる。
+   （13.11）。fork の `claude/dumppaths-upstream`（`e7073bd55`）は、15 の修正も入れて作り直し、push してある
+   （13.1）。`claude/dumppaths` の `rattle/` をさらに変えたら、出す前に `handover/upstream.sh` で作り直して
+   push し直す（13.11）。新しいファイルの著作権行（今は SPDX 行だけ）は、出す前に上流の流儀を確かめる。
 4. 機能の候補: ループの頭とパスの終わりの位置、契約を読んで「panic しないと証明された関数の `diverges` パス」を
    分母から除く、`interpret` が `#[test]` を選んで走らせるオプション（今は `handover/record-tests.sh` のルートで
    代用）、出力の重なりの検査をファイルの同一性で行う（`--output` と `--dump-paths` も含めて。13.8）。
@@ -318,7 +318,7 @@ handover/dump-all.sh rattle/build/stage1/bootstrap     # 11 分。rattle/build/d
 | 4. ソース位置 | **済。** 判断ごとの `at`（`path:line:column`）・`from`・`macros`、関数ごとの `at`（13.7）。全 210 クレートで判断の 98.07% に位置が付く |
 | `#[test]` の分子 | **道具を用意した。** コンパイラは変えずに、テストを 1 つ選んで走らせるルートを作り、テストごとに `interpret` する（`handover/record-tests.sh`、13.5） |
 | 参照フロントエンド（ステージ 0）が第 2 期のソースを受理するか | **済（最終のソースで）。** 最初に変わった `mir_paths` から後ろの 7 クレートと、ソースのハッシュを持つ `compiler_source`（236 バッチ）を MIR まで通し、スキップ 0。`compiler/cli/rattle` はステージ 0 が作らないので入らない（`delta-stage1.sh redo` → `front`、2 並列）。バックグラウンドの 30 分の時間切れで止まった分は、出来た出力を使って続きから走らせた（最後の続きが 17 分） |
-| 上流への PR の用意 | **済。** `handover/upstream.sh` が、`claude/dumppaths` にコミットされた木から `claude/dumppaths-upstream`（上流の `main` の上に `rattle/` の変更だけの 1 コミット）を作る。本文は `handover/upstream-pr.md`。fork に push 済み（`b6fc73f38`、50 ファイル、すべて `rattle/` の中。第 3 期の paths のテストと README の直しを含む）。ただし 15 の修正はまだ入っていない（15 は `claude/dumppaths` にだけコミットした）。`handover/upstream.sh` で作り直し、13.11 の `--force-with-lease` の手順で push し直してから PR を出す（本文 `upstream-pr.md` はもう 15 の後の数を書いている）。PR はまだ出していない（13.11） |
+| 上流への PR の用意 | **済。** `handover/upstream.sh` が、`claude/dumppaths` にコミットされた木から `claude/dumppaths-upstream`（上流の `main` の上に `rattle/` の変更だけの 1 コミット）を作る。本文は `handover/upstream-pr.md`。fork に push 済み（`e7073bd55`、50 ファイル、すべて `rattle/` の中。第 3 期の paths のテストと README の直し、15 の修正を含む）。前の `b6fc73f38` から `handover/upstream.sh` で作り直し、13.11 の `--force-with-lease` の手順で push し直した（前との違いは `rattle/compiler/cli/src/places.rt` だけ）。本文 `upstream-pr.md` は 15 の後の数を書いている。PR はまだ出していない（13.11） |
 
 ### 13.2 完全版コンパイラの作り方と、バイナリの世代の注意
 
@@ -710,9 +710,10 @@ done
   git push --force-with-lease=claude/dumppaths-upstream:<そのハッシュ> origin claude/dumppaths-upstream
   ```
 
-  スクリプトは、`rattle/` の外に `main` との違いがあれば失敗し、木が前と同じなら何もしない。作業ツリーと
-  index には触らず、push もしない。木もコミットのメッセージ（`handover/upstream-commit.txt`）も、
-  `claude/dumppaths` にコミットされたものを読む。作業ツリーの変更は入らないので、先にコミットしてから走らせる。
+  スクリプトは、`rattle/` の外に `main` との違いがあれば失敗し、木もメッセージも前と同じなら何もしない
+  （`upstream-commit.txt` だけを変えた時も作り直す）。作業ツリーと index には触らず、push もしない。木も
+  コミットのメッセージ（`handover/upstream-commit.txt`）も、`claude/dumppaths` にコミットされたものを読む。
+  作業ツリーの変更は入らないので、先にコミットしてから走らせる。
 - **PR の題と本文**: 題は `handover/upstream-commit.txt` の 1 行目、本文は `handover/upstream-pr.md`（英語。
   何を足したか、仕組み、テスト、Bazel 無しで確かめたことと確かめていないこと、コスト、限界）。出す時は:
 
@@ -727,6 +728,9 @@ done
 - **出す前に見直すこと**: `claude/dumppaths` をさらに進めたら、本文の数値（13.10 と 15 の最終値）と
   「確かめたこと」が今も正しいか。新しいファイルには著作権行が無い（上流のファイルには
   `Copyright 2026 Anthropic PBC` がある。本文に書いた）。Bazel では回していない（本文に書いた）。
+  `rattle/compiler/mir/paths/README.md` と本文の「検査し直すのは、判断を持つ項目と、それが中に書かれている
+  項目だけ」は、もう 1 種類を書いていない: リンクされた項目の本体を与える項目（`defines()` がある項目）は、
+  判断が無くても検査し直す（`places::of_unit`。数は少ない）。次にブランチを作り直す時に、文を直す。
 
 ## 14. 第 3 期: テストでのパスカバレッジ（examples、コンパイラ自身、スレッド）
 
@@ -770,10 +774,10 @@ done
   - doc とコードの食い違いが 2 つ見つかった。`Keys::finds_all` は u64::MAX を含むと false を返す。今の
     呼び出し元は速い道を飛ばすだけで、表に出る影響は無い（はじめは「resolve が IdCollision でライブラリを
     拒む」と書いたが、誤りだった。README 3.3）。`stored_checksum` はバイト順が doc に無い。
-  - 上流は "not accepting contributions"（PR 117 本でマージ 0）。なので PR にせず、このフォークに置き、
-    finds_all だけを短い issue で知らせる。文面は `handover/coverage/finds-all-issue.md`。このセッションには
-    上流に書く権限が無い（同じ名前の fork が付いているので、上流を足せない）ので、利用者が自分のアカウントで
-    出す。同じ報告が無いことは、公開の issue 検索で確かめた。
+  - 上流は "not accepting contributions"（2026-12-20 の時点で PR 117 本、マージ 0）。なので PR にせず、
+    このフォークに置き、finds_all だけを短い issue で知らせる。文面は `handover/coverage/finds-all-issue.md`。
+    このセッションには上流に書く権限が無い（同じ名前の fork が付いているので、上流を足せない）ので、利用者が
+    自分のアカウントで出す。同じ報告が無いことは、公開の issue 検索で確かめた。
 - **スレッド**。インタプリタのスケジューラは seed で決まる（同じビルドなら、同じ seed で同じ実行になる。
   コードを変えると、同じ seed でもスケジュールが変わる）。
   - chunks（fork-join、証明済み）自身は、20 seed のどれでも同じアームを通る。アロケータの heap では、6 本の
