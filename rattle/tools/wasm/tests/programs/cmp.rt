@@ -1,0 +1,10 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let a: [u8; 4] = [1, 2, 3, 4];
+    let b: [u8; 4] = [1, 2, 3, 4];
+    let same: u64 = if a == b { 1 } else { 0 };
+    // `max` times 10, so that a lowering that mixes up `Max` and `Min` gives another status: 90 + 3 + 1.
+    (core::cmp::max(3u64, 9) * 10 + core::cmp::min(3u64, 9) + same) as u8
+}

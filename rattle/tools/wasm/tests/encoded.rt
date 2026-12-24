@@ -1,0 +1,84 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes a module that comes from the encoder alone, to the file named by the one argument. No program's MIR gives
+//! these parts yet (step 1 of the upgrades): a start function, a passive data segment with its data count section,
+//! `memory.init`, and two custom sections. It is the module of the encoder's test `golden_module_with_start`, and
+//! `encoded.wat` is the same module as text.
+//!
+//! `check.sh` runs it in `wasmtime`, before and after `wasm-opt`. `main` gives 47, which is 42 + 5 + 0: the start
+//! function copies bytes 1 and 2 of the segment to 8 bytes after the data's base, and `main` adds those two and the
+//! byte at the base. That byte stays 0, because nothing places a passive segment. Without the start function all
+//! three would be 0, and with an active segment the start function would trap, since the engine drops an active
+//! segment when it has placed it.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::fs;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use wasm_encoder::{Code, Custom, Data, Export, Function, Memory, Module, ValType, encode, op};
+
+/// Where the data would go, as in every module of the tool.
+const BASE: i64 = 1114112;
+
+fn functions() -> Vec<Function> {
+    let mut main = Code::new();
+    for address in [BASE + 8, BASE + 9, BASE] {
+        main.i64_const(address);
+        main.memory(op::I32_LOAD8_U);
+    }
+    main.op(op::I32_ADD);
+    main.op(op::I32_ADD);
+    let mut start = Code::new();
+    start.i64_const(BASE + 8);
+    start.i32_const(1);
+    start.i32_const(2);
+    start.memory_init();
+    vec![
+        Function { parameters: Vec::new(), results: vec![ValType::I32], locals: Vec::new(), code: main },
+        Function { parameters: Vec::new(), results: Vec::new(), locals: Vec::new(), code: start },
+    ]
+}
+
+fn module() -> Option<Vec<u8>> {
+    let custom = [
+        Custom { name: String::from("icp:private enhanced-orthogonal-persistence"), contents: Vec::new() },
+        Custom { name: String::from("note"), contents: vec![0x01, 0x02, 0x03] },
+    ];
+    encode(&Module {
+        imports: &[],
+        functions: &functions(),
+        table: &[],
+        exports: &[Export { name: String::from("main"), function: 0 }],
+        memory: &Memory { stack_top: BASE, data_base: BASE as u64, data: vec![0x07, 0x2a, 0x05, 0x09] },
+        start: Some(1),
+        data: Data::Passive,
+        custom: &custom,
+        pages: None,
+    })
+}
+
+fn main() -> ExitCode {
+    let Ok(mut arguments) = std::env::try_args() else {
+        return failed("can't read the arguments as UTF-8");
+    };
+    arguments.next();
+    let (Some(output), None) = (arguments.next(), arguments.next()) else {
+        return failed("usage: encoded OUTPUT");
+    };
+    let Some(bytes) = module() else {
+        return failed("the encoder gave no module");
+    };
+    match fs::write(output.as_str(), &bytes) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => failed(&format!("can't write {output}: {error}")),
+    }
+}
+
+fn failed(what: &str) -> ExitCode {
+    // If this can't be written, the status still says how the run went.
+    let _ = io::stderr().write_all(format!("error: {what}\n").as_bytes());
+    ExitCode::FAILURE
+}

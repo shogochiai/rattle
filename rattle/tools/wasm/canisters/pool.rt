@@ -1,0 +1,275 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The page runtime of step 7, tested in a canister (`BRIEF-step-7.md` section 7.2). It has no allocator. The direct
+//! methods call `wasm_runtime::map_pages` and `unmap_pages` as functions; the ones whose names start with `i_` do
+//! the same through the intrinsics `core::operations::map_pages` and `unmap_pages`, which the tool sends to the
+//! runtime. A query leaves no trace, so each starts from an empty pool. Numbers are `u64`, low byte first.
+
+use core::operations;
+
+const KIB_64: usize = 65536;
+const MIB_1: usize = 1048576;
+const MIB_2: usize = 2097152;
+
+fn map(size: usize) -> usize {
+    unsafe { operations::addr(wasm_runtime::map_pages(size)) }
+}
+
+fn unmap(start: usize, size: usize) {
+    unsafe { wasm_runtime::unmap_pages(pointer(start), size) }
+}
+
+fn i_map(size: usize) -> usize {
+    unsafe { operations::addr(operations::map_pages(size)) }
+}
+
+fn i_unmap(start: usize, size: usize) {
+    unsafe { operations::unmap_pages(pointer(start), size) }
+}
+
+fn pointer(address: usize) -> *mut u8 {
+    unsafe { operations::with_addr(0 as *mut u8, address) }
+}
+
+fn reply(value: u64) {
+    ic0::reply(&ic0::le_bytes(value));
+}
+
+fn reply_bool(value: bool) {
+    reply(if value { 1 } else { 0 });
+}
+
+/// The argument's 8 bytes as a number, or 0.
+fn argument_u64() -> u64 {
+    let mut buffer = [0u8; 8];
+    if ic0::argument(&mut buffer) != 8 {
+        return 0;
+    }
+    ic0::from_le_bytes(&buffer)
+}
+
+fn write(address: usize, size: usize, seed: u8) {
+    let mut i = 0;
+    while i < size {
+        unsafe { *pointer(address + i) = seed.wrapping_add(i as u8) };
+        i += 1;
+    }
+}
+
+fn holds(address: usize, size: usize, seed: u8) -> bool {
+    let mut i = 0;
+    while i < size {
+        if unsafe { *pointer(address + i) } != seed.wrapping_add(i as u8) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn sum(address: usize, size: usize) -> u64 {
+    let mut total = 0u64;
+    let mut i = 0;
+    while i < size {
+        total += unsafe { *pointer(address + i) } as u64;
+        i += 1;
+    }
+    total
+}
+
+fn fill(address: usize, size: usize, byte: u8) {
+    let mut i = 0;
+    while i < size {
+        unsafe { *pointer(address + i) = byte };
+        i += 1;
+    }
+}
+
+#[unsafe(export_name = "canister_query_big")]
+pub extern "C" fn big() {
+    reply((map(MIB_2) % MIB_2) as u64);
+}
+
+#[unsafe(export_name = "canister_query_big_twice")]
+pub extern "C" fn big_twice() {
+    let first = map(MIB_2);
+    let second = map(MIB_2);
+    reply((second - first) as u64);
+}
+
+#[unsafe(export_name = "canister_query_cycle")]
+pub extern "C" fn cycle() {
+    reply_bool(cycles());
+}
+
+fn cycles() -> bool {
+    let first = map(MIB_1);
+    unmap(first, MIB_1);
+    let second = map(MIB_1);
+    first != 0 && first == second
+}
+
+#[unsafe(export_name = "canister_query_zero")]
+pub extern "C" fn zero() {
+    let first = map(KIB_64);
+    fill(first, KIB_64, 255);
+    unmap(first, KIB_64);
+    let second = map(KIB_64);
+    reply(sum(second, KIB_64));
+}
+
+#[unsafe(export_name = "canister_query_part")]
+pub extern "C" fn part() {
+    let first = map(2 * KIB_64);
+    write(first, 2 * KIB_64, 7);
+    unmap(first + KIB_64, KIB_64);
+    let second = map(KIB_64);
+    reply_bool(second == first + KIB_64 && holds(first, KIB_64, 7));
+}
+
+#[unsafe(export_name = "canister_query_merge")]
+pub extern "C" fn merge() {
+    let a = map(KIB_64);
+    let b = map(KIB_64);
+    let c = map(KIB_64);
+    let follow = b == a + KIB_64 && c == b + KIB_64;
+    unmap(a, KIB_64);
+    unmap(c, KIB_64);
+    unmap(b, KIB_64);
+    let all = map(3 * KIB_64);
+    reply_bool(follow && all == a);
+}
+
+#[unsafe(export_name = "canister_query_wrong")]
+pub extern "C" fn wrong() {
+    let first = map(KIB_64);
+    unmap(first + 1, KIB_64);
+    unmap(first, 0);
+    unmap(first, KIB_64);
+    unmap(first, KIB_64);
+    reply_bool(cycles());
+}
+
+#[unsafe(export_name = "canister_query_too_much")]
+pub extern "C" fn too_much() {
+    reply_bool(map(1 << 50) == 0);
+}
+
+#[unsafe(export_name = "canister_query_overflow")]
+pub extern "C" fn overflow() {
+    let mut starts = [0usize; 200];
+    let mut i = 0;
+    while i < 200 {
+        starts[i] = map(4096);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < 200 {
+        unmap(starts[i], 4096);
+        i += 2;
+    }
+    reply_bool(cycles());
+}
+
+/// 64 ranges of 4 MiB, each with its 2 MiB from 1 MiB on given back: 64 free ranges of 2 MiB, no two touching and
+/// none holding an aligned 2 MiB, so the table is full. Then three requests for 2 MiB, which the host has to meet.
+/// 1 if all three are non-null and aligned to 2 MiB.
+fn full_with(intrinsic: bool) -> bool {
+    let get = |size: usize| if intrinsic { i_map(size) } else { map(size) };
+    let mut i = 0;
+    while i < 64 {
+        let start = get(2 * MIB_2);
+        if start == 0 {
+            return false;
+        }
+        if intrinsic {
+            i_unmap(start + MIB_1, MIB_2);
+        } else {
+            unmap(start + MIB_1, MIB_2);
+        }
+        i += 1;
+    }
+    let mut good = true;
+    let mut k = 0;
+    while k < 3 {
+        let start = get(MIB_2);
+        if start == 0 || start % MIB_2 != 0 {
+            good = false;
+        }
+        k += 1;
+    }
+    good
+}
+
+#[unsafe(export_name = "canister_query_full")]
+pub extern "C" fn full() {
+    reply_bool(full_with(false));
+}
+
+#[unsafe(export_name = "canister_query_i_full")]
+pub extern "C" fn i_full() {
+    reply_bool(full_with(true));
+}
+
+#[unsafe(export_name = "canister_update_churn")]
+pub extern "C" fn churn() {
+    let mut rounds = argument_u64();
+    while rounds > 0 {
+        let start = map(MIB_2);
+        unmap(start, MIB_2);
+        rounds -= 1;
+    }
+    ic0::reply(&[]);
+}
+
+#[unsafe(export_name = "canister_query_cost")]
+pub extern "C" fn cost() {
+    let first = map(MIB_1);
+    let mut page = 0;
+    while page < MIB_1 {
+        unsafe { *pointer(first + page) = 1 };
+        page += 4096;
+    }
+    unmap(first, MIB_1);
+    let before = ic0::performance_counter(0);
+    let second = map(MIB_1);
+    let after = ic0::performance_counter(0);
+    if second != first {
+        ic0::trap(b"cost: the range wasn't reused");
+    }
+    reply(after - before);
+}
+
+#[unsafe(export_name = "canister_query_i_big")]
+pub extern "C" fn i_big() {
+    reply((i_map(MIB_2) % MIB_2) as u64);
+}
+
+#[unsafe(export_name = "canister_query_i_cycle")]
+pub extern "C" fn i_cycle() {
+    let first = i_map(MIB_1);
+    i_unmap(first, MIB_1);
+    let second = i_map(MIB_1);
+    reply_bool(first != 0 && first == second);
+}
+
+#[unsafe(export_name = "canister_query_i_zero")]
+pub extern "C" fn i_zero() {
+    let first = i_map(KIB_64);
+    fill(first, KIB_64, 255);
+    i_unmap(first, KIB_64);
+    let second = i_map(KIB_64);
+    reply(sum(second, KIB_64));
+}
+
+#[unsafe(export_name = "canister_update_i_churn")]
+pub extern "C" fn i_churn() {
+    let mut rounds = argument_u64();
+    while rounds > 0 {
+        let start = i_map(MIB_2);
+        i_unmap(start, MIB_2);
+        rounds -= 1;
+    }
+    ic0::reply(&[]);
+}

@@ -1,0 +1,207 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The test of a table that `encode` makes, `laid`, says what the decoder needs of it, `Readable`, and no more.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, leb,
+    length, ltb, refl, true, ℕ, ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, take
+from Rattle.candid.specs use Ids, Increasing, Readable, counts, field_at, header_bytes, header_parts, laid, rising, width
+from Rattle.candid.types use Entry, Error, Field, Types, «Type»
+from Rattle.candid.specs.Lemmas.Header use get-some, some-inj
+from Rattle.candid.specs.Lemmas.Tables use field_at-of-get
+
+pub and-split : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+and-split true b h = (refl, h)
+and-split false b h = absurd (cc h)
+
+same-ok : (r : Result Field Error) (a b : Field) → r ≡ Ok a → r ≡ Ok b → a ≡ b
+same-ok r a b p q = ap (λ x. elim x [ Ok z ↦ z | Err _ ↦ a ]) (sym p ∙ q)
+
+-- ---- The fields of one entry
+
+-- One field: its id is from `low` on and has 32 bits, and the others' are above it.
+pub rising-step : (types : Types) (first low k left : ℕ) (f : Field) → field_at types first k ≡ Ok f
+  → rising types first low k (suc left) ≡ (leb low f.id && (ltb f.id 4294967296 && rising types first (suc f.id) (suc k) left))
+rising-step types first low k left f h = rw h refl
+
+pub rising-open : (types : Types) (first low k left : ℕ) → rising types first low k (suc left) ≡ true
+  → (f : Field) × (field_at types first k ≡ Ok f) × (low ≤ f.id) × (f.id < 4294967296)
+    × (rising types first (suc f.id) (suc k) left ≡ true)
+rising-open types first low k left h = go (field_at types first k) refl
+  where
+    go : (r : Result Field Error) → field_at types first k ≡ r
+      → (f : Field) × (field_at types first k ≡ Ok f) × (low ≤ f.id) × (f.id < 4294967296)
+        × (rising types first (suc f.id) (suc k) left ≡ true)
+    go (Err e) q = absurd (cc (rw q at h))
+    go (Ok f) q =
+        let a = and-split (leb low f.id) (ltb f.id 4294967296 && rising types first (suc f.id) (suc k) left) (rw q at h) in
+        let b = and-split (ltb f.id 4294967296) (rising types first (suc f.id) (suc k) left) a.1 in
+        (f, q, grind (a.0), grind (b.0), b.1)
+
+pub rising-ids : (types : Types) (first low k left : ℕ) → rising types first low k left ≡ true
+  → (j : ℕ) (f : Field) → k ≤ j → j < k + left → field_at types first j ≡ Ok f → (low ≤ f.id) × (f.id < 4294967296)
+rising-ids types first low k zero h j f kj jl hf = absurd (omega (kj, jl))
+rising-ids types first low k (suc left) h j f kj jl hf =
+    let o = rising-open types first low k left h in
+    elim (dec_lt k j) [
+        yes lt ↦
+          let r = rising-ids types first (suc o.0.id) (suc k) left o.4 j f (omega (lt)) (omega (jl)) hf in
+          (omega (r.0, o.2), r.1)
+      | no ge ↦
+          let e : k ≡ j = omega (ge, kj) in
+          let same : o.0 ≡ f = same-ok (field_at types first j) o.0 f (rw e at o.1) hf in
+          rw (sym same) (o.2, o.3)
+      ]
+
+pub rising-increasing : (types : Types) (first low k left : ℕ) → rising types first low k left ≡ true
+  → (i j : ℕ) (a b : Field) → k ≤ i → i < j → j < k + left → field_at types first i ≡ Ok a → field_at types first j ≡ Ok b
+  → a.id < b.id
+rising-increasing types first low k zero h i j a b ki ij jl ha hb = absurd (omega (ki, ij, jl))
+rising-increasing types first low k (suc left) h i j a b ki ij jl ha hb =
+    let o = rising-open types first low k left h in
+    elim (dec_lt k i) [
+        yes lt ↦ rising-increasing types first (suc o.0.id) (suc k) left o.4 i j a b (omega (lt)) ij (omega (jl)) ha hb
+      | no ge ↦
+          let e : k ≡ i = omega (ge, ki) in
+          let same : o.0 ≡ a = same-ok (field_at types first i) o.0 a (rw e at o.1) ha in
+          let r = rising-ids types first (suc o.0.id) (suc k) left o.4 j b (omega (ge, ki, ij)) (omega (jl)) hb in
+          omega (r.0, ap (λ x. x.id) same)
+      ]
+
+pub rising-sound : (types : Types) (first count : ℕ) → rising types first 0 0 count ≡ true → Ids types first count
+rising-sound types first count h =
+    (λ k f lt hf. (rising-ids types first 0 0 count h k f (omega) (omega (lt)) hf).1,
+     λ i j a b ij jc ha hb. rising-increasing types first 0 0 count h i j a b (omega) ij (omega (jc)) ha hb)
+
+pub rising-complete : (types : Types) (first count low k left : ℕ) → Ids types first count → k + left ≡ count
+  → first + count ≤ length types.fields → ((f : Field) → field_at types first k ≡ Ok f → 0 < left → low ≤ f.id)
+  → rising types first low k left ≡ true
+rising-complete types first count low k zero I e fits above = refl
+rising-complete types first count low k (suc left) I e fits above =
+    let g = get-some types.fields (first + k) (omega (e, fits)) in
+    let f = g.0 in
+    let hf = field_at-of-get types first k f g.1 in
+    let a : leb low f.id ≡ true = grind (above f hf (omega)) in
+    let b : ltb f.id 4294967296 ≡ true = grind (I.0 k f (omega (e)) hf) in
+    let rest = rising-complete types first count (suc f.id) (suc k) left I (omega (e)) fits
+      (λ x hx pos. omega (I.1 k (suc k) f x (omega) (omega (e, pos)) hf hx)) in
+    rising-step types first low k left f hf ∙ rw (a, b, rest) refl
+
+-- ---- The whole table
+
+pub drop-get : {A : Type 0} (l : List A) (k : ℕ) (x : A) → get_elem? l k ≡ Some x → drop k l ≡ x ∷ drop (suc k) l
+drop-get [] k x h = absurd (cc h)
+drop-get (y ∷ ys) zero x h = ap (λ v. v ∷ ys) (some-inj y x h)
+drop-get (y ∷ ys) (suc k) x h = drop-get ys k x h
+
+abbrev pub Part : Entry → ℕ → ℕ → Type 0
+Part e first count = (e ≡ Entry.Record first count) ⊎ (e ≡ Entry.Variant first count)
+
+-- One entry with fields: they start at `next`, and rise.
+pub laid-open : (types : Types) (e : Entry) (es : List Entry) (next first count : ℕ) → Part e first count
+  → laid types (e ∷ es) next ≡ true
+  → (first ≡ next) × (rising types first 0 0 count ≡ true) × (laid types es (next + count) ≡ true)
+laid-open types e es next first count p h =
+    let h2 : (eqb first next && (rising types first 0 0 count && laid types es (next + count))) ≡ true = elim p [
+        inl q ↦ rw q at h
+      | inr q ↦ rw q at h
+      ] in
+    let a = and-split (eqb first next) (rising types first 0 0 count && laid types es (next + count)) h2 in
+    let b = and-split (rising types first 0 0 count) (laid types es (next + count)) a.1 in
+    (grind (a.0), b.0, b.1)
+
+pub laid-close : (types : Types) (e : Entry) (es : List Entry) (next first count : ℕ) → Part e first count
+  → first ≡ next → rising types first 0 0 count ≡ true → laid types (e ∷ es) next ≡ laid types es (next + count)
+laid-close types e es next first count p s r =
+    let t : eqb first next ≡ true = grind (s) in
+    elim p [ inl q ↦ rw (q, t, r) refl | inr q ↦ rw (q, t, r) refl ]
+
+pub laid-tail : (types : Types) (e : Entry) (es : List Entry) (next : ℕ) → laid types (e ∷ es) next ≡ true
+  → laid types es (next + width e) ≡ true
+laid-tail types (Entry.Opt i) es next h = let z : next + 0 ≡ next = omega in rw z h
+laid-tail types (Entry.Vec i) es next h = let z : next + 0 ≡ next = omega in rw z h
+laid-tail types (Entry.Foreign k) es next h = let z : next + 0 ≡ next = omega in rw z h
+laid-tail types (Entry.Record f c) es next h = (laid-open types (Entry.Record f c) es next f c (inl refl) h).2
+laid-tail types (Entry.Variant f c) es next h = (laid-open types (Entry.Variant f c) es next f c (inr refl) h).2
+
+pub laid-sum : (types : Types) (es : List Entry) (next : ℕ) → laid types es next ≡ true
+  → length types.fields ≡ next + counts es
+laid-sum types [] next h =
+    let e : next ≡ length types.fields = grind (h) in
+    omega (e)
+laid-sum types (e ∷ es) next h = omega (laid-sum types es (next + width e) (laid-tail types e es next h))
+
+pub laid-at : (types : Types) (es : List Entry) (next : ℕ) → laid types es next ≡ true → (k first count : ℕ)
+  → (get_elem? es k ≡ Some (Entry.Record first count)) ⊎ (get_elem? es k ≡ Some (Entry.Variant first count))
+  → (first ≡ next + counts (take k es)) × Ids types first count
+laid-at types [] next h k first count g = absurd (elim g [ inl a ↦ cc a | inr b ↦ cc b ])
+laid-at types (e ∷ es) next h zero first count g =
+    let p : Part e first count = elim g [
+        inl a ↦ inl (some-inj e (Entry.Record first count) a)
+      | inr b ↦ inr (some-inj e (Entry.Variant first count) b)
+      ] in
+    let o = laid-open types e es next first count p h in
+    (omega (o.0), rising-sound types first count o.1)
+laid-at types (e ∷ es) next h (suc k) first count g =
+    let r = laid-at types es (next + width e) (laid-tail types e es next h) k first count g in
+    (omega (r.0), r.1)
+
+pub laid-readable : (types : Types) → laid types types.entries 0 ≡ true → Readable types
+laid-readable types h =
+    (λ k first count g. let r = laid-at types types.entries 0 h k first count g in (omega (r.0), r.1),
+     omega (laid-sum types types.entries 0 h))
+
+pub laid-from : (types : Types) (es : List Entry) (next : ℕ)
+  → ((k first count : ℕ)
+      → (get_elem? es k ≡ Some (Entry.Record first count)) ⊎ (get_elem? es k ≡ Some (Entry.Variant first count))
+      → (first ≡ next + counts (take k es)) × Ids types first count)
+  → length types.fields ≡ next + counts es → laid types es next ≡ true
+laid-from types [] next each total =
+    let e : next ≡ length types.fields = omega (total) in
+    grind (e)
+laid-from types (e ∷ es) next each total =
+    let rest = laid-from types es (next + width e)
+      (λ k first count g. let r = each (suc k) first count g in (omega (r.0), r.1)) (omega (total)) in
+    go e refl rest
+  where
+    fielded : (f c : ℕ) → Part e f c → width e ≡ c → laid types es (next + width e) ≡ true → laid types (e ∷ es) next ≡ true
+    fielded f c p w rest =
+        let r = each 0 f c (elim p [ inl a ↦ inl (ap (λ x. Some x) a) | inr b ↦ inr (ap (λ x. Some x) b) ]) in
+        let s : f ≡ next = omega (r.0) in
+        let up = rising-complete types f c 0 0 c r.1 (omega) (omega (s, total, w)) (λ x hx pos. omega) in
+        laid-close types e es next f c p s up ∙ rw w at rest
+
+    go : (x : Entry) → e ≡ x → laid types es (next + width e) ≡ true → laid types (e ∷ es) next ≡ true
+    go (Entry.Opt i) q rest =
+        let z : next + 0 ≡ next = omega in
+        rw q (rw (q, z) at rest)
+    go (Entry.Vec i) q rest =
+        let z : next + 0 ≡ next = omega in
+        rw q (rw (q, z) at rest)
+    go (Entry.Foreign i) q rest =
+        let z : next + 0 ≡ next = omega in
+        rw q (rw (q, z) at rest)
+    go (Entry.Record f c) q rest = fielded f c (inl q) (ap width q) rest
+    go (Entry.Variant f c) q rest = fielded f c (inr q) (ap width q) rest
+
+pub readable-laid : (types : Types) → Readable types → laid types types.entries 0 ≡ true
+readable-laid types R =
+    laid-from types types.entries 0 (λ k first count g. let r = R.0 k first count g in (omega (r.0), r.1)) (omega (R.1))
+
+-- ---- The header has bytes only where the table passes
+
+pub header-laid : (types : Types) (args : List «Type») (hb : List ℕ) → header_bytes types args ≡ Some hb
+  → (laid types types.entries 0 ≡ true) × (header_parts types args ≡ Some hb)
+header-laid types args hb h = go (laid types types.entries 0) refl
+  where
+    go : (b : Bool) → laid types types.entries 0 ≡ b → (laid types types.entries 0 ≡ true) × (header_parts types args ≡ Some hb)
+    go false e = absurd (cc (rw e at h))
+    go true e = (e, rw e at h)
+
+pub header-both : (types : Types) (args : List «Type») (hb : List ℕ) → laid types types.entries 0 ≡ true
+  → header_parts types args ≡ Some hb → header_bytes types args ≡ Some hb
+header-both types args hb l h = rw l h

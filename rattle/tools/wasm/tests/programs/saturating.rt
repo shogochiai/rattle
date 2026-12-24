@@ -1,0 +1,37 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Task T10 of step 6: saturating `Sub` and `Mul` on `u64`, as `library/heap` uses them. The inputs are in atomics,
+//! so that the optimizer can't fold them. Gives 41.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static THREE: AtomicU64 = AtomicU64::new(3);
+static FIVE: AtomicU64 = AtomicU64::new(5);
+
+fn main() -> u8 {
+    let three = THREE.load(Ordering::SeqCst) as usize;
+    let five = FIVE.load(Ordering::SeqCst) as usize;
+    let max = usize::MAX - three + 3;
+    let mut status = 41;
+    if five.saturating_sub(three) != 2 || three.saturating_sub(five) != 0 || max.saturating_sub(max) != 0 {
+        status += 1;
+    }
+    if three.saturating_sub(0) != 3 || max.saturating_sub(three) != usize::MAX - 3 {
+        status += 2;
+    }
+    if three.saturating_mul(five) != 15 || (three - 3).saturating_mul(max) != 0 || max.saturating_mul(five - 5) != 0 {
+        status += 4;
+    }
+    if max.saturating_mul(five - 4) != usize::MAX || (1usize << 62).saturating_mul(three + 1) != usize::MAX {
+        status += 8;
+    }
+    let big = 1usize << (30 + three - 1);
+    if big.saturating_mul(big) != usize::MAX || big.saturating_mul(big >> 1) != 1usize << 63 {
+        status += 16;
+    }
+    if (max / five).saturating_mul(five) != usize::MAX || (max / five + 1).saturating_mul(five) != usize::MAX {
+        status += 32;
+    }
+    status
+}

@@ -1,0 +1,33 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Probe G4: a method call through a dyn table, which step 3 refuses.
+trait Area {
+    fn area(&self) -> u32;
+}
+
+#[derive(Drop)]
+struct Sq(u32);
+
+#[derive(Drop)]
+struct Rc(u32, u32);
+
+impl Area for Sq {
+    fn area(&self) -> u32 {
+        self.0 * self.0
+    }
+}
+
+impl Area for Rc {
+    fn area(&self) -> u32 {
+        self.0 * self.1
+    }
+}
+
+fn get(x: &dyn Area) -> u32 {
+    x.area()
+}
+
+fn main() -> u8 {
+    (get(&Sq(3)) + get(&Rc(2, 5))) as u8
+}

@@ -1,0 +1,25 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// 141 bytes: above the 128 that `core::mem::swap` moves as one value, so it runs `swap_bytes` with all three
+// of its loops (two blocks of 64, one of 8, five single bytes).
+
+#[derive(Drop)]
+struct Big {
+    xs: [u8; 140],
+    tag: u8,
+}
+
+fn main() -> u8 {
+    let mut a = Big { xs: [1; 140], tag: 3 };
+    let mut b = Big { xs: [2; 140], tag: 4 };
+    core::mem::swap(&mut a, &mut b);
+    // `xs[130]` and `xs[133]` are moved by the block of 8: if it moved nothing, the status would be 88.
+    (a.xs[0] as u32 * 10
+        + a.xs[139] as u32
+        + b.xs[70] as u32
+        + a.xs[130] as u32 * 20
+        + b.xs[133] as u32
+        + a.tag as u32 * 10
+        + b.tag as u32) as u8
+}

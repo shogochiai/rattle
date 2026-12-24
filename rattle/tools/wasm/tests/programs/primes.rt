@@ -1,0 +1,28 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn count_primes(limit: u32) -> u32 {
+    let mut count = 0;
+    let mut n = 2;
+    while n < limit {
+        let mut d = 2;
+        let mut is_prime = true;
+        while d * d <= n {
+            if n % d == 0 {
+                is_prime = false;
+                break;
+            }
+            d += 1;
+        }
+        n += 1;
+        if !is_prime {
+            continue;
+        }
+        count += 1;
+    }
+    count
+}
+
+fn main() -> u8 {
+    count_primes(100) as u8
+}

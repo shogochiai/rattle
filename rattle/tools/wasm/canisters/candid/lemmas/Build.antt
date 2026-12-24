@@ -1,0 +1,136 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A table that `Types`' builders make is one the decoder reads back: each entry they add keeps it `Readable`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Err, List, None, Ok, Option, Some, [], length, refl, ℕ, ◌+◌, ◌++◌, ◌≡◌, ◌∷◌, ◌≤◌, ◌-◌, ◌<◌, ◌⊎◌, inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_elem?, get_elem?-eq-none, length-append, take, take-append_of_le, take-nil, take_left
+from Rattle.candid.specs use Distinct, Ids, Narrow, Readable, Rises, WellFormed, counts, field_at, width
+from Rattle.candid.types use Entry, Error, Field, Types
+from Rattle.candid.specs.Lemmas.Header use counts-append, counts-take-le, counts-take-suc, get-some, some-inj
+from Rattle.candid.specs.Lemmas.Tables use get-append
+from Rattle.candid.specs.Lemmas.Sort use trich
+
+-- A table that is `Readable` is `WellFormed`.
+pub readable-wf : (T : Types) → Readable T → WellFormed T
+readable-wf T R i first count h = (R.0 i first count h).1.1
+
+pub get-take-lt : {A : Type 0} (l : List A) (n i : ℕ) → i < n → get_elem? (take n l) i ≡ get_elem? l i
+get-take-lt [] n i h = ap (λ q. get_elem? q i) (take-nil n)
+get-take-lt (x ∷ xs) zero i h = absurd (omega (h))
+get-take-lt (x ∷ xs) (suc n) zero h = refl
+get-take-lt (x ∷ xs) (suc n) (suc i) h = get-take-lt xs n i (omega (h))
+
+pub get-prefix : {A : Type 0} (l m : List A) (n i : ℕ) → take n l ≡ m → i < n → get_elem? l i ≡ get_elem? m i
+get-prefix l m n i e h = sym (get-take-lt l n i h) ∙ ap (λ q. get_elem? q i) e
+
+pub get-append-lt : {A : Type 0} (l r : List A) (i : ℕ) → i < length l → get_elem? (l ++ r) i ≡ get_elem? l i
+get-append-lt l r i h = let s = get-some l i h in get-append l r i s.0 s.1 ∙ sym s.1
+
+pub get-of-field_at : (T : Types) (first k : ℕ) (x : Field) → field_at T first k ≡ Ok x → get_elem? T.fields (first + k) ≡ Some x
+get-of-field_at T first k x h = go (get_elem? T.fields (first + k)) refl
+  where
+    go : (o : Option Field) → get_elem? T.fields (first + k) ≡ o → get_elem? T.fields (first + k) ≡ Some x
+    go None e = absurd (cc (rw e at h))
+    go (Some y) e = let h2 = rw e at h in e ∙ ap (λ z. Some z) (ap (λ r. elim r [ Ok z ↦ z | Err _ ↦ y ]) h2)
+
+-- The ids of a record's fields stay as they were where the fields stay.
+pub ids-same : (T U : Types) (first count : ℕ) → ((i : ℕ) → i < count → field_at U first i ≡ field_at T first i)
+  → Ids T first count → Ids U first count
+ids-same T U first count eq I =
+    (λ k f lt h. I.0 k f lt (sym (eq k lt) ∙ h),
+     λ i j a b ij jc ha hb. I.1 i j a b ij jc (sym (eq i (omega (ij, jc))) ∙ ha) (sym (eq j jc) ∙ hb))
+
+-- The first field of an entry.
+abbrev pub start : Entry → ℕ
+start (Entry.Opt _) = 0
+start (Entry.Vec _) = 0
+start (Entry.Record first _) = first
+start (Entry.Variant first _) = first
+start (Entry.Foreign _) = 0
+
+-- Its fields, or none.
+abbrev pub HasFields : Entry → ℕ → ℕ → Type 0
+HasFields e first count = (Some e ≡ Some (Entry.Record first count)) ⊎ (Some e ≡ Some (Entry.Variant first count))
+
+-- An entry before the new one keeps its fields and their place.
+old-entry : (T U : Types) (e : Entry) (k first count : ℕ) → U.entries ≡ T.entries ++ (e ∷ [])
+  → ((i : ℕ) → i < length T.fields → get_elem? U.fields i ≡ get_elem? T.fields i) → Readable T → k < length T.entries
+  → (get_elem? U.entries k ≡ Some (Entry.Record first count)) ⊎ (get_elem? U.entries k ≡ Some (Entry.Variant first count))
+  → (first ≡ counts (take k U.entries)) × Ids U first count
+old-entry T U e k first count he hf R lt h =
+    let g : get_elem? U.entries k ≡ get_elem? T.entries k = ap (λ l. get_elem? l k) he ∙ get-append-lt T.entries (e ∷ []) k lt in
+    let tk : take k U.entries ≡ take k T.entries = ap (λ l. take k l) he ∙ take-append_of_le k T.entries (e ∷ []) (omega (lt)) in
+    let h' : (get_elem? T.entries k ≡ Some (Entry.Record first count)) ⊎ (get_elem? T.entries k ≡ Some (Entry.Variant first count)) =
+      elim h [ inl a ↦ inl (sym g ∙ a) | inr b ↦ inr (sym g ∙ b) ] in
+    let r = R.0 k first count h' in
+    let wk : counts (take (suc k) T.entries) ≡ counts (take k T.entries) + count = elim h' [
+        inl a ↦ counts-take-suc T.entries k (Entry.Record first count) a
+      | inr b ↦ counts-take-suc T.entries k (Entry.Variant first count) b
+      ] in
+    let fits : first + count ≤ length T.fields = omega (r.0, wk, counts-take-le (suc k) T.entries, R.1) in
+    (r.0 ∙ sym (ap counts tk),
+     ids-same T U first count (λ i il. rw (hf (first + i) (omega (fits, il))) refl) r.1)
+
+-- An option or a vector added: the fields stay.
+pub readable-plain : (T U : Types) (e : Entry) → U.entries ≡ T.entries ++ (e ∷ []) → U.fields ≡ T.fields → width e ≡ 0
+  → ((first count : ℕ) → HasFields e first count → ⊥) → Readable T → Readable U
+readable-plain T U e he hf w0 np R =
+    (λ k first count h. elim (trich k (length T.entries)) [
+        inl lt ↦ old-entry T U e k first count he (λ i il. ap (λ l. get_elem? l i) hf) R lt h
+      | inr (inl eq) ↦
+          let ge : get_elem? U.entries k ≡ Some e =
+            ap (λ l. get_elem? l k) he ∙ rw eq (get-last-e T.entries e) in
+          absurd (np first count (elim h [ inl a ↦ inl (sym ge ∙ a) | inr b ↦ inr (sym ge ∙ b) ]))
+      | inr (inr gt) ↦
+          let past : length U.entries ≤ k = omega (gt, ap length he, length-append T.entries (e ∷ [])) in
+          absurd (elim h [ inl a ↦ cc (sym (get_elem?-eq-none U.entries past) ∙ a) | inr b ↦ cc (sym (get_elem?-eq-none U.entries past) ∙ b) ])
+      ],
+     omega (ap length hf, ap counts he, counts-append T.entries (e ∷ []), w0, R.1))
+  where
+    get-last-e : (l : List Entry) (v : Entry) → get_elem? (l ++ (v ∷ [])) (length l) ≡ Some v
+    get-last-e [] v = refl
+    get-last-e (x ∷ xs) v = get-last-e xs v
+
+-- Two entries that are the same have the same first field and width.
+pub pair-eq : (a b : Entry) → Some a ≡ Some b → (start a ≡ start b) × (width a ≡ width b)
+pair-eq a b h =
+    (ap (λ o. elim o [ None ↦ 0 | Some z ↦ start z ]) h, ap (λ o. elim o [ None ↦ 0 | Some z ↦ width z ]) h)
+
+-- A record or a variant added, whose fields follow the table's, rise and have ids of 32 bits.
+pub readable-fields : (T U : Types) (e : Entry) (n : ℕ) → U.entries ≡ T.entries ++ (e ∷ []) → HasFields e (length T.fields) n
+  → length U.fields ≡ length T.fields + n → take (length T.fields) U.fields ≡ T.fields
+  → Rises U.fields (length T.fields) (length U.fields) → Narrow U.fields (length T.fields) → Readable T → Readable U
+readable-fields T U e n he hfe hl ht rises narrow R =
+    let f = length T.fields in
+    let s2 : (start e ≡ f) × (width e ≡ n) = elim hfe [
+        inl a ↦ pair-eq e (Entry.Record f n) a
+      | inr b ↦ pair-eq e (Entry.Variant f n) b
+      ] in
+    (λ k first count h. elim (trich k (length T.entries)) [
+        inl lt ↦ old-entry T U e k first count he (λ i il. get-prefix U.fields T.fields f i ht il) R lt h
+      | inr (inl eq) ↦
+          let ge : get_elem? U.entries k ≡ Some e = ap (λ l. get_elem? l k) he ∙ rw eq (get-last-f T.entries e) in
+          let s1 : (start e ≡ first) × (width e ≡ count) = elim h [
+              inl a ↦ pair-eq e (Entry.Record first count) (sym ge ∙ a)
+            | inr b ↦ pair-eq e (Entry.Variant first count) (sym ge ∙ b)
+            ] in
+          let fe : first ≡ f = omega (s1.0, s2.0) in
+          let ce : count ≡ n = omega (s1.1, s2.1) in
+          let tk : take k U.entries ≡ T.entries = ap (λ l. take k l) he ∙ rw eq (take_left T.entries (e ∷ [])) in
+          rw (fe, ce)
+            (omega (ap counts tk, R.1),
+             (λ i x lt hx. narrow (f + i) x (omega) (get-of-field_at U f i x hx),
+              λ i j a b ij jn ha hb. rises (f + i) (f + j) a b (omega) (omega (ij)) (omega (jn, hl))
+                (get-of-field_at U f i a ha) (get-of-field_at U f j b hb)))
+      | inr (inr gt) ↦
+          let past : length U.entries ≤ k = omega (gt, ap length he, length-append T.entries (e ∷ [])) in
+          absurd (elim h [ inl a ↦ cc (sym (get_elem?-eq-none U.entries past) ∙ a) | inr b ↦ cc (sym (get_elem?-eq-none U.entries past) ∙ b) ])
+      ],
+     omega (hl, ap counts he, counts-append T.entries (e ∷ []), s2.1, R.1))
+  where
+    get-last-f : (l : List Entry) (v : Entry) → get_elem? (l ++ (v ∷ [])) (length l) ≡ Some v
+    get-last-f [] v = refl
+    get-last-f (x ∷ xs) v = get-last-f xs v

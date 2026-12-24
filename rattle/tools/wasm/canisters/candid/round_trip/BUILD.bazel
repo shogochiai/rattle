@@ -1,0 +1,14 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# Candid's round trip, proved over `candid`'s contracts (../NOTES.md). No canister depends on it.
+
+load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "round_trip",
+    deps = [
+        "//library/alloc",
+        "//tools/wasm/canisters/candid",
+    ],
+)

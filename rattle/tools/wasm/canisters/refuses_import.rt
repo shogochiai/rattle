@@ -1,0 +1,16 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! An entry point that calls an import that is not in the table of the system API.
+
+unsafe extern "C" {
+    #[link_name = "ic0_no_such_function"]
+    fn no_such_function();
+}
+
+#[unsafe(export_name = "canister_query_call")]
+pub extern "C" fn call() {
+    unsafe {
+        no_such_function();
+    }
+}

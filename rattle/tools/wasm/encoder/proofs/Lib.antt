@@ -1,0 +1,121 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm_encoder.crate.needs use
+    encode-returns-goal, function_section-loop-j-preserved-goal, signed-loop-is_done-preserved-goal,
+    signed-returns-then-is_done-goal, unsigned-loop-rest-preserved-goal, unsigned-returns-then-rest-eq0-goal
+from Rattle.wasm_encoder.crate.proofs.Sections use indices-next, written, written_as
+use Rattle.wasm_encoder.specs.Module as spec
+from Rattle.wasm_encoder.crate.proofs.Steps use flag128, low7, sleb-done, sleb-more
+from Rattle.wasm_encoder.specs.Lemmas.Leb use uleb-large, uleb-small
+from Rattle.wasm_encoder.specs use sleb, uleb
+from RattleGenerated.Prelude use Some, bit_and, inl, inr, length, refl, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use modulo
+from native.Bits use bit_laws
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub mod Sections
+pub mod Steps
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- `unsigned`
+
+-- The last byte: `rest` is below 128, so it is the whole of `uleb rest`.
+pub unsigned-returns-then-rest-eq0 {𝓁} : unsigned-returns-then-rest-eq0-goal {𝓁}
+unsigned-returns-then-rest-eq0 known =
+    let small : known.loop-rest.rest < 128 = omega (known.rest.is, known.if-rest-eq0.is) in
+    let byte : known.byte.result ≡ known.loop-rest.rest = omega (known.byte.is, low7 known.loop-rest.rest, small) in
+    grind (known.push.ensures.value, known.loop-rest.invariant, byte,
+      uleb-small known.loop-rest.rest small, append_assoc)
+
+-- A byte with more to follow: the low seven bits with the flag, then `uleb` of the rest.
+pub unsigned-loop-rest-preserved {𝓁} : unsigned-loop-rest-preserved-goal {𝓁}
+unsigned-loop-rest-preserved known =
+    let big : 128 ≤ known.loop-rest.rest = omega (known.rest.is, known.if-rest-eq0.is) in
+    let byte : known.byte.result ≡ known.loop-rest.rest % 128 = omega (known.byte.is, low7 known.loop-rest.rest) in
+    let low : known.byte.result < 128 = omega byte in
+    grind (known.push-2.ensures.value, known.loop-rest.invariant, byte, known.rest.is,
+      flag128 known.byte.result low, uleb-large known.loop-rest.rest big, append_assoc)
+
+-- ---- `signed`
+
+-- The last byte: the rest is all sign, and the byte's bit 6 agrees with it.
+pub signed-returns-then-is_done {𝓁} : signed-returns-then-is_done-goal {𝓁}
+signed-returns-then-is_done known =
+    let z = known.loop-is_done.rest in
+    let low : known.byte.result ≡ bit_and (modulo z (2 ^ 64)) 127 = grind (known.byte.is, bit_laws) in
+    elim known.after-if-rest-eq0.branch [
+      inl way ↦
+        let stops = sleb-done z known.rest.result (modulo z (2 ^ 64)) known.byte.result refl low known.rest.is
+          (elim way.after-if-rest-eq0-2.branch [
+            inl w ↦ inl (w.if-rest-eq0.is, w.if-byte-eq0.is)
+          | inr w ↦ inr (w.if-rest-eq.is, w.if-byte-ne0.is)
+          ]) in
+        grind (known.push.ensures.value, known.loop-is_done.invariant, stops, append_assoc)
+    | inr way ↦ absurd (cc (way.is_done-is, known.if-is_done.is))
+    ]
+
+-- A byte with more to follow.
+pub signed-loop-is_done-preserved {𝓁} : signed-loop-is_done-preserved-goal {𝓁}
+signed-loop-is_done-preserved known =
+    let z = known.loop-is_done.rest in
+    let low : known.byte.result ≡ bit_and (modulo z (2 ^ 64)) 127 = grind (known.byte.is, bit_laws) in
+    elim known.after-if-rest-eq0.branch [
+      inl way ↦ absurd (cc (way.is_done-is, known.if-is_done.is))
+    | inr way ↦
+        let goes-on = sleb-more z known.rest.result (modulo z (2 ^ 64)) known.byte.result refl low known.rest.is
+          (elim way.not-then-rest-eq0.branch [
+            inl w ↦ inl w.if-rest-eq0.is
+          | inr w ↦ inr (w.if-rest-eq0.is, w.if-byte-eq0.is)
+          ])
+          (elim way.not-then-rest-eq.branch [
+            inl w ↦ inl w.if-rest-eq.is
+          | inr w ↦ inr (w.if-rest-eq.is, w.if-byte-ne0.is)
+          ]) in
+        grind (known.push-2.ensures.value, known.loop-is_done.invariant, goes-on, append_assoc)
+    ]
+
+-- ---- The sections
+
+-- One index more. The loop's counter wraps at 2 ^ 64, which it stays below.
+pub function_section-loop-j-preserved {𝓁} : function_section-loop-j-preserved-goal {𝓁}
+function_section-loop-j-preserved known =
+    grind (known.wide_words.address_space, known.loop-j-test.is, known.ranges.functions,
+      indices-next known.args.imports known.loop-j.j, known.count-2.ensures.value, known.loop-j.invariant,
+      append_assoc)
+
+-- Each section's function has given `Some`, so the buffer is the header and then every section in turn.
+pub encode-returns {𝓁} : encode-returns-goal {𝓁}
+encode-returns known =
+    let it = known.args.module.now in
+    let start : Some spec.header ≡ Some known.borrow-extend_from_slice.new =
+      grind (auto, known.new-out.ensures.value, known.extend_from_slice.ensures.value) in
+    let types = written start known.type_section.ensures.value known.in_ok-type_section.is in
+    let imports = written types known.import_section.ensures.value known.in_ok-import_section.is in
+    let functions :
+          spec.both (spec.both (spec.both (Some spec.header) (spec.type_section it.imports.now it.functions.now))
+              (spec.import_section it.imports.now))
+            (spec.function_section (length it.imports.now) (length it.functions.now))
+          ≡ Some known.borrow-function_section.new =
+      grind (imports, known.len.ensures.value, known.len-2.ensures.value, known.function_section.ensures.value,
+        known.in_ok-function_section.is) in
+    let table = written functions known.table_section.ensures.value known.in_ok-table_section.is in
+    let size : spec.first_pages it.pages it.memory.now ≡ Some known.in_ok-first_pages.field-0 =
+      sym known.first_pages.ensures.value ∙ known.in_ok-first_pages.is in
+    let memory =
+      written_as table (ap spec.memory_section size) known.memory_section.ensures.value
+        known.in_ok-memory_section.is in
+    let global = written memory known.global_section.ensures.value known.in_ok-global_section.is in
+    let exports = written global known.export_section.ensures.value known.in_ok-export_section.is in
+    let starts = written exports known.start_section.ensures.value known.in_ok-start_section.is in
+    let elements = written starts known.element_section.ensures.value known.in_ok-element_section.is in
+    let counted = written elements known.data_count_section.ensures.value known.in_ok-data_count_section.is in
+    let code = written counted known.code_section.ensures.value known.in_ok-code_section.is in
+    let segment = written code known.data_section.ensures.value known.in_ok-data_section.is in
+    sym (written segment known.custom_sections.ensures.value known.in_ok-custom_sections.is)

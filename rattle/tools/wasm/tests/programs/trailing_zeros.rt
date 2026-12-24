@@ -1,0 +1,29 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Task T10 of step 6: `TrailingZeros` on `u32` and `u64`, as `library/heap` uses them: `i32.ctz` and `i64.ctz`
+//! (`SPEC-step-3.md` section 8.9). The inputs are in atomics, so that the optimizer can't fold them. Gives 42.
+
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+static NARROW: AtomicU32 = AtomicU32::new(8);
+static WIDE: AtomicU64 = AtomicU64::new(1 << 40);
+
+fn main() -> u8 {
+    let narrow = NARROW.load(Ordering::SeqCst);
+    let wide = WIDE.load(Ordering::SeqCst) as usize;
+    let mut status = 42;
+    if narrow.trailing_zeros() != 3 || (narrow - 8).trailing_zeros() != 32 || (narrow << 28).trailing_zeros() != 31 {
+        status += 1;
+    }
+    if (narrow - 1).trailing_zeros() != 0 || (narrow * 3).trailing_zeros() != 3 {
+        status += 2;
+    }
+    if wide.trailing_zeros() != 40 || (wide - wide).trailing_zeros() != 64 || (wide << 23).trailing_zeros() != 63 {
+        status += 4;
+    }
+    if (wide + 6).trailing_zeros() != 1 {
+        status += 8;
+    }
+    status
+}

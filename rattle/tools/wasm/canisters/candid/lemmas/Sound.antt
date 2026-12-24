@@ -1,0 +1,369 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Tables that a decoder can use: those that `Types` builds of types it has, for a receiver, and those that a message's
+-- header gives.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, refl, true, ℕ,
+    ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb-eq-true_iff
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, length-append, take
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.specs use Closed, Known, Readable, Sound, Tabled, WellFormed, closes, counts, entries_known, field_at, fields_known, insert, known, laid, rising, shape, sorted, sorted_onto, width
+from Rattle.candid.specs.Lemmas.Build use get-take-lt, readable-wf
+from Rattle.candid.specs.Lemmas.Header use get-some, some-inj
+from Rattle.candid.specs.Lemmas.Leb use none-or-some
+from Rattle.candid.specs.Lemmas.Reading use and-some, if-some
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from Rattle.candid.specs.Lemmas.Table use and-split, laid-close, laid-readable
+from Rattle.candid.specs.Lemmas.Tables use field_at-of-get, get-append, get-append-left, get-append-right
+from Rattle.candid.specs.Message use Added, Read, provided, read_code, read_entries, read_entry, read_entry_of, read_header, read_ids, read_members, read_sleb,
+    read_annotation, read_blob, read_magic, read_methods, read_type, read_type_list, read_uleb
+from Rattle.candid.types use Entry, Error, Field, Func as KindFunc, Future as KindFuture, Service as KindService, Shape, Types, «Type»
+
+-- ---- A receiver's table
+
+ok-shape : (a b : Shape) → ◌≡◌ {A = Result Shape Error} (Ok a) (Ok b) → a ≡ b
+ok-shape a b h = ap (λ o. elim o [ Ok s ↦ s | Err _ ↦ a ]) h
+
+abbrev pub shaped : Entry → Shape
+shaped (Entry.Opt inner) = Shape.Opt inner
+shaped (Entry.Vec inner) = Shape.Vec inner
+shaped (Entry.Record first count) = Shape.Record first count
+shaped (Entry.Variant first count) = Shape.Variant first count
+shaped (Entry.Foreign kind) = Shape.Foreign kind
+
+abbrev unshaped : Entry → Shape → Entry
+unshaped e (Shape.Opt inner) = Entry.Opt inner
+unshaped e (Shape.Vec inner) = Entry.Vec inner
+unshaped e (Shape.Record first count) = Entry.Record first count
+unshaped e (Shape.Variant first count) = Entry.Variant first count
+unshaped e (Shape.Foreign kind) = Entry.Foreign kind
+unshaped e (Shape.Primitive ty) = e
+
+shaped-back : (e : Entry) → e ≡ unshaped e (shaped e)
+shaped-back (Entry.Opt inner) = refl
+shaped-back (Entry.Vec inner) = refl
+shaped-back (Entry.Record first count) = refl
+shaped-back (Entry.Variant first count) = refl
+shaped-back (Entry.Foreign kind) = refl
+
+pub at-shape : (T : Types) (i : ℕ) (e : Entry) → get_elem? T.entries i ≡ Some e → shape T («Type».At i) ≡ Ok (shaped e)
+at-shape T i (Entry.Opt inner) h = rw h refl
+at-shape T i (Entry.Vec inner) h = rw h refl
+at-shape T i (Entry.Record first count) h = rw h refl
+at-shape T i (Entry.Variant first count) h = rw h refl
+at-shape T i (Entry.Foreign kind) h = rw h refl
+
+at-none : (T : Types) (i : ℕ) (s : Shape) → get_elem? T.entries i ≡ None → shape T («Type».At i) ≡ Ok s → ⊥
+at-none T i s n h = cc (rw n at h)
+
+-- The entry that a shape comes from.
+entry-of : (T : Types) (ty : «Type») (s : Shape) → shape T ty ≡ Ok s
+  → ((t : «Type») × (s ≡ Shape.Primitive t)) ⊎ ((i : ℕ) × (e : Entry) × (get_elem? T.entries i ≡ Some (unshaped e s)))
+entry-of T («Type».At i) s h = elim (none-or-some (get_elem? T.entries i)) [
+    inl none ↦ absurd (at-none T i s none h)
+  | inr some ↦
+      let e = some.0 in
+      let q : shaped e ≡ s = ok-shape (shaped e) s (sym (at-shape T i e some.1) ∙ h) in
+      inr (i, e, some.1 ∙ ap (λ x. Some x) (shaped-back e ∙ ap (unshaped e) q))
+  ]
+entry-of T ty s h = inl (ty, sym (ok-shape (Shape.Primitive ty) s h))
+
+entry-opt : (T : Types) (ty : «Type») (inner : «Type») → shape T ty ≡ Ok (Shape.Opt inner) → (i : ℕ) × (get_elem? T.entries i ≡ Some (Entry.Opt inner))
+entry-opt T ty inner h = elim (entry-of T ty (Shape.Opt inner) h) [ inl p ↦ absurd (cc p.1) | inr e ↦ (e.0, e.2) ]
+
+entry-vec : (T : Types) (ty : «Type») (inner : «Type») → shape T ty ≡ Ok (Shape.Vec inner) → (i : ℕ) × (get_elem? T.entries i ≡ Some (Entry.Vec inner))
+entry-vec T ty inner h = elim (entry-of T ty (Shape.Vec inner) h) [ inl p ↦ absurd (cc p.1) | inr e ↦ (e.0, e.2) ]
+
+entry-record : (T : Types) (ty : «Type») (first count : ℕ) → shape T ty ≡ Ok (Shape.Record first count) → (i : ℕ) × (get_elem? T.entries i ≡ Some (Entry.Record first count))
+entry-record T ty first count h = elim (entry-of T ty (Shape.Record first count) h) [ inl p ↦ absurd (cc p.1) | inr e ↦ (e.0, e.2) ]
+
+entry-variant : (T : Types) (ty : «Type») (first count : ℕ) → shape T ty ≡ Ok (Shape.Variant first count) → (i : ℕ) × (get_elem? T.entries i ≡ Some (Entry.Variant first count))
+entry-variant T ty first count h = elim (entry-of T ty (Shape.Variant first count) h) [ inl p ↦ absurd (cc p.1) | inr e ↦ (e.0, e.2) ]
+
+-- The fields of one entry end where those of all of them do, or before.
+counts-room : (es : List Entry) (k : ℕ) (e : Entry) → get_elem? es k ≡ Some e → counts (take k es) + width e ≤ counts es
+counts-room [] k e h = absurd (cc h)
+counts-room (x ∷ es) zero e h = let same = some-inj x e h in omega (ap width same)
+counts-room (x ∷ es) (suc k) e h = omega (counts-room es k e h)
+
+pub tabled-sound : (T : Types) → Tabled T → Closed T → Sound T
+tabled-sound T tabled closed =
+    (readable-wf T R,
+     λ ty inner h. elim h [
+         inl a ↦ let e = entry-opt T ty inner a in closed.0 e.0 inner (inl e.1)
+       | inr b ↦ let e = entry-vec T ty inner b in closed.0 e.0 inner (inr e.1)
+       ],
+     λ ty first count k h lt. elim h [
+         inl a ↦ let e = entry-record T ty first count a in
+           let r = R.0 e.0 first count (inl e.1) in
+           there first k (omega (r.0, R.1, counts-room T.entries e.0 (Entry.Record first count) e.1, lt))
+       | inr b ↦ let e = entry-variant T ty first count b in
+           let r = R.0 e.0 first count (inr e.1) in
+           there first k (omega (r.0, R.1, counts-room T.entries e.0 (Entry.Variant first count) e.1, lt))
+       ])
+  where
+    R : Readable T
+    R = laid-readable T tabled
+
+    there : (first k : ℕ) → first + k < length T.fields → (f : Field) × (field_at T first k ≡ Ok f) × Known T f.ty
+    there first k lt =
+        let some = get-some T.fields (first + k) lt in
+        (some.0, field_at-of-get T first k some.0 some.1, closed.1 (first + k) some.0 some.1)
+
+known-is : (T : Types) (ty : «Type») → known T ty ≡ true → Known T ty
+known-is T ty h = go (shape T ty) refl
+  where
+    go : (o : Result Shape Error) → shape T ty ≡ o → Known T ty
+    go (Ok s) e = (s, e)
+    go (Err x) e = absurd (cc (rw e at h))
+
+-- The test says so.
+pub closes-closed : (T : Types) → closes T ≡ true → Closed T
+closes-closed T h = (entries T.entries both.0, fields T.fields both.1)
+  where
+    tail : (e : Entry) (es : List Entry) → entries_known T (e ∷ es) ≡ true → entries_known T es ≡ true
+    tail (Entry.Opt inner) es h = (and-split (known T inner) (entries_known T es) h).1
+    tail (Entry.Vec inner) es h = (and-split (known T inner) (entries_known T es) h).1
+    tail (Entry.Record first count) es h = h
+    tail (Entry.Variant first count) es h = h
+    tail (Entry.Foreign kind) es h = h
+
+    both : (entries_known T T.entries ≡ true) × (fields_known T T.fields ≡ true)
+    both = and-split (entries_known T T.entries) (fields_known T T.fields) h
+
+    entries : (es : List Entry) → entries_known T es ≡ true → (i : ℕ) (inner : «Type»)
+      → (get_elem? es i ≡ Some (Entry.Opt inner)) ⊎ (get_elem? es i ≡ Some (Entry.Vec inner)) → Known T inner
+    entries [] h i inner g = absurd (elim g [ inl a ↦ cc a | inr b ↦ cc b ])
+    entries (e ∷ es) h (suc i) inner g = entries es (tail e es h) i inner g
+    entries (e ∷ es) h zero inner g = elim g [
+        inl a ↦ known-is T inner (and-split (known T inner) (entries_known T es) (rw (some-inj e (Entry.Opt inner) a) at h)).0
+      | inr b ↦ known-is T inner (and-split (known T inner) (entries_known T es) (rw (some-inj e (Entry.Vec inner) b) at h)).0
+      ]
+
+    fields : (fs : List Field) → fields_known T fs ≡ true → (i : ℕ) (f : Field) → get_elem? fs i ≡ Some f → Known T f.ty
+    fields [] h i f g = absurd (cc g)
+    fields (x ∷ fs) h zero f g = rw (sym (some-inj x f g)) (known-is T x.ty (and-split (known T x.ty) (fields_known T fs) h).0)
+    fields (x ∷ fs) h (suc i) f g = fields fs (and-split (known T x.ty) (fields_known T fs) h).1 i f g
+
+-- `type list = opt record { nat; list }`, whose entries name one another, passes by computing.
+list_table : Types
+list_table = record {
+  entries = Entry.Opt («Type».At 1) ∷ Entry.Record 0 2 ∷ [];
+  fields = record { id = 0; ty = «Type».Nat } ∷ record { id = 1; ty = «Type».At 0 } ∷ [];
+}
+
+list-sound : Sound list_table
+unfolding list_table
+list-sound = tabled-sound list_table refl (closes-closed list_table refl)
+
+-- A type stays one of the table as entries are added.
+pub known-more : (A B : Types) (more : List Entry) → B.entries ≡ A.entries ++ more → (ty : «Type») → Known A ty → Known B ty
+known-more A B more e («Type».At i) k = elim (none-or-some (get_elem? A.entries i)) [
+    inl none ↦ absurd (at-none A i k.0 none k.1)
+  | inr some ↦ (shaped some.0, at-shape B i some.0 (rw e (get-append A.entries more i some.0 some.1)))
+  ]
+known-more A B more e ty k = (Shape.Primitive ty, refl)
+
+-- One more entry, of types that the table has, itself included.
+pub closed-entry : (A B : Types) (e : Entry) → B.entries ≡ A.entries ++ (e ∷ []) → Closed A
+  → ((inner : «Type») → (e ≡ Entry.Opt inner) ⊎ (e ≡ Entry.Vec inner) → Known B inner)
+  → ((i : ℕ) (f : Field) → get_elem? B.fields i ≡ Some f → Known B f.ty) → Closed B
+closed-entry A B e he c new fields = (entries, fields)
+  where
+    entries : (i : ℕ) (inner : «Type») → (get_elem? B.entries i ≡ Some (Entry.Opt inner)) ⊎ (get_elem? B.entries i ≡ Some (Entry.Vec inner)) → Known B inner
+    entries i inner g = elim (dec_lt i (length A.entries)) [
+        yes lt ↦
+          let same : get_elem? B.entries i ≡ get_elem? A.entries i = rw he (get-append-left A.entries (e ∷ []) i lt) in
+          known-more A B (e ∷ []) he inner (c.0 i inner (elim g [ inl a ↦ inl (sym same ∙ a) | inr b ↦ inr (sym same ∙ b) ]))
+      | no ge ↦
+          let j = i - length A.entries in
+          let ij : i ≡ length A.entries + j = omega (ge) in
+          let same : get_elem? B.entries i ≡ get_elem? (e ∷ []) j = rw he (ap (λ n. get_elem? (A.entries ++ (e ∷ [])) n) ij ∙ get-append-right A.entries (e ∷ []) j) in
+          at j (elim g [ inl a ↦ inl (sym same ∙ a) | inr b ↦ inr (sym same ∙ b) ])
+      ]
+      where
+        at : (j : ℕ) → (get_elem? (e ∷ []) j ≡ Some (Entry.Opt inner)) ⊎ (get_elem? (e ∷ []) j ≡ Some (Entry.Vec inner)) → Known B inner
+        at zero g = new inner (elim g [ inl a ↦ inl (some-inj e (Entry.Opt inner) a) | inr b ↦ inr (some-inj e (Entry.Vec inner) b) ])
+        at (suc j) g = absurd (elim g [ inl a ↦ cc a | inr b ↦ cc b ])
+
+-- What holds of each field holds of each once they are sorted.
+abbrev Each : (Field → Type 0) → List Field → Type 0
+Each P l = (i : ℕ) (f : Field) → get_elem? l i ≡ Some f → P f
+
+insert-each : (P : Field → Type 0) (f : Field) (l : List Field) → P f → Each P l → Each P (insert f l)
+insert-each P f [] p each zero g h = subst P (some-inj f g h) p
+insert-each P f [] p each (suc i) g h = absurd (cc h)
+insert-each P f (x ∷ l) p each i g h = elim (bool-cases (ltb f.id x.id)) [
+    inl y ↦ before i (rw y at h)
+  | inr n ↦ after i (insert-each P f l p (λ j a q. each (suc j) a q)) (rw n at h)
+  ]
+  where
+    before : (i : ℕ) → get_elem? (f ∷ x ∷ l) i ≡ Some g → P g
+    before zero h = subst P (some-inj f g h) p
+    before (suc i) h = each i g h
+
+    after : (i : ℕ) → Each P (insert f l) → get_elem? (x ∷ insert f l) i ≡ Some g → P g
+    after zero more h = each 0 g h
+    after (suc i) more h = more i g h
+
+onto-each : (P : Field → Type 0) (done l : List Field) → Each P done → Each P l → Each P (sorted_onto done l)
+onto-each P done [] a b = a
+onto-each P done (f ∷ l) a b = onto-each P (insert f done) l (insert-each P f done (b 0 f refl) a) (λ i g h. b (suc i) g h)
+
+get-drop : {A : Type 0} (l : List A) (n i : ℕ) → get_elem? (drop n l) i ≡ get_elem? l (n + i)
+get-drop l zero i = let z : 0 + i ≡ i = omega in rw z refl
+get-drop [] (suc n) i = refl
+get-drop (x ∷ l) (suc n) i = let z : suc n + i ≡ suc (n + i) = omega in rw z (get-drop l n i)
+
+-- One more record or variant of these fields.
+pub closed-fields : (A B : Types) (e : Entry) (added : List Field) → B.entries ≡ A.entries ++ (e ∷ []) → Closed A
+  → ((inner : «Type») → (e ≡ Entry.Opt inner) ⊎ (e ≡ Entry.Vec inner) → ⊥)
+  → take (length A.fields) B.fields ≡ A.fields → drop (length A.fields) B.fields ≡ sorted added
+  → ((i : ℕ) (f : Field) → get_elem? added i ≡ Some f → Known B f.ty) → Closed B
+closed-fields A B e added he c other old new each =
+    closed-entry A B e he c (λ inner g. absurd (other inner g)) (λ i f h. elim (dec_lt i (length A.fields)) [
+        yes lt ↦
+          let same : get_elem? A.fields i ≡ get_elem? B.fields i = ap (λ l. get_elem? l i) (sym old) ∙ get-take-lt B.fields (length A.fields) i lt in
+          known-more A B (e ∷ []) he f.ty (c.1 i f (same ∙ h))
+      | no ge ↦
+          let j = i - length A.fields in
+          let ij : length A.fields + j ≡ i = omega (ge) in
+          onto-each (λ g. Known B g.ty) [] added (λ i g h. absurd (cc h)) each j f
+            (ap (λ l. get_elem? l j) (sym new) ∙ get-drop B.fields (length A.fields) j ∙ ap (λ n. get_elem? B.fields n) ij ∙ h)
+      ])
+
+-- ---- A message's table
+
+provided-is : {A : Type 0} (b : Bool) (o : Option A) (y : A) → provided b o ≡ Some y → b ≡ true
+provided-is true o y h = refl
+provided-is false o y h = absurd (cc h)
+
+first-of : {A : Type 0} (a b : A) (s t : List ℕ) → ◌≡◌ {A = Read A} (Some (a, s)) (Some (b, t)) → a ≡ b
+first-of a b s t h = ap (λ o. elim o [ None ↦ a | Some r ↦ r.0 ]) h
+
+ids-count : (count low left : ℕ) (bs : List ℕ) (r : List Field × List ℕ) → read_ids count low left bs ≡ Some r → length r.0 ≡ left
+ids-count count low zero bs r h = rw (sym (first-of [] r.0 bs r.1 h)) refl
+ids-count count low (suc left) bs r h =
+    let x = and-some (read_uleb bs) _ r h in
+    let y = and-some (read_type count x.0.1) _ r (if-some _ _ r x.2) in
+    let z = and-some (read_ids count (suc x.0.0) left y.0.1) _ r y.2 in
+    rw (sym (first-of (record { id = x.0.0; ty = y.0.0 } ∷ z.0.0) r.0 z.0.1 r.1 z.2)) (ap suc (ids-count count (suc x.0.0) left y.0.1 z.0 z.1))
+
+-- The fields that are read rise, wherever the table holds them.
+ids-rise : (T : Types) (first k count low left : ℕ) (bs : List ℕ) (r : List Field × List ℕ) (pre post : List Field)
+  → read_ids count low left bs ≡ Some r → T.fields ≡ pre ++ (r.0 ++ post) → length pre ≡ first + k → rising T first low k left ≡ true
+ids-rise T first k count low zero bs r pre post h tf hp = refl
+ids-rise T first k count low (suc left) bs r pre post h tf hp =
+    let x = and-some (read_uleb bs) _ r h in
+    let b = provided-is _ _ r x.2 in
+    let y = and-some (read_type count x.0.1) _ r (if-some _ _ r x.2) in
+    let z = and-some (read_ids count (suc x.0.0) left y.0.1) _ r y.2 in
+    let f : Field = record { id = x.0.0; ty = y.0.0 } in
+    let e = first-of (f ∷ z.0.0) r.0 z.0.1 r.1 z.2 in
+    let tf1 : T.fields ≡ pre ++ (f ∷ (z.0.0 ++ post)) = tf ∙ ap (λ l. pre ++ (l ++ post)) (sym e) in
+    let place : length pre + 0 ≡ first + k = omega (hp) in
+    let got : get_elem? T.fields (first + k) ≡ Some f =
+      rw (tf1, sym place) (get-append-right pre (f ∷ (z.0.0 ++ post)) 0) in
+    let at = field_at-of-get T first k f got in
+    let more = ids-rise T first (suc k) count (suc x.0.0) left y.0.1 z.0 (pre ++ (f ∷ [])) post z.1
+      (tf1 ∙ sym (append_assoc pre (f ∷ []) (z.0.0 ++ post))) (omega (length-append pre (f ∷ []), hp)) in
+    let s = and-split (leb low x.0.0) (ltb x.0.0 4294967296) b in
+    rw at (rw (s.0, s.1) more)
+
+cond-cases : {A : Type 0} (b : Bool) (o p : Option A) (y : A) → cond b o p ≡ Some y → (o ≡ Some y) ⊎ (p ≡ Some y)
+cond-cases true o p y h = inl h
+cond-cases false o p y h = inr h
+
+-- What an entry adds: no fields; or, of a record or a variant, fields that were read for it, from `next` on.
+abbrev Adds : ℕ → ℕ → Added → Type 0
+Adds count next a =
+    ((a.1 ≡ []) × ((T : Types) (es : List Entry) (n : ℕ) → laid T (a.0 ∷ es) n ≡ laid T es n))
+    ⊎ ((n : ℕ) × (bs : List ℕ) × (rest : List ℕ) × (read_ids count 0 n bs ≡ Some (a.1, rest))
+      × ((a.0 ≡ Entry.Record next n) ⊎ (a.0 ≡ Entry.Variant next n)))
+
+entry-adds : (count next : ℕ) (bs : List ℕ) (r : Added × List ℕ) → read_entry count next bs ≡ Some r → Adds count next r.0
+entry-adds count next bs r h =
+    let x = and-some (read_sleb bs) (λ code. read_code code.0 count next code.1) r h in
+    coded x.0.0 x.0.1 x.2
+  where
+    plain : (e : Entry) (ms : List ℕ) (b : List ℕ) → ((T : Types) (es : List Entry) (n : ℕ) → laid T (e ∷ es) n ≡ laid T es n)
+      → ◌≡◌ {A = Read Added} (Some ((e, [], ms), b)) (Some r) → Adds count next r.0
+    plain e ms b l q = subst (Adds count next) (first-of (e, [], ms) r.0 b r.1 q) (inl (refl, l))
+
+    members : (make : ℕ → ℕ → Entry) → ((n : ℕ) → (make next n ≡ Entry.Record next n) ⊎ (make next n ≡ Entry.Variant next n)) → (c : List ℕ)
+      → read_members make count next c ≡ Some r → Adds count next r.0
+    members make is c q =
+        let n = and-some (read_uleb c) _ r q in
+        let fs = and-some (read_ids count 0 n.0.0 n.0.1) _ r n.2 in
+        subst (Adds count next) (first-of (make next n.0.0, fs.0.0, []) r.0 fs.0.1 r.1 fs.2) (inr (n.0.0, n.0.1, fs.0.1, fs.1, is n.0.0))
+
+    entry : (n : ℕ) (c : List ℕ) → read_entry_of n count next c ≡ Some r → Adds count next r.0
+    entry n c q = elim (cond-cases (eqb n 17) _ _ r q) [
+        inl y ↦ let t = and-some (read_type count c) _ r y in plain (Entry.Opt t.0.0) [] t.0.1 (λ T es n. refl) t.2
+      | inr q ↦ elim (cond-cases (eqb n 18) _ _ r q) [
+        inl y ↦ let t = and-some (read_type count c) _ r y in plain (Entry.Vec t.0.0) [] t.0.1 (λ T es n. refl) t.2
+      | inr q ↦ elim (cond-cases (eqb n 19) _ _ r q) [
+        inl y ↦ members (λ first c. Entry.Record first c) (λ n. inl refl) c y
+      | inr q ↦ elim (cond-cases (eqb n 20) _ _ r q) [
+        inl y ↦ members (λ first c. Entry.Variant first c) (λ n. inr refl) c y
+      | inr q ↦ elim (cond-cases (eqb n 21) _ _ r q) [
+        inl y ↦
+          let ps = and-some (read_type_list count c) _ r y in
+          let rs = and-some (read_type_list count ps.0.1) _ r ps.2 in
+          let a = and-some (read_annotation rs.0.0 rs.0.1) _ r rs.2 in
+          plain (Entry.Foreign KindFunc) [] a.0.1 (λ T es n. refl) a.2
+      | inr q ↦ elim (cond-cases (eqb n 22) _ _ r q) [
+        inl y ↦
+          let k = and-some (read_uleb c) _ r y in
+          let ms = and-some (read_methods count None k.0.0 k.0.1) _ r k.2 in
+          plain (Entry.Foreign KindService) ms.0.0 ms.0.1 (λ T es n. refl) ms.2
+      | inr q ↦ let p = and-some (read_blob c) _ r (if-some _ _ r q) in plain (Entry.Foreign KindFuture) [] p.0.1 (λ T es n. refl) p.2
+      ] ] ] ] ] ]
+
+    coded : (z : ℤ) (c : List ℕ) → read_code z count next c ≡ Some r → Adds count next r.0
+    coded (pos n) c q = absurd (cc q)
+    coded (negsuc n) c q = entry n c q
+
+table-laid : (T : Types) (count next left : ℕ) (bs : List ℕ) (r : (List Entry × List Field × List ℕ) × List ℕ) (pre : List Field)
+  → read_entries count next left bs ≡ Some r → T.fields ≡ pre ++ r.0.1 → length pre ≡ next → laid T r.0.0 next ≡ true
+table-laid T count next zero bs r pre h tf hp =
+    let e = first-of ([], [], []) r.0 bs r.1 h in
+    let none : T.fields ≡ pre ++ [] = tf ∙ ap (λ x. pre ++ x.1) (sym e) in
+    rw (sym (ap (λ x. x.0) e)) (let len : next ≡ length T.fields = sym hp ∙ ap length (sym (append-nil pre) ∙ sym none) in (eqb-eq-true_iff next (length T.fields)).1 len)
+table-laid T count next (suc left) bs r pre h tf hp =
+    let x = and-some (read_entry count next bs) _ r h in
+    let y = and-some (read_entries count (next + length x.0.0.1) left x.0.1) _ r x.2 in
+    let a = x.0.0 in
+    let e = first-of (a.0 ∷ y.0.0.0, a.1 ++ y.0.0.1, a.2 ++ y.0.0.2) r.0 y.0.1 r.1 y.2 in
+    let tf1 : T.fields ≡ pre ++ (a.1 ++ y.0.0.1) = tf ∙ ap (λ x. pre ++ x.1) (sym e) in
+    let more = table-laid T count (next + length a.1) left x.0.1 y.0 (pre ++ a.1) y.1 (tf1 ∙ sym (append_assoc pre a.1 y.0.0.1))
+      (length-append pre a.1 ∙ ap (λ n. n + length a.1) hp) in
+    rw (sym (ap (λ x. x.0) e)) (elim (entry-adds count next bs x.0 x.1) [
+        inl p ↦
+          let z : next + length a.1 ≡ next = omega (ap length p.0) in
+          p.1 T y.0.0.0 next ∙ rw z at more
+      | inr p ↦
+          let n = ids-count count 0 p.0 p.1 (a.1, p.2) p.3 in
+          let place : length pre ≡ next + 0 = omega (hp) in
+          let up = ids-rise T next 0 count 0 p.0 p.1 (a.1, p.2) pre y.0.0.1 p.3 tf1 place in
+          laid-close T a.0 y.0.0.0 next next p.0 p.4 refl up ∙ rw n at more
+      ])
+
+-- The table of any message that has one is laid out as one that `Types` builds.
+pub header-tabled : (bs : List ℕ) (r : (Types × List «Type») × List ℕ) → read_header bs ≡ Some r → Tabled r.0.0
+header-tabled bs r h =
+    let b0 = and-some (read_magic bs) _ r h in
+    let n = and-some (read_uleb b0.0) _ r b0.2 in
+    let t = and-some (read_entries n.0.0 0 n.0.0 n.0.1) _ r n.2 in
+    let args = and-some (read_type_list n.0.0 t.0.1) _ r (if-some _ _ r t.2) in
+    let e = first-of (record { entries = t.0.0.0; fields = t.0.0.1 }, args.0.0) r.0 args.0.1 r.1 args.2 in
+    subst (λ x. Tabled x.0) e (table-laid (record { entries = t.0.0.0; fields = t.0.0.1 }) n.0.0 0 n.0.0 n.0.1 t.0 [] t.1 refl refl)
+
+pub header-formed : (bs : List ℕ) (r : (Types × List «Type») × List ℕ) → read_header bs ≡ Some r → WellFormed r.0.0
+header-formed bs r h = readable-wf r.0.0 (laid-readable r.0.0 (header-tabled bs r h))

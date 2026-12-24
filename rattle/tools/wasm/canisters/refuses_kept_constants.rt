@@ -1,0 +1,12 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister with a static that isn't writable and is larger than the room that a kept module has for those. Without
+//! `--kept` the tool builds it.
+
+static TABLE: [u8; 1000000] = [7; 1000000];
+
+#[unsafe(export_name = "canister_query_get")]
+pub extern "C" fn get() {
+    ic0::reply(&[TABLE[ic0::argument_size()]]);
+}

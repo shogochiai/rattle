@@ -1,0 +1,302 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the decoder's readers give is what the specification of a message reads (`specs/Message.antt`), for every message.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Meaning ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use None, Some, inl, inr, length, refl, ◌+◌, ◌-◌, ◌*◌, ⊤, ◌^◌, ◌≡◌, ◌≤◌, ◌<◌, ◌%◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleGenerated.Prelude use bit_or
+from native.Nat use mul_comm
+from Rattle.candid.specs.Lemmas.Leb use low7
+from native.List use drop, get_elem?
+from Rattle.candid.crate.needs use impl-Decoder-byte-returns-clause-means-goal, impl-Decoder-take-returns-clause-means-goal,
+    impl-Decoder-unsigned-returns-then-byte-eq0-clause-means-goal, impl-Decoder-signed-returns-then-shift-eq63-clause-means-goal,
+    impl-Decoder-signed-returns-then-last-clause-means-goal, impl-Decoder-skip_number-returns-then-byte-eq0-clause-means-goal,
+    impl-Decoder-skip_number-loop-self-preserved-goal, impl-Decoder-primitive_value-returns-then-eq-clause-means-goal,
+    impl-Decoder-primitive_value-returns-clause-means-goal
+from Rattle.candid.crate.proofs.Fixed use extended, signed-pos
+from Rattle.candid.specs.Lemmas.Tables use node-last, piece-end
+from Rattle.candid.specs.Lemmas.Leb use none-or-some
+from Rattle.candid.specs use node_at, piece, size_of, utf8
+from Rattle.candid.specs.Message use Fit, Read, Tree, and_then, fit_primitive, of_le, read_bytes, read_primitive, read_uleb, signed_of
+from Rattle.candid.types use Value, «Type»
+from RattleIntegers.Integer use pos, ℤ
+from native.Decide use dec_lt
+from native.Bool use leb-eq-true_iff
+from native.List use get_elem?-eq-get_or, length-drop, length-take_of_le, take
+from RattleGenerated.Prelude use List, ◌++◌, ◌∷◌, [], ℕ, eqb, leb, true, false
+from Rattle.candid.specs.Lemmas.Numbers use byte-at, byte-none, bytes-at, flag-last, flag-more, last_of, means-ok, read-map, rest-some, signed-low, signed-top, skip-last,
+    skip-more, sleb-last', uleb-last, unsigned-bits
+
+pub impl-Decoder-unsigned-returns-then-byte-eq0-clause-means {𝓁} : impl-Decoder-unsigned-returns-then-byte-eq0-clause-means-goal {𝓁}
+impl-Decoder-unsigned-returns-then-byte-eq0-clause-means known =
+    let b = known.in_ok-byte.field-0 in
+    let v = known.loop-shift.value in
+    let s = known.loop-shift.shift in
+    let r = means-ok known.byte-byte.result b _ _ known.byte-byte.ensures.means known.in_ok-byte.is in
+    let last : b < 128 = flag-last b known.ranges-value-field-0.value known.if-byte-eq0.is in
+    let i = known.loop-shift.invariant.4 in
+    let bits : known.if-shift-gt63.value ≡ v + b % 128 * 2 ^ s =
+      unsigned-bits v s b known.low.result known.if-shift-gt63.value i.0 known.loop-shift.invariant.1 known.low.is
+        (elim known.not-then-shift-eq63.branch [ inl w ↦ inl w.if-shift-eq63.is | inr w ↦ inr w.if-low-gt1.is ])
+        (elim known.if-shift-gt63.branch [
+          inl w ↦ inl (w.if-shift-gt63.is, w.if-low-ne0.is, w.value-is)
+        | inr w ↦ inr (w.if-shift-gt63.is, w.value-is ∙ w.value.is)
+        ]) in
+    let same : b % 128 ≡ b = omega (last) in
+    rw (known.end-self, bits, same, mul_comm b (2 ^ s)) (uleb-last _ _ _ v s b i.1 r last)
+
+pub impl-Decoder-byte-returns-clause-means {𝓁} : impl-Decoder-byte-returns-clause-means-goal {𝓁}
+impl-Decoder-byte-returns-clause-means known =
+    let l = known.args.self.old.input in
+    let at = known.args.self.old.at in
+    elim known.match-get.branch [
+      inl way ↦
+        let there : get_elem? l at ≡ Some way.in-Some.field-0.now = grind (known.get.ensures.value, way.in-Some.is, known.deref.ensures.value) in
+        rw (way.value-is, known.end-self, way.self-at-is) (byte-at l at way.in-Some.field-0.now there)
+    | inr way ↦
+        let past : length l ≤ at = elim (dec_lt at (length l)) [
+            Prim.yes lt ↦ absurd (grind (known.get.ensures.value, way.in-None.is, known.deref.ensures.value, get_elem?-eq-get_or l 0 lt))
+          | Prim.no out ↦ omega (out)
+          ] in
+        rw way.value-is (refl, inl (byte-none l at past))
+    ]
+
+pub impl-Decoder-take-returns-clause-means {𝓁} : impl-Decoder-take-returns-clause-means-goal {𝓁}
+impl-Decoder-take-returns-clause-means known h =
+    let l = known.args.self.old.input in
+    let fits : known.args.self.old.at + known.args.count ≤ length l =
+      omega (known.if-len-count.is, known.len-else-start-len.ensures.value, h) in
+    rw (known.end-self, bytes-at l known.args.self.old.at known.args.count fits) refl
+
+pub impl-Decoder-signed-returns-then-shift-eq63-clause-means {𝓁} : impl-Decoder-signed-returns-then-shift-eq63-clause-means-goal {𝓁}
+impl-Decoder-signed-returns-then-shift-eq63-clause-means known =
+    let b = known.in_ok-byte.field-0 in
+    let v = known.loop-shift.value in
+    let r = means-ok known.byte-byte.result b _ _ known.byte-byte.ensures.means known.in_ok-byte.is in
+    let last : b < 128 = flag-last b known.ranges-value-field-0.value (grind (known.if-not-last.is, known.last.is)) in
+    let i = known.loop-shift.invariant.4 in
+    let low : known.low.result ≡ b = known.low.is ∙ low7 b ∙ omega (last) in
+    let ends : (b ≡ 0) ⊎ (b ≡ 127) = elim known.not-then-low-ne0.branch [
+        inl w ↦ inl (sym low ∙ w.if-low-ne0.is)
+      | inr w ↦ inr (sym low ∙ w.if-low-ne127.is)
+      ] in
+    let at-63 = known.if-shift-eq63.is in
+    let below : v < 2 ^ 63 = subst (λ s. v < 2 ^ s) at-63 i.0 in
+    let sum : known.value.result ≡ bit_or v (b * 2 ^ 63 % 2 ^ 64) = known.value.is ∙ ap (λ x. bit_or v (x * 2 ^ 63 % 2 ^ 64)) low in
+    let is = signed-top v b known.value.result below ends sum in
+    rw (known.end-self, known.cast_signed.ensures.value, is, sym at-63) (sleb-last' _ _ _ v known.loop-shift.shift b i.1 r last)
+
+pub impl-Decoder-signed-returns-then-last-clause-means {𝓁} : impl-Decoder-signed-returns-then-last-clause-means-goal {𝓁}
+impl-Decoder-signed-returns-then-last-clause-means known =
+    let b = known.in_ok-byte.field-0 in
+    let v = known.loop-shift.value in
+    let s = known.loop-shift.shift in
+    let r = means-ok known.byte-byte.result b _ _ known.byte-byte.ensures.means known.in_ok-byte.is in
+    let last : b < 128 = flag-last b known.ranges-value-field-0.value (grind (known.if-last.is, known.last.is)) in
+    let i = known.loop-shift.invariant.4 in
+    let room : s + 7 ≤ 63 = omega (known.loop-shift.invariant.0, known.loop-shift.invariant.1, known.if-shift-eq63.is) in
+    let low : known.low.result ≡ b = known.low.is ∙ low7 b ∙ omega (last) in
+    let to = known.shift.is in
+    let is = signed-low v s b known.value.result known.after-if-shift-lt64.value i.0 (omega (room)) last
+      (known.value.is ∙ ap (λ x. bit_or v (x * 2 ^ s % 2 ^ 64)) low)
+      (elim known.after-if-shift-lt64.branch [
+        inl w ↦ inl (w.if-byte-ne0.is, w.value-is ∙ w.value-2.is ∙ ap (λ x. bit_or known.value.result (18446744073709551615 * 2 ^ x % 2 ^ 64)) to)
+      | inr w ↦ inr (elim w.not-then-shift-lt64.branch [
+            inl u ↦ absurd (omega (u.if-shift-lt64.is, to, room))
+          | inr u ↦ u.if-byte-ne0.is
+          ], w.value-is)
+      ]) in
+    rw (known.end-self, known.cast_signed-then-last.ensures.value, is) (sleb-last' _ _ _ v s b i.1 r last)
+
+pub impl-Decoder-skip_number-returns-then-byte-eq0-clause-means {𝓁} : impl-Decoder-skip_number-returns-then-byte-eq0-clause-means-goal {𝓁}
+impl-Decoder-skip_number-returns-then-byte-eq0-clause-means known =
+    let b = known.in_ok-byte.field-0 in
+    let r = means-ok known.byte.result b _ _ known.byte.ensures.means known.in_ok-byte.is in
+    let last : b < 128 = flag-last b known.ranges-value-field-0.value known.if-byte-eq0.is in
+    rw known.end-self (rest-some _ _ (known.loop-self.invariant.1 ∙ skip-last _ _ b r last))
+
+pub impl-Decoder-skip_number-loop-self-preserved {𝓁} : impl-Decoder-skip_number-loop-self-preserved-goal {𝓁}
+impl-Decoder-skip_number-loop-self-preserved known =
+    let b = known.in_ok-byte.field-0 in
+    let r = means-ok known.byte.result b _ _ known.byte.ensures.means known.in_ok-byte.is in
+    let more : 128 ≤ b = flag-more b known.ranges-value-field-0.value known.if-byte-eq0.is in
+    let i = known.loop-self.invariant in
+    (grind (known.byte.ensures.keeps, i.0), i.1 ∙ skip-more _ _ b r more, λ h. known.byte.ensures.within (i.2 h))
+
+-- The types of a fixed size, by their sizes.
+sized-nat : (ty : «Type») (bs : List ℕ)
+  → (ty ≡ «Type».Nat8) ⊎ ((ty ≡ «Type».Nat16) ⊎ ((ty ≡ «Type».Nat32) ⊎ (ty ≡ «Type».Nat64)))
+  → (read_primitive ty bs ≡ and_then (read_bytes (size_of ty) bs) (λ r. Some (Tree.Nat (of_le r.0), r.1)))
+    × (size_of ty ≤ 8) × ((v : Tree) → fit_primitive ty ty v ≡ Fit.Fits v)
+sized-nat ty bs (inl e) = rw e (refl, omega, λ v. refl)
+sized-nat ty bs (inr (inl e)) = rw e (refl, omega, λ v. refl)
+sized-nat ty bs (inr (inr (inl e))) = rw e (refl, omega, λ v. refl)
+sized-nat ty bs (inr (inr (inr e))) = rw e (refl, omega, λ v. refl)
+
+sized-int : (ty : «Type») (bs : List ℕ)
+  → (ty ≡ «Type».Int8) ⊎ ((ty ≡ «Type».Int16) ⊎ ((ty ≡ «Type».Int32) ⊎ (ty ≡ «Type».Int64)))
+  → (read_primitive ty bs ≡ and_then (read_bytes (size_of ty) bs) (λ r. Some (Tree.Int (signed_of (size_of ty) (of_le r.0)), r.1)))
+    × ((size_of ty ≡ 1) ⊎ ((size_of ty ≡ 2) ⊎ ((size_of ty ≡ 4) ⊎ (size_of ty ≡ 8))))
+    × ((v : Tree) → fit_primitive ty ty v ≡ Fit.Fits v)
+sized-int ty bs (inl e) = rw e (refl, inl refl, λ v. refl)
+sized-int ty bs (inr (inl e)) = rw e (refl, inr (inl refl), λ v. refl)
+sized-int ty bs (inr (inr (inl e))) = rw e (refl, inr (inr (inl refl)), λ v. refl)
+sized-int ty bs (inr (inr (inr e))) = rw e (refl, inr (inr (inr refl)), λ v. refl)
+
+pub impl-Decoder-primitive_value-returns-then-eq-clause-means {𝓁} : impl-Decoder-primitive_value-returns-then-eq-clause-means-goal {𝓁}
+impl-Decoder-primitive_value-returns-then-eq-clause-means known h =
+    let n = known.in_ok-value.field-0 in
+    let r = means-ok known.unsigned-value.result n _ _ known.unsigned-value.ensures.means known.in_ok-value.is in
+    let have : known.args.have ≡ «Type».Nat = grind (known.eq.ensures.value, known.if-eq.is) in
+    let want : known.args.want ≡ «Type».Int = grind (known.eq-then-eq.ensures.value, known.if-eq-then-eq.is) in
+    let ad = known.int.ensures.value in
+    rw (have, want)
+      (Tree.Nat n, Tree.Int (pos n), rw r refl, refl, rw ad.0 (node-last known.args.values.old known.args.values.new (Value.Int (pos n)) ad.1))
+
+pub impl-Decoder-primitive_value-returns-clause-means {𝓁} : impl-Decoder-primitive_value-returns-clause-means-goal {𝓁}
+impl-Decoder-primitive_value-returns-clause-means known h =
+    let old = known.args.self.old in
+    let vals = known.args.values in
+    let bs = drop old.at old.input in
+    let same : known.args.have ≡ known.args.want = grind (known.eq-2.ensures.value, known.if-not-eq.is) in
+    elim known.match-want.branch [
+      inl way ↦
+        let ad = way.null.ensures.value in
+        rw (same, way.in-Null.is, way.value-is, way.end-self)
+          (Tree.Null, Tree.Null, refl, refl, rw ad.0 (node-last vals.old vals.new Value.Null ad.1))
+    | inr (inl way) ↦
+        let r = means-ok way.byte.result way.in_ok-byte.field-0 _ _ way.byte.ensures.means way.in_ok-byte.is in
+        elim way.match-byte.branch [
+          inl w ↦
+            let ad = w.boolean.ensures.value in
+            rw (same, way.in-Bool.is, way.value-is, w.value-is)
+              (Tree.Boolean false, Tree.Boolean false, rw (r, w.in_0.is) refl, refl, rw ad.0 (node-last vals.old vals.new (Value.Bool false) ad.1))
+        | inr (inl w) ↦
+            let ad = w.boolean-in_1.ensures.value in
+            rw (same, way.in-Bool.is, way.value-is, w.value-is)
+              (Tree.Boolean true, Tree.Boolean true, rw (r, w.in_1.is) refl, refl, rw ad.0 (node-last vals.old vals.new (Value.Bool true) ad.1))
+        | inr (inr w) ↦
+            let large : leb way.in_ok-byte.field-0 1 ≡ false = grind (w.in_default.is) in
+            rw (same, way.in-Bool.is, way.value-is, w.value-is) (inl (rw (r, large) refl))
+        ]
+    | inr (inr (inl way)) ↦
+        let n = way.in_ok-value-2.field-0 in
+        let r = means-ok way.unsigned-value-in-Nat.result n _ _ way.unsigned-value-in-Nat.ensures.means way.in_ok-value-2.is in
+        let ad = way.nat.ensures.value in
+        rw (same, way.in-Nat.is, way.value-is)
+          (Tree.Nat n, Tree.Nat n, rw r refl, refl, rw ad.0 (node-last vals.old vals.new (Value.Nat n) ad.1))
+    | inr (inr (inr (inl way))) ↦
+        let z = way.in_ok-value-3.field-0 in
+        let r = means-ok way.signed-value.result z _ _ way.signed-value.ensures.means way.in_ok-value-3.is in
+        let ad = way.int-in-Int.ensures.value in
+        rw (same, way.in-Int.is, way.value-is)
+          (Tree.Int z, Tree.Int z, rw r refl, refl, rw ad.0 (node-last vals.old vals.new (Value.Int z) ad.1))
+    | inr (inr (inr (inr (inl way)))) ↦
+        let n = way.in_ok-value-4.field-0 in
+        let one = sized-nat known.args.want bs (elim way.in-Nat8.is [
+            inl x ↦ inl x.is | inr (inl x) ↦ inr (inl x.is) | inr (inr (inl x)) ↦ inr (inr (inl x.is)) | inr (inr (inr x)) ↦ inr (inr (inr x.is))
+          ]) in
+        let size = way.fixed_size.ensures.size in
+        let r = means-ok way.little_endian-value.result n _ _ (way.little_endian-value.ensures.means h (rw size one.1)) way.in_ok-value-4.is in
+        let read = read-map (read_bytes way.fixed_size.result bs) of_le Tree.Nat n _ r in
+        let ad = way.nat-in-Nat8.ensures.value in
+        rw (same, way.value-is)
+          (Tree.Nat n, Tree.Nat n, one.0 ∙ (rw size at read), one.2 (Tree.Nat n), rw ad.0 (node-last vals.old vals.new (Value.Nat n) ad.1))
+    | inr (inr (inr (inr (inr (inl way))))) ↦
+        let raw = way.in_ok-raw.field-0 in
+        let one = sized-int known.args.want bs (elim way.in-Int8.is [
+            inl x ↦ inl x.is | inr (inl x) ↦ inr (inl x.is) | inr (inr (inl x)) ↦ inr (inr (inl x.is)) | inr (inr (inr x)) ↦ inr (inr (inr x.is))
+          ]) in
+        let size = way.fixed_size-size.ensures.size in
+        let le8 : way.fixed_size-size.result ≤ 8 = rw size (elim one.1 [
+            inl e ↦ omega (e) | inr (inl e) ↦ omega (e) | inr (inr (inl e)) ↦ omega (e) | inr (inr (inr e)) ↦ omega (e)
+          ]) in
+        let r = means-ok way.little_endian-raw.result raw _ _ (way.little_endian-raw.ensures.means h le8) way.in_ok-raw.is in
+        let small = way.little_endian-raw.ensures.small raw way.in_ok-raw.is le8 in
+        let z = signed_of (size_of known.args.want) raw in
+        let read = read-map (read_bytes way.fixed_size-size.result bs) of_le (λ x. Tree.Int (signed_of (size_of known.args.want) x)) raw _ r in
+        let ad = way.int-in-Int8.ensures.value in
+        let sign : way.cast_signed.result ≡ z = way.cast_signed.ensures.value
+          ∙ extended (size_of known.args.want) raw way.bits.result way.after-if-bits-gt0.value one.1 (rw size at small)
+            (way.bits.is ∙ ap (λ x. 8 * x) size)
+            (elim way.after-if-bits-gt0.branch [
+              inl w ↦ inl (w.if-bits-lt64.is, w.if-raw-eq1.is, w.value-is ∙ w.value.is)
+            | inr w ↦ inr (elim w.not-then-bits-gt0.branch [
+                  inl u ↦ absurd (elim one.1 [
+                      inl e ↦ omega (e, u.if-bits-gt0.is, way.bits.is, size) | inr (inl e) ↦ omega (e, u.if-bits-gt0.is, way.bits.is, size)
+                    | inr (inr (inl e)) ↦ omega (e, u.if-bits-gt0.is, way.bits.is, size) | inr (inr (inr e)) ↦ omega (e, u.if-bits-gt0.is, way.bits.is, size)
+                    ])
+                | inr (inl u) ↦ inl u.if-bits-lt64.is
+                | inr (inr u) ↦ inr u.if-raw-eq1.is
+                ], w.value-is)
+            ]) in
+        rw (same, way.value-is)
+          (Tree.Int z, Tree.Int z, one.0 ∙ (rw size at read), one.2 (Tree.Int z),
+           rw (ad.0, sym sign) (node-last vals.old vals.new (Value.Int way.cast_signed.result) ad.1))
+    | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
+        let c = way.in_ok-count.field-0 in
+        let r = means-ok way.size-count.result c _ _ way.size-count.ensures.means way.in_ok-count.is in
+        let s2 = way.borrow-size.new in
+        let t = way.take-start.ensures.taken way.in_ok-start.field-0 way.in_ok-start.is in
+        let ends = way.take-start.ensures.within (way.size-count.ensures.within h) in
+        let room : s2.at + c ≤ length s2.input = omega (ends, t.1, ap length t.2) in
+        let read = bytes-at s2.input s2.at c room in
+        let p = take c (drop s2.at s2.input) in
+        let fits = way.part.ensures.fits (grind (t.0, t.2, way.as_slice.ensures.value, room)) in
+        let got : way.part.result ≡ Some way.in_ok-bytes.field-0 = elim (none-or-some way.part.result) [
+            inl none ↦ absurd (fits none)
+          | inr some ↦ grind (some.1, way.ok_or-bytes.ensures.value, way.in_ok-bytes.is)
+          ] in
+        let input : way.as_slice.result.now ≡ s2.input = grind (way.as_slice.ensures.value, t.2) in
+        let bytes : way.in_ok-bytes.field-0.now ≡ p = rw (input, t.0) at (way.part.ensures.parts way.in_ok-bytes.field-0 got) in
+        let ab = way.add_bytes-first.ensures.value in
+        let ad = way.add.ensures.value in
+        let mid = way.borrow-add_bytes.new in
+        let node : node_at vals.new way.add.result ≡ Some (Value.Text way.add_bytes-first.result c) =
+          rw ad.0 (node-last mid vals.new (Value.Text way.add_bytes-first.result c) ad.1) in
+        let len : length p ≡ c = length-take_of_le c (drop s2.at s2.input) (omega (length-drop s2.at s2.input, room)) in
+        let held : piece vals.new.bytes way.add_bytes-first.result c ≡ Some p =
+          rw (ad.3, ab.1, bytes, ab.0) (subst (λ x. piece (vals.old.bytes ++ p) (length vals.old.bytes) x ≡ Some p) len (piece-end vals.old.bytes p)) in
+        let rest : drop (s2.at + c) s2.input ≡ drop known.args.self.new.at known.args.self.new.input =
+          rw (way.end-self, t.1, t.2) refl in
+        let good : utf8 p ≡ true = ap utf8 (sym bytes) ∙ sym way.is_utf8.ensures.value ∙ way.if-not-is_utf8.is in
+        rw (same, way.in-Text.is, way.value-is)
+          (Tree.Text p, Tree.Text p, rw (r, read, good, rest) refl, refl,
+           (way.add_bytes-first.result, c, node, rw node held))
+    | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
+        let flag = means-ok way.byte-in-Principal.result way.in_ok-byte-2.field-0 _ _ way.byte-in-Principal.ensures.means way.in_ok-byte-2.is in
+        let c = way.in_ok-count-2.field-0 in
+        let r = means-ok way.size-count-in-Principal.result c _ _ way.size-count-in-Principal.ensures.means way.in_ok-count-2.is in
+        let s2 = way.borrow-size-in-Principal.new in
+        let t = way.take-start-in-Principal.ensures.taken way.in_ok-start-2.field-0 way.in_ok-start-2.is in
+        let ends = way.take-start-in-Principal.ensures.within (way.size-count-in-Principal.ensures.within (way.byte-in-Principal.ensures.within h)) in
+        let room : s2.at + c ≤ length s2.input = omega (ends, t.1, ap length t.2) in
+        let read = bytes-at s2.input s2.at c room in
+        let p = take c (drop s2.at s2.input) in
+        let fits = way.part-in-Principal.ensures.fits (grind (t.0, t.2, way.as_slice-in-Principal.ensures.value, room)) in
+        let got : way.part-in-Principal.result ≡ Some way.in_ok-bytes-2.field-0 = elim (none-or-some way.part-in-Principal.result) [
+            inl none ↦ absurd (fits none)
+          | inr some ↦ grind (some.1, way.ok_or-bytes-in-Principal.ensures.value, way.in_ok-bytes-2.is)
+          ] in
+        let input : way.as_slice-in-Principal.result.now ≡ s2.input = grind (way.as_slice-in-Principal.ensures.value, t.2) in
+        let bytes : way.in_ok-bytes-2.field-0.now ≡ p = rw (input, t.0) at (way.part-in-Principal.ensures.parts way.in_ok-bytes-2.field-0 got) in
+        let ab = way.add_bytes-first-in-Principal.ensures.value in
+        let ad = way.add-in-Principal.ensures.value in
+        let mid = way.borrow-add_bytes-in-Principal.new in
+        let node : node_at vals.new way.add-in-Principal.result ≡ Some (Value.Principal way.add_bytes-first-in-Principal.result c) =
+          rw ad.0 (node-last mid vals.new (Value.Principal way.add_bytes-first-in-Principal.result c) ad.1) in
+        let len : length p ≡ c = length-take_of_le c (drop s2.at s2.input) (omega (length-drop s2.at s2.input, room)) in
+        let held : piece vals.new.bytes way.add_bytes-first-in-Principal.result c ≡ Some p =
+          rw (ad.3, ab.1, bytes, ab.0) (subst (λ x. piece (vals.old.bytes ++ p) (length vals.old.bytes) x ≡ Some p) len (piece-end vals.old.bytes p)) in
+        let rest : drop (s2.at + c) s2.input ≡ drop known.args.self.new.at known.args.self.new.input =
+          rw (way.end-self, t.1, t.2) refl in
+        let few : leb c 29 ≡ true = (leb-eq-true_iff c 29).1 way.if-count-gt29.is in
+        rw (same, way.in-Principal.is, way.value-is)
+          (Tree.Principal p, Tree.Principal p, rw (flag, way.if-byte-ne1.is, r, few, read, rest) refl, refl,
+           (way.add_bytes-first-in-Principal.result, c, node, rw node held))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ rw (same, way.in-Empty.is) (rw way.value-is (inl refl))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))) ↦ rw way.value-is (inr (inl refl))
+    ]

@@ -1,0 +1,41 @@
+;; Copyright 2026 Anthropic PBC
+;; SPDX-License-Identifier: Apache-2.0
+
+;; The shape of a module that step 4 writes, by hand: a 64-bit memory, `i64` in the system API,
+;; a space in an export's name, an exported memory. `hello` is at 1114112, a counter of 8 bytes
+;; at 1114120, and the buffer of `echo` from 1114128 on.
+(module
+  (import "ic0" "msg_arg_data_size" (func $arg_size (result i64)))
+  (import "ic0" "msg_arg_data_copy" (func $arg_copy (param i64 i64 i64)))
+  (import "ic0" "msg_reply_data_append" (func $append (param i64 i64)))
+  (import "ic0" "msg_reply" (func $reply))
+  (import "ic0" "debug_print" (func $print (param i64 i64)))
+  (import "ic0" "trap" (func $trap (param i64 i64)))
+  (memory (export "memory") i64 18)
+  (global $sp (mut i64) (i64.const 1114112))
+  (data (i64.const 1114112) "hello")
+  (func (export "canister_init")
+    (i64.store (i64.const 1114120) (i64.const 10)))
+  (func (export "canister_query greet")
+    (call $append (i64.const 1114112) (i64.const 5))
+    (call $reply))
+  (func (export "canister_query echo")
+    (call $arg_copy (i64.const 1114128) (i64.const 0) (call $arg_size))
+    (call $append (i64.const 1114128) (call $arg_size))
+    (call $reply))
+  (func (export "canister_update inc")
+    (i64.store (i64.const 1114120) (i64.add (i64.load (i64.const 1114120)) (i64.const 1)))
+    (call $append (i64.const 1114120) (i64.const 8))
+    (call $reply))
+  (func (export "canister_query get")
+    (call $append (i64.const 1114120) (i64.const 8))
+    (call $reply))
+  (func (export "canister_update inc_then_trap")
+    (i64.store (i64.const 1114120) (i64.add (i64.load (i64.const 1114120)) (i64.const 1)))
+    (call $trap (i64.const 1114112) (i64.const 5)))
+  (func (export "canister_update stop")
+    (call $print (i64.const 1114112) (i64.const 5))
+    unreachable)
+  (func (export "canister_update silent"))
+  (func (export "main") (result i32) (i32.const 7))
+)

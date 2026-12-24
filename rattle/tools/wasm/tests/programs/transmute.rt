@@ -1,0 +1,8 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let b = 0x01020304u32.to_le_bytes();
+    let n = u32::from_le_bytes([5, 0, 0, 0]);
+    (b[0] as u32 + b[3] as u32 + n) as u8
+}

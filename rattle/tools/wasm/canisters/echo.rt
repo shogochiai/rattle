@@ -1,0 +1,41 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister that works in a buffer of 64 bytes on the stack: `echo` reverses its argument, `size` gives its size,
+//! `part` replies with the argument from the offset its first byte gives, and `refuse` rejects the call.
+
+#[unsafe(export_name = "canister_query_echo")]
+pub extern "C" fn echo() {
+    let mut buffer = [0u8; 64];
+    let size = ic0::argument(&mut buffer);
+    let mut i = 0;
+    while i < size / 2 {
+        let other = size - 1 - i;
+        let byte = buffer[i];
+        buffer[i] = buffer[other];
+        buffer[other] = byte;
+        i += 1;
+    }
+    let (reversed, _) = buffer.split_at(size);
+    ic0::reply(reversed);
+}
+
+#[unsafe(export_name = "canister_query_size")]
+pub extern "C" fn size() {
+    ic0::reply(&ic0::le_bytes(ic0::argument_size() as u64));
+}
+
+#[unsafe(export_name = "canister_query_part")]
+pub extern "C" fn part() {
+    let mut first = [0u8; 1];
+    ic0::argument_part(0, &mut first);
+    let mut buffer = [0u8; 64];
+    let count = ic0::argument_part(first[0] as usize, &mut buffer);
+    let (part, _) = buffer.split_at(count);
+    ic0::reply(part);
+}
+
+#[unsafe(export_name = "canister_query_refuse")]
+pub extern "C" fn refuse() {
+    ic0::reject(b"no");
+}

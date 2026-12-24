@@ -1,0 +1,105 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.wasm_encoder.crate.given use
+    code_section-given, custom_sections-given, element_section-given, export_section-given, function_section-given,
+    impl-Function-body-given, import_section-given, signed-given, type_section-given, unsigned-given,
+    value_types-given
+use Rattle.wasm_encoder.specs.Instructions as instruction
+use Rattle.wasm_encoder.specs.Module as spec
+from Rattle.wasm_encoder.specs.Numbers use sleb, uleb
+from RattleGenerated.Prelude use List, Some, length, ℕ, ℤ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, []
+from RattleIntegers.Integer use negsuc, pos
+
+-- How far a signed number still is from 0 or -1, where its LEB128 form ends.
+abbrev pub magnitude : ℤ → ℕ
+magnitude (pos n) = n
+magnitude (negsuc n) = n
+
+-- What is written and what is still to write are together the bytes of the whole number.
+abbrev pub unsigned {𝓁} : unsigned-given {𝓁, _}
+unsigned = record {
+  loop-rest = λ now. now.out.old ++ uleb now.rest ≡ now.args.out.old ++ uleb now.args.n;
+  loop-rest-measure = λ now. now.rest;
+}
+
+abbrev pub signed {𝓁} : signed-given {𝓁, _}
+signed = record {
+  loop-is_done = λ now. now.out.old ++ sleb now.rest ≡ now.args.out.old ++ sleb now.args.n;
+  loop-is_done-measure = λ now. magnitude now.rest;
+}
+
+-- ---- The module
+
+-- In each loop over a slice, what is written and the spec's bytes for the items still to come are together the
+-- spec's bytes for the whole slice. Where an item can fail, both sides are bytes that may not exist.
+
+abbrev pub value_types {𝓁} : value_types-given {𝓁, _}
+value_types = record {
+  loop-ty = λ now.
+      now.out.old ++ spec.each_value_type now.ty-iterator ≡ now.args.out.old ++ spec.value_types now.types.now;
+}
+
+abbrev pub impl-Function-body {𝓁} : impl-Function-body-given {𝓁, _}
+impl-Function-body = record {
+  loop-ty = λ now.
+      now.out ++ spec.local_declarations now.ty-iterator
+        ≡ uleb (length now.self.now.locals) ++ spec.local_declarations now.self.now.locals;
+}
+
+abbrev pub type_section {𝓁} : type_section-given {𝓁, _}
+type_section = record {
+  loop-import = λ now.
+      now.types ++ spec.import_types now.import-iterator
+        ≡ uleb (length now.imports.now + length now.functions.now) ++ spec.import_types now.imports.now;
+  loop-function = λ now.
+      now.types ++ spec.function_types now.function-iterator
+        ≡ uleb (length now.imports.now + length now.functions.now) ++ spec.import_types now.imports.now
+          ++ spec.function_types now.functions.now;
+}
+
+-- The count of an enumerated slice is how many items are gone.
+abbrev pub import_section {𝓁} : import_section-given {𝓁, _}
+import_section = record {
+  loop-i = λ now.
+      (now.i-iterator.count + length now.i-iterator.source ≡ length now.imports.now)
+      × (spec.both (Some now.entries) (spec.import_entries now.i-iterator.count now.i-iterator.source)
+        ≡ spec.both (Some (uleb (length now.imports.now))) (spec.import_entries 0 now.imports.now));
+}
+
+abbrev pub function_section {𝓁} : function_section-given {𝓁, _}
+function_section = record {
+  loop-j = λ now. now.indices ≡ uleb now.args.functions ++ spec.indices now.imports now.j;
+}
+
+abbrev pub export_section {𝓁} : export_section-given {𝓁, _}
+export_section = record {
+  loop-export = λ now.
+      spec.both (Some now.entries) (spec.export_entries now.export-iterator)
+        ≡ spec.both (Some (uleb (length now.exports.now + 1))) (spec.export_entries now.exports.now);
+}
+
+abbrev pub element_section {𝓁} : element_section-given {𝓁, _}
+element_section = record {
+  loop-function = λ now.
+      now.elements ++ spec.element_indices now.function-iterator
+        ≡ uleb 1 ++ [ 0x00 ] ++ instruction.i32_const (pos 1) ++ [ 0x0b ] ++ uleb (length now.table.now)
+          ++ spec.element_indices now.table.now;
+}
+
+abbrev pub code_section {𝓁} : code_section-given {𝓁, _}
+code_section = record {
+  loop-function = λ now.
+      spec.both (Some now.code) (spec.bodies now.function-iterator)
+        ≡ spec.both (Some (uleb (length now.functions.now))) (spec.bodies now.functions.now);
+}
+
+abbrev pub custom_sections {𝓁} : custom_sections-given {𝓁, _}
+custom_sections = record {
+  loop-it = λ now.
+      spec.both (Some now.out.old) (spec.custom_sections now.it-iterator)
+        ≡ spec.both (Some now.args.out.old) (spec.custom_sections now.custom.now);
+}

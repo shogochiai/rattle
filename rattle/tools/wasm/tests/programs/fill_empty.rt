@@ -1,0 +1,31 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A `Bulk` fill of 0 bytes asks nothing of its pointer, while `memory.fill` checks its range also for a size of 0:
+//! the tool runs it only for a size above 0. A pointer far past the memory, 2^40, and a count that the optimizer
+//! can't see is 0; then a count of 3 that still fills. Gives 48.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// The counts, in atomics so that the optimizer can't fold them.
+static NONE: AtomicU64 = AtomicU64::new(0);
+static THREE: AtomicU64 = AtomicU64::new(3);
+
+#[inline(never)]
+fn zero(p: *mut u8, count: usize) {
+    unsafe { core::alloc::write_zeros(p, count) };
+}
+
+fn main() -> u8 {
+    let far = 1_099_511_627_776 as *mut u8; // 2^40
+    zero(far, NONE.load(Ordering::Relaxed) as usize);
+    let mut bytes = [9u8; 4];
+    let p = &mut bytes as *mut [u8; 4] as *mut u8;
+    zero(p, NONE.load(Ordering::Relaxed) as usize);
+    zero(p, THREE.load(Ordering::Relaxed) as usize);
+    let mut status = 48;
+    if bytes != [0, 0, 0, 9] {
+        status += 100;
+    }
+    status
+}

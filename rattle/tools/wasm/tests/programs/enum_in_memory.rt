@@ -1,0 +1,26 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[derive(Drop)]
+enum Cell {
+    Empty,
+    Full(u32),
+}
+
+fn fill(c: &mut Cell, v: u32) {
+    *c = Cell::Full(v);
+}
+
+fn peek(c: &Cell) -> u32 {
+    match c {
+        Cell::Empty => 1,
+        Cell::Full(v) => *v,
+    }
+}
+
+fn main() -> u8 {
+    let mut c = Cell::Empty;
+    let a = peek(&c);
+    fill(&mut c, 40);
+    (a + peek(&c)) as u8
+}

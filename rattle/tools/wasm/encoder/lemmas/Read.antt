@@ -1,0 +1,94 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The spec's readers read back what the spec's writers give: `uleb` and `sleb` lose nothing.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, false, inl, inr, ltb, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌,
+    ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, []
+from RattleGenerated.Prelude use ◌*ℤ◌, ◌+ℤ◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from Rattle.wasm_encoder.specs.Lemmas.Leb use
+    sleb-neg-large, sleb-neg-small, sleb-pos-large, sleb-pos-small, uleb-large, uleb-small
+from Rattle.wasm_encoder.specs.Numbers use above, read_sleb, read_uleb, sleb, uleb
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- Unsigned
+
+-- By a bound on the number, since `uleb` goes on with `n / 128`.
+read-uleb-below : (f n : ℕ) (rest : List ℕ) → n ≤ f → read_uleb (uleb n ++ rest) ≡ Some (n, rest)
+read-uleb-below zero n rest p =
+    let small : n < 128 = omega p in
+    let test : ltb n 128 ≡ true = grind in
+    ap (λ u. read_uleb (u ++ rest)) (uleb-small n small) ∙ rw test
+read-uleb-below (suc f) n rest p =
+    let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+    elim cases [
+      inl small ↦
+        let test : ltb n 128 ≡ true = grind in
+        ap (λ u. read_uleb (u ++ rest)) (uleb-small n small) ∙ rw test
+    | inr large ↦
+        let before = read-uleb-below f (n / 128) rest (omega (p, large)) in
+        let test : ltb (n % 128 + 128) 128 ≡ false = grind in
+        let back : n % 128 + 128 - 128 + 128 * (n / 128) ≡ n = grind in
+        ap (λ u. read_uleb (u ++ rest)) (uleb-large n large) ∙ rw (test, before, back)
+    ]
+
+pub read-uleb : (n : ℕ) (rest : List ℕ) → read_uleb (uleb n ++ rest) ≡ Some (n, rest)
+read-uleb n rest = read-uleb-below n n rest (omega)
+
+-- ---- Signed
+
+read-sleb-pos : (f n : ℕ) (rest : List ℕ) → n ≤ f → read_sleb (sleb (pos n) ++ rest) ≡ Some (pos n, rest)
+read-sleb-pos zero n rest p =
+    let small : n < 64 = omega p in
+    let byte : ltb n 128 ≡ true = grind in
+    let sign : ltb n 64 ≡ true = grind in
+    ap (λ u. read_sleb (u ++ rest)) (sleb-pos-small n small) ∙ rw (byte, sign)
+read-sleb-pos (suc f) n rest p =
+    let cases : (n < 64) ⊎ (64 ≤ n) = omega in
+    elim cases [
+      inl small ↦
+        let byte : ltb n 128 ≡ true = grind in
+        let sign : ltb n 64 ≡ true = grind in
+        ap (λ u. read_sleb (u ++ rest)) (sleb-pos-small n small) ∙ rw (byte, sign)
+    | inr large ↦
+        let before = read-sleb-pos f (n / 128) rest (omega (p, large)) in
+        let byte : ltb (n % 128 + 128) 128 ≡ false = grind in
+        let back : n % 128 + 128 - 128 + 128 * (n / 128) ≡ n = grind in
+        ap (λ u. read_sleb (u ++ rest)) (sleb-pos-large n large) ∙ rw (byte, before, back)
+    ]
+
+read-sleb-neg : (f n : ℕ) (rest : List ℕ) → n ≤ f → read_sleb (sleb (negsuc n) ++ rest) ≡ Some (negsuc n, rest)
+read-sleb-neg zero n rest p =
+    let small : n < 64 = omega p in
+    let byte : ltb (127 - n % 128) 128 ≡ true = grind in
+    let sign : ltb (127 - n % 128) 64 ≡ false = grind in
+    let back : 127 - (127 - n % 128) ≡ n = grind in
+    ap (λ u. read_sleb (u ++ rest)) (sleb-neg-small n small) ∙ rw (byte, sign, back)
+read-sleb-neg (suc f) n rest p =
+    let cases : (n < 64) ⊎ (64 ≤ n) = omega in
+    elim cases [
+      inl small ↦
+        let byte : ltb (127 - n % 128) 128 ≡ true = grind in
+        let sign : ltb (127 - n % 128) 64 ≡ false = grind in
+        let back : 127 - (127 - n % 128) ≡ n = grind in
+        ap (λ u. read_sleb (u ++ rest)) (sleb-neg-small n small) ∙ rw (byte, sign, back)
+    | inr large ↦
+        let before = read-sleb-neg f (n / 128) rest (omega (p, large)) in
+        let byte : ltb (127 - n % 128 + 128) 128 ≡ false = grind in
+        let back : 128 * (n / 128) + (127 - (127 - n % 128 + 128 - 128)) ≡ n = grind in
+        ap (λ u. read_sleb (u ++ rest)) (sleb-neg-large n large) ∙ rw (byte, before, back)
+    ]
+
+pub read-sleb : (z : ℤ) (rest : List ℕ) → read_sleb (sleb z ++ rest) ≡ Some (z, rest)
+read-sleb (pos n) rest = read-sleb-pos n n rest (omega)
+read-sleb (negsuc n) rest = read-sleb-neg n n rest (omega)
+
+-- ---- What `above` is
+
+-- `above low high` is `low + 128 * high`.
+pub above-is : (low : ℕ) (high : ℤ) → low < 128 → above low high ≡ pos low +ℤ pos 128 *ℤ high
+above-is low (pos m) p = grind
+above-is low (negsuc m) p = grind

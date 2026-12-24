@@ -1,0 +1,22 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn fill(seed: u64) -> [u64; 40] {
+    let mut a: [u64; 40] = [0; 40];
+    let mut i: usize = 0;
+    while i < 40 {
+        a[i] = seed + i as u64;
+        i += 1;
+    }
+    a
+}
+
+fn last(a: [u64; 40]) -> u64 {
+    a[39]
+}
+
+fn main() -> u8 {
+    let a = fill(2);
+    let b = a;
+    (last(b) + a[0]) as u8
+}

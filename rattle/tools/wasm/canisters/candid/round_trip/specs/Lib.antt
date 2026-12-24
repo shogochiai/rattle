@@ -1,0 +1,5 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The specs of the round trip are Candid's.
+pub from Rattle.candid.specs use ArgsSame, args_from, header_bytes

@@ -1,0 +1,21 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn bump(x: &mut u32) {
+    *x += 1;
+}
+
+fn walk(n: u32, total: &mut u32) {
+    let mut here: u32 = n;
+    bump(&mut here);
+    if n > 0 {
+        walk(n - 1, total);
+    }
+    *total += here;
+}
+
+fn main() -> u8 {
+    let mut t: u32 = 0;
+    walk(5, &mut t);
+    t as u8
+}

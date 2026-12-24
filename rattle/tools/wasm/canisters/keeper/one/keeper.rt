@@ -1,0 +1,106 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `keeper`, version one: a canister that keeps its memory across an upgrade (step 2 of the upgrades that keep
+//! state, `NOTES-upgrades-step-2.md`). Its module is built with `--kept`. Its state is a counter, a count of the
+//! upgrades that it went through, and a log of bytes on the heap. The folders `../two`, `../three` and `../four`
+//! hold three more versions of this crate, modules that a canister with this one is upgraded to: version two fits
+//! its memory, and versions three and four do not.
+//!
+//! Arguments and replies are raw bytes, and a number is a `u64`, low byte first.
+
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+use heap::Heap;
+use ic0::State;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+static COUNT: AtomicU64 = AtomicU64::new(0);
+static UPGRADES: AtomicU64 = AtomicU64::new(0);
+static LOG: State<Vec<u8>> = State::new(Vec::new());
+
+/// The argument as a number.
+fn number() -> u64 {
+    let mut bytes = [0u8; 8];
+    ic0::argument(&mut bytes);
+    ic0::from_le_bytes(&bytes)
+}
+
+fn reply_number(value: u64) {
+    ic0::reply(&ic0::le_bytes(value));
+}
+
+#[unsafe(export_name = "canister_init")]
+pub extern "C" fn init() {
+    COUNT.store(10, Ordering::SeqCst);
+}
+
+/// Counts the upgrades. The tool's guard calls it, and only in an upgrade that kept the memory.
+#[unsafe(export_name = "canister_post_upgrade")]
+pub extern "C" fn post_upgrade() {
+    UPGRADES.fetch_add(1, Ordering::SeqCst);
+}
+
+#[unsafe(export_name = "canister_update_inc")]
+pub extern "C" fn inc() {
+    reply_number(COUNT.fetch_add(1, Ordering::SeqCst) + 1);
+}
+
+#[unsafe(export_name = "canister_query_get")]
+pub extern "C" fn get() {
+    reply_number(COUNT.load(Ordering::SeqCst));
+}
+
+#[unsafe(export_name = "canister_query_upgrades")]
+pub extern "C" fn upgrades() {
+    reply_number(UPGRADES.load(Ordering::SeqCst));
+}
+
+/// Appends `n` bytes: the byte at position `p` of the log is `p % 251`. Gives the new length.
+#[unsafe(export_name = "canister_update_fill")]
+pub extern "C" fn fill() {
+    let n = number();
+    let length = LOG.with(|log| {
+        let mut k = 0;
+        while k < n {
+            let position = log.len() as u64;
+            log.push((position % 251) as u8);
+            k += 1;
+        }
+        log.len() as u64
+    });
+    reply_number(length);
+}
+
+#[unsafe(export_name = "canister_query_len")]
+pub extern "C" fn len() {
+    reply_number(LOG.with(|log| log.len() as u64));
+}
+
+/// The first bytes of the log, at most 16.
+#[unsafe(export_name = "canister_query_first")]
+pub extern "C" fn first() {
+    LOG.with(|log| {
+        let count = if log.len() < 16 { log.len() } else { 16 };
+        ic0::reply(&log.as_slice()[..count]);
+    });
+}
+
+/// Empties the log and gives its memory back to the heap.
+#[unsafe(export_name = "canister_update_clear")]
+pub extern "C" fn clear() {
+    LOG.with(|log| *log = Vec::new());
+    reply_number(0);
+}
+
+#[unsafe(export_name = "canister_query_version")]
+pub extern "C" fn version() {
+    ic0::reply(b"one");
+}
+
+#[unsafe(export_name = "canister_query_motto")]
+pub extern "C" fn motto() {
+    ic0::reply(b"keeps");
+}

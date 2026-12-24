@@ -1,0 +1,16 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn apply<F: Fn(u32) -> u32 + Drop>(f: F, x: u32) -> u32 {
+    f(x)
+}
+
+fn main() -> u8 {
+    let k: u32 = 5;
+    let a = apply(|v| v + k, 7);
+    let b = match Some(3u32).map(|x| x + 1) {
+        Some(v) => v,
+        None => 0,
+    };
+    (a + b) as u8
+}

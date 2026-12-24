@@ -1,0 +1,17 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# The page runtime of step 7: what `MapPages` and `UnmapPages` are in a Wasm module (`BRIEF-step-7.md` section 3).
+
+load("//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//tools/wasm:__subpackages__"])
+
+rattle_library(
+    name = "wasm_runtime",
+    srcs = ["pages.rt"],
+    const_eval = True,
+    proved = False,
+    root = "pages.rt",
+    rust_deps = [],
+)

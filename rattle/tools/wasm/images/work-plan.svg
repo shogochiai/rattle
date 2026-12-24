@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 564" width="760" height="564" role="img" aria-label="Three phases reach a tested canister backend in an estimated 19 to 25 weeks" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5">
+<title>Three phases reach a tested canister backend in an estimated 19 to 25 weeks</title>
+<rect width="760" height="564" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8c959f"/></marker></defs>
+<text x="24" y="34" font-size="15" font-weight="600" fill="#1f2328">Three phases reach a tested canister backend in an estimated 19 to 25 weeks</text>
+<g fill="none" stroke="#8c959f" stroke-width="1.25">
+<path d="M248 118H268" marker-end="url(#arrow)"/>
+<path d="M492 118H512" marker-end="url(#arrow)"/>
+<path d="M624 260V292" marker-end="url(#arrow)"/>
+</g>
+<rect x="24" y="56" width="224" height="204" rx="8" fill="none" stroke="#8c959f" stroke-width="1.25"/>
+<line x1="40" y1="212" x2="232" y2="212" stroke="#d1d9e0"/>
+<path d="M46 220l6 6l-6 6l-6 -6z" fill="#0969da"/>
+<text x="40" y="80" font-size="13" font-weight="600" fill="#1f2328">1. Spike</text>
+<text x="40" y="98" fill="#59636e">4 to 5 weeks</text>
+<text x="40" y="120" fill="#1f2328">Build Rattle from source.</text>
+<text x="40" y="136" fill="#1f2328">Read the MIR file. Emit Wasm</text>
+<text x="40" y="152" fill="#1f2328">for integers, control flow</text>
+<text x="40" y="168" fill="#1f2328">and direct calls. Export one</text>
+<text x="40" y="184" fill="#1f2328">entry point; reply and trap.</text>
+<text x="60" y="230" fill="#59636e">Gate: small canisters match</text>
+<text x="60" y="246" fill="#59636e">the MIR interpreter.</text>
+<rect x="268" y="56" width="224" height="204" rx="8" fill="none" stroke="#8c959f" stroke-width="1.25"/>
+<line x1="284" y1="212" x2="476" y2="212" stroke="#d1d9e0"/>
+<path d="M290 220l6 6l-6 6l-6 -6z" fill="#0969da"/>
+<text x="284" y="80" font-size="13" font-weight="600" fill="#1f2328">2. Core language</text>
+<text x="284" y="98" fill="#59636e">7 to 9 weeks</text>
+<text x="284" y="120" fill="#1f2328">Layouts, structs and enums.</text>
+<text x="284" y="136" fill="#1f2328">Shadow stack and statics.</text>
+<text x="284" y="152" fill="#1f2328">Function tables and floats.</text>
+<text x="284" y="168" fill="#1f2328">Whole-program specialization.</text>
+<text x="284" y="184" fill="#1f2328">System API imports, callbacks.</text>
+<text x="304" y="230" fill="#59636e">Gate: core and alloc tests</text>
+<text x="304" y="246" fill="#59636e">match the interpreter.</text>
+<rect x="512" y="56" width="224" height="204" rx="8" fill="none" stroke="#8c959f" stroke-width="1.25"/>
+<line x1="528" y1="212" x2="720" y2="212" stroke="#d1d9e0"/>
+<path d="M534 220l6 6l-6 6l-6 -6z" fill="#0969da"/>
+<text x="528" y="80" font-size="13" font-weight="600" fill="#1f2328">3. Completeness</text>
+<text x="528" y="98" fill="#59636e">8 to 11 weeks</text>
+<text x="528" y="120" fill="#1f2328">128-bit integers and helper</text>
+<text x="528" y="136" fill="#1f2328">routines. SIMD, coroutines,</text>
+<text x="528" y="152" fill="#1f2328">tail calls. A page manager</text>
+<text x="528" y="168" fill="#1f2328">for the Heap allocator.</text>
+<text x="528" y="184" fill="#1f2328">Run a Wasm optimizer; measure</text>
+<text x="528" y="200" fill="#1f2328">instructions and module size.</text>
+<text x="548" y="230" fill="#59636e">Gate: no-std tests run, and</text>
+<text x="548" y="246" fill="#59636e">std collections on Heap.</text>
+<rect x="24" y="292" width="712" height="248" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.25"/>
+<text x="40" y="313" font-size="13" font-weight="600" fill="#1f2328">Tracks that follow, in any order</text>
+<rect x="40" y="324" width="332" height="92" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1.25"/>
+<text x="56" y="348" font-size="13" font-weight="600" fill="#1f2328">Canister library</text>
+<text x="56" y="366" fill="#59636e">5 to 8 weeks; can start beside phase 3</text>
+<text x="56" y="386" fill="#1f2328">Bindings to the system API, stable memory,</text>
+<text x="56" y="402" fill="#1f2328">Candid, and calls to other canisters.</text>
+<rect x="388" y="324" width="332" height="92" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1.25"/>
+<text x="404" y="348" font-size="13" font-weight="600" fill="#1f2328">32-bit memory</text>
+<text x="404" y="366" fill="#59636e">1 to 2 weeks</text>
+<text x="404" y="386" fill="#1f2328">Keep the 64-bit layout on a 32-bit memory,</text>
+<text x="404" y="402" fill="#1f2328">to avoid the doubled fee per instruction.</text>
+<rect x="40" y="432" width="332" height="92" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1.25"/>
+<text x="56" y="456" font-size="13" font-weight="600" fill="#1f2328">Shared generic code</text>
+<text x="56" y="474" fill="#59636e">4 to 8 weeks</text>
+<text x="56" y="494" fill="#1f2328">Port the tables runtime, so generic code</text>
+<text x="56" y="510" fill="#1f2328">is not copied and modules stay small.</text>
+<rect x="388" y="432" width="332" height="92" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1.25"/>
+<text x="404" y="456" font-size="13" font-weight="600" fill="#1f2328">Proved backend</text>
+<text x="404" y="474" fill="#59636e">a year or more</text>
+<text x="404" y="494" fill="#1f2328">A model of Wasm and of the Internet Computer</text>
+<text x="404" y="510" fill="#1f2328">in AnTT, and a new end-to-end theorem.</text>
+</svg>

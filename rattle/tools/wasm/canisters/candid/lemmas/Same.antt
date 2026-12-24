@@ -1,0 +1,769 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Values written as the same bytes are the same through every getter. The bytes of a value end where they end,
+-- whatever follows them, so each lemma here has two values' bytes with something after each: where those agree, so do
+-- the values, and what follows.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ⊤, Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, true, leb, ltb, inl, inr, length, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌++◌
+from std.Path use ap, sym, ◌∙◌
+from std.List use append_assoc
+from native.Decide use dec_lt
+from native.List use get_elem?, set
+from native.Nat use add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, pow-add
+from native.Bits use two-pow-pos
+from RattleIntegers.Integer use floor_div, modulo, negsuc, pos, ℤ
+from Rattle.candid.specs.Lemmas.Leb use sleb-neg-large, sleb-neg-small, sleb-pos-large, sleb-pos-small, uleb-large, uleb-small
+from Rattle.candid.specs.Lemmas.Tables use Matches, enc-absent, enc-blob, enc-list, enc-present, enc-principal,
+    enc-record, enc-text, enc-variant, enc_items-step, enc_items-zero, enc_rest-step, enc_rest-zero, get-lt, get-set-other, get-set-same, join-some, ltb-lt, matches, matches-opt, prim-Int16-inv,
+    prim-Int32-inv, prim-Int64-inv, prim-Int8-inv, prim-Nat16-inv, prim-Nat32-inv, prim-Nat64-inv, prim-Nat8-inv,
+    prim-back, prim-bool-inv, prim-int-inv, prim-nat-inv, prim-null-inv
+from Rattle.candid.specs use Filled, Fills, Increasing, Same, SameParts, args_from, bool_of, bytes_of, case_of, count_of, enc, enc_items, enc_rest, enc_value, field_at,
+    fits, int_of, item_of, le, nat_of, node_at, opt_of, prim_bytes, shape, sleb, uleb
+from Rattle.candid.types use Error, Field, Shape, Types, Value, Values, «Type»
+
+head-same : (x y : ℕ) (r s : List ℕ) → x ∷ r ≡ y ∷ s → x ≡ y
+head-same x y r s h = cc h
+
+tail-same : (x y : ℕ) (r s : List ℕ) → x ∷ r ≡ y ∷ s → r ≡ s
+tail-same x y r s h = cc h
+
+-- Bytes of one length, with more after each.
+pub cut-same : (a b r s : List ℕ) → length a ≡ length b → a ++ r ≡ b ++ s → (a ≡ b) × (r ≡ s)
+cut-same [] [] r s l h = (refl, h)
+cut-same [] (y ∷ b) r s l h = absurd (omega (l))
+cut-same (x ∷ a) [] r s l h = absurd (omega (l))
+cut-same (x ∷ a) (y ∷ b) r s l h =
+    let t = cut-same a b r s (omega (l)) (tail-same x y (a ++ r) (b ++ s) h) in
+    (rw (head-same x y (a ++ r) (b ++ s) h, t.0) refl, t.1)
+
+uleb-go : (f m n : ℕ) (r s : List ℕ) → m < f → uleb m ++ r ≡ uleb n ++ s → (m ≡ n) × (r ≡ s)
+uleb-go zero m n r s le h = absurd (omega (le))
+uleb-go (suc f) m n r s le h = elim (dec_lt m 128) [
+    yes a ↦ elim (dec_lt n 128) [
+        yes b ↦
+          let e : m ∷ r ≡ n ∷ s = rw (uleb-small m a, uleb-small n b) at h in
+          (head-same m n r s e, tail-same m n r s e)
+      | no b ↦
+          let e : m ∷ r ≡ (n % 128 + 128) ∷ (uleb (n / 128) ++ s) = rw (uleb-small m a, uleb-large n (omega (b))) at h in
+          absurd (omega (head-same _ _ _ _ e, a))
+      ]
+  | no a ↦ elim (dec_lt n 128) [
+        yes b ↦
+          let e : (m % 128 + 128) ∷ (uleb (m / 128) ++ r) ≡ n ∷ s = rw (uleb-large m (omega (a)), uleb-small n b) at h in
+          absurd (omega (head-same _ _ _ _ e, b))
+      | no b ↦
+          let e : (m % 128 + 128) ∷ (uleb (m / 128) ++ r) ≡ (n % 128 + 128) ∷ (uleb (n / 128) ++ s) =
+            rw (uleb-large m (omega (a)), uleb-large n (omega (b))) at h in
+          let t = uleb-go f (m / 128) (n / 128) r s (omega (le, a)) (tail-same _ _ _ _ e) in
+          (omega (t.0, head-same _ _ _ _ e), t.1)
+      ]
+  ]
+
+-- An unsigned LEB128 number.
+pub uleb-same : (m n : ℕ) (r s : List ℕ) → uleb m ++ r ≡ uleb n ++ s → (m ≡ n) × (r ≡ s)
+uleb-same m n r s h = uleb-go (suc m) m n r s (omega) h
+
+-- The two signs of a signed LEB128 number.
+sleb-pos-go : (f m n : ℕ) (r s : List ℕ) → m < f → sleb (pos m) ++ r ≡ sleb (pos n) ++ s → (m ≡ n) × (r ≡ s)
+sleb-pos-go zero m n r s le h = absurd (omega (le))
+sleb-pos-go (suc f) m n r s le h = elim (dec_lt m 64) [
+    yes a ↦ elim (dec_lt n 64) [
+        yes b ↦
+          let e : m ∷ r ≡ n ∷ s = rw (sleb-pos-small m a, sleb-pos-small n b) at h in
+          (head-same m n r s e, tail-same m n r s e)
+      | no b ↦
+          let e : m ∷ r ≡ (n % 128 + 128) ∷ (sleb (pos (n / 128)) ++ s) =
+            rw (sleb-pos-small m a, sleb-pos-large n (omega (b))) at h in
+          absurd (omega (head-same _ _ _ _ e, a))
+      ]
+  | no a ↦ elim (dec_lt n 64) [
+        yes b ↦
+          let e : (m % 128 + 128) ∷ (sleb (pos (m / 128)) ++ r) ≡ n ∷ s =
+            rw (sleb-pos-large m (omega (a)), sleb-pos-small n b) at h in
+          absurd (omega (head-same _ _ _ _ e, b))
+      | no b ↦
+          let e : (m % 128 + 128) ∷ (sleb (pos (m / 128)) ++ r) ≡ (n % 128 + 128) ∷ (sleb (pos (n / 128)) ++ s) =
+            rw (sleb-pos-large m (omega (a)), sleb-pos-large n (omega (b))) at h in
+          let t = sleb-pos-go f (m / 128) (n / 128) r s (omega (le, a)) (tail-same _ _ _ _ e) in
+          (omega (t.0, head-same _ _ _ _ e), t.1)
+      ]
+  ]
+
+sleb-neg-go : (f m n : ℕ) (r s : List ℕ) → m < f → sleb (negsuc m) ++ r ≡ sleb (negsuc n) ++ s → (m ≡ n) × (r ≡ s)
+sleb-neg-go zero m n r s le h = absurd (omega (le))
+sleb-neg-go (suc f) m n r s le h = elim (dec_lt m 64) [
+    yes a ↦ elim (dec_lt n 64) [
+        yes b ↦
+          let e : (127 - m % 128) ∷ r ≡ (127 - n % 128) ∷ s = rw (sleb-neg-small m a, sleb-neg-small n b) at h in
+          (omega (head-same _ _ _ _ e, a, b), tail-same _ _ r s e)
+      | no b ↦
+          let e : (127 - m % 128) ∷ r ≡ (127 - n % 128 + 128) ∷ (sleb (negsuc (n / 128)) ++ s) =
+            rw (sleb-neg-small m a, sleb-neg-large n (omega (b))) at h in
+          absurd (omega (head-same _ _ _ _ e))
+      ]
+  | no a ↦ elim (dec_lt n 64) [
+        yes b ↦
+          let e : (127 - m % 128 + 128) ∷ (sleb (negsuc (m / 128)) ++ r) ≡ (127 - n % 128) ∷ s =
+            rw (sleb-neg-large m (omega (a)), sleb-neg-small n b) at h in
+          absurd (omega (head-same _ _ _ _ e))
+      | no b ↦
+          let e : (127 - m % 128 + 128) ∷ (sleb (negsuc (m / 128)) ++ r)
+              ≡ (127 - n % 128 + 128) ∷ (sleb (negsuc (n / 128)) ++ s) =
+            rw (sleb-neg-large m (omega (a)), sleb-neg-large n (omega (b))) at h in
+          let t = sleb-neg-go f (m / 128) (n / 128) r s (omega (le, a)) (tail-same _ _ _ _ e) in
+          (omega (t.0, head-same _ _ _ _ e), t.1)
+      ]
+  ]
+
+-- One of each sign: their last bytes differ in bit 6.
+sleb-signs : (f m n : ℕ) (r s : List ℕ) → m < f → sleb (pos m) ++ r ≡ sleb (negsuc n) ++ s → ⊥
+sleb-signs zero m n r s le h = absurd (omega (le))
+sleb-signs (suc f) m n r s le h = elim (dec_lt m 64) [
+    yes a ↦ elim (dec_lt n 64) [
+        yes b ↦
+          let e : m ∷ r ≡ (127 - n % 128) ∷ s = rw (sleb-pos-small m a, sleb-neg-small n b) at h in
+          omega (head-same _ _ _ _ e, a, b)
+      | no b ↦
+          let e : m ∷ r ≡ (127 - n % 128 + 128) ∷ (sleb (negsuc (n / 128)) ++ s) =
+            rw (sleb-pos-small m a, sleb-neg-large n (omega (b))) at h in
+          omega (head-same _ _ _ _ e, a)
+      ]
+  | no a ↦ elim (dec_lt n 64) [
+        yes b ↦
+          let e : (m % 128 + 128) ∷ (sleb (pos (m / 128)) ++ r) ≡ (127 - n % 128) ∷ s =
+            rw (sleb-pos-large m (omega (a)), sleb-neg-small n b) at h in
+          omega (head-same _ _ _ _ e)
+      | no b ↦
+          let e : (m % 128 + 128) ∷ (sleb (pos (m / 128)) ++ r) ≡ (127 - n % 128 + 128) ∷ (sleb (negsuc (n / 128)) ++ s) =
+            rw (sleb-pos-large m (omega (a)), sleb-neg-large n (omega (b))) at h in
+          sleb-signs f (m / 128) (n / 128) r s (omega (le, a)) (tail-same _ _ _ _ e)
+      ]
+  ]
+
+-- A signed LEB128 number.
+pub sleb-same : (y z : ℤ) (r s : List ℕ) → sleb y ++ r ≡ sleb z ++ s → (y ≡ z) × (r ≡ s)
+sleb-same (pos m) (pos n) r s h = let t = sleb-pos-go (suc m) m n r s (omega) h in (ap pos t.0, t.1)
+sleb-same (negsuc m) (negsuc n) r s h = let t = sleb-neg-go (suc m) m n r s (omega) h in (ap negsuc t.0, t.1)
+sleb-same (pos m) (negsuc n) r s h = absurd (sleb-signs (suc m) m n r s (omega) h)
+sleb-same (negsuc m) (pos n) r s h = absurd (sleb-signs (suc n) n m s r (omega) (sym h))
+
+-- `v` modulo `256 p`, by its low byte and the rest.
+mod-byte : (v p : ℕ) → 0 < p → v % (p * 256) ≡ v % 256 + 256 * (v / 256 % p)
+mod-byte v p positive =
+    let r = v % 256 + 256 * (v / 256 % p) in
+    let small : r < p * 256 = omega (mod-lt (v / 256) positive) in
+    let split : v ≡ r + p * 256 * (v / 256 / p) = omega (mod-add-div (v / 256) p) in
+    ap (λ x. x % (p * 256)) split ∙ add-mul-mod_self_left r (p * 256) (v / 256 / p) ∙ mod-eq_of_lt small
+
+-- A number of `size` bytes: its bytes give it up to a multiple of `2 ^ (8 * size)`.
+pub le-same : (size m n : ℕ) (r s : List ℕ) → le size m ++ r ≡ le size n ++ s
+  → (m % 2 ^ (8 * size) ≡ n % 2 ^ (8 * size)) × (r ≡ s)
+le-same zero m n r s h = (omega, h)
+le-same (suc size) m n r s h =
+    let e : (m % 256) ∷ (le size (m / 256) ++ r) ≡ (n % 256) ∷ (le size (n / 256) ++ s) = h in
+    let t = le-same size (m / 256) (n / 256) r s (tail-same _ _ _ _ e) in
+    let p = 2 ^ (8 * size) in
+    let next : 2 ^ (8 * suc size) ≡ p * 256 = ap (λ x. 2 ^ x) (omega) ∙ pow-add 2 (8 * size) 8 in
+    (rw next (mod-byte m p (two-pow-pos (8 * size))
+      ∙ omega (t.0, head-same _ _ _ _ e) ∙ sym (mod-byte n p (two-pow-pos (8 * size)))), t.1)
+
+-- An unsigned number that has no more bytes than that.
+pub nat-same : (size m n : ℕ) (r s : List ℕ) → ltb m (2 ^ (8 * size)) ≡ true → ltb n (2 ^ (8 * size)) ≡ true
+  → le size m ++ r ≡ le size n ++ s → (m ≡ n) × (r ≡ s)
+nat-same size m n r s a b h =
+    let t = le-same size m n r s h in
+    (sym (mod-eq_of_lt (ltb-lt m _ a)) ∙ t.0 ∙ mod-eq_of_lt (ltb-lt n _ b), t.1)
+
+-- A signed one, by its two's complement.
+pub int-same8 : (y z : ℤ) → fits 7 y ≡ true → fits 7 z ≡ true
+  → modulo y (2 ^ 64) % 2 ^ 8 ≡ modulo z (2 ^ 64) % 2 ^ 8 → y ≡ z
+int-same8 (pos m) (pos n) a b h = ap pos (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same8 (negsuc m) (negsuc n) a b h = ap negsuc (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same8 (pos m) (negsuc n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same8 (negsuc m) (pos n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+
+pub int-same16 : (y z : ℤ) → fits 15 y ≡ true → fits 15 z ≡ true
+  → modulo y (2 ^ 64) % 2 ^ 16 ≡ modulo z (2 ^ 64) % 2 ^ 16 → y ≡ z
+int-same16 (pos m) (pos n) a b h = ap pos (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same16 (negsuc m) (negsuc n) a b h = ap negsuc (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same16 (pos m) (negsuc n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same16 (negsuc m) (pos n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+
+pub int-same32 : (y z : ℤ) → fits 31 y ≡ true → fits 31 z ≡ true
+  → modulo y (2 ^ 64) % 2 ^ 32 ≡ modulo z (2 ^ 64) % 2 ^ 32 → y ≡ z
+int-same32 (pos m) (pos n) a b h = ap pos (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same32 (negsuc m) (negsuc n) a b h = ap negsuc (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same32 (pos m) (negsuc n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same32 (negsuc m) (pos n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+
+pub int-same64 : (y z : ℤ) → fits 63 y ≡ true → fits 63 z ≡ true
+  → modulo y (2 ^ 64) % 2 ^ 64 ≡ modulo z (2 ^ 64) % 2 ^ 64 → y ≡ z
+int-same64 (pos m) (pos n) a b h = ap pos (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same64 (negsuc m) (negsuc n) a b h = ap negsuc (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same64 (pos m) (negsuc n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+int-same64 (negsuc m) (pos n) a b h = absurd (omega (ltb-lt m _ a, ltb-lt n _ b, h))
+
+-- ---- One level of a value
+
+bit-same : (a b : Bool) → cond {A = ℕ} a 1 0 ≡ cond b 1 0 → a ≡ b
+bit-same true true h = refl
+bit-same false false h = refl
+bit-same true false h = absurd (omega (h))
+bit-same false true h = absurd (omega (h))
+
+-- A number, a truth value or a null, with more after each. None of them has bytes.
+prim-same : (t : «Type») (v w : Value) (p q r s : List ℕ)
+  → prim_bytes t v ≡ Some p → prim_bytes t w ≡ Some q → p ++ r ≡ q ++ s
+  → (v ≡ w) × (r ≡ s) × ((a : Values) → bytes_of a (Some v) ≡ None)
+prim-same «Type».Null v w p q r s hp hq h =
+    let a = prim-null-inv v p hp in
+    let b = prim-null-inv w q hq in
+    (a.0 ∙ sym b.0, rw (a.1, b.1) at h, λ t. rw a.0 refl)
+prim-same «Type».Bool v w p q r s hp hq h =
+    let a = prim-bool-inv v p hp in
+    let b = prim-bool-inv w q hq in
+    let e : cond a.0 1 0 ∷ r ≡ cond b.0 1 0 ∷ s = rw (a.2, b.2) at h in
+    (a.1 ∙ ap (λ x. Value.Bool x) (bit-same a.0 b.0 (head-same _ _ _ _ e)) ∙ sym b.1, tail-same _ _ _ _ e, λ t. rw a.1 refl)
+prim-same «Type».Nat v w p q r s hp hq h =
+    let a = prim-nat-inv v p hp in
+    let b = prim-nat-inv w q hq in
+    let e = uleb-same a.0 b.0 r s (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Nat x) e.0 ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Int v w p q r s hp hq h =
+    let a = prim-int-inv v p hp in
+    let b = prim-int-inv w q hq in
+    let e = sleb-same a.0 b.0 r s (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Int x) e.0 ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Nat8 v w p q r s hp hq h =
+    let a = prim-Nat8-inv v p hp in
+    let b = prim-Nat8-inv w q hq in
+    let e = nat-same 1 a.0 b.0 r s a.3 b.3 (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Nat x) e.0 ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Nat16 v w p q r s hp hq h =
+    let a = prim-Nat16-inv v p hp in
+    let b = prim-Nat16-inv w q hq in
+    let e = nat-same 2 a.0 b.0 r s a.3 b.3 (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Nat x) e.0 ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Nat32 v w p q r s hp hq h =
+    let a = prim-Nat32-inv v p hp in
+    let b = prim-Nat32-inv w q hq in
+    let e = nat-same 4 a.0 b.0 r s a.3 b.3 (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Nat x) e.0 ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Nat64 v w p q r s hp hq h =
+    let a = prim-Nat64-inv v p hp in
+    let b = prim-Nat64-inv w q hq in
+    let e = nat-same 8 a.0 b.0 r s a.3 b.3 (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Nat x) e.0 ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Int8 v w p q r s hp hq h =
+    let a = prim-Int8-inv v p hp in
+    let b = prim-Int8-inv w q hq in
+    let e = le-same 1 (modulo a.0 (2 ^ 64)) (modulo b.0 (2 ^ 64)) r s (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Int x) (int-same8 a.0 b.0 a.3 b.3 e.0) ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Int16 v w p q r s hp hq h =
+    let a = prim-Int16-inv v p hp in
+    let b = prim-Int16-inv w q hq in
+    let e = le-same 2 (modulo a.0 (2 ^ 64)) (modulo b.0 (2 ^ 64)) r s (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Int x) (int-same16 a.0 b.0 a.3 b.3 e.0) ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Int32 v w p q r s hp hq h =
+    let a = prim-Int32-inv v p hp in
+    let b = prim-Int32-inv w q hq in
+    let e = le-same 4 (modulo a.0 (2 ^ 64)) (modulo b.0 (2 ^ 64)) r s (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Int x) (int-same32 a.0 b.0 a.3 b.3 e.0) ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same «Type».Int64 v w p q r s hp hq h =
+    let a = prim-Int64-inv v p hp in
+    let b = prim-Int64-inv w q hq in
+    let e = le-same 8 (modulo a.0 (2 ^ 64)) (modulo b.0 (2 ^ 64)) r s (rw (a.2, b.2) at h) in
+    (a.1 ∙ ap (λ x. Value.Int x) (int-same64 a.0 b.0 a.3 b.3 e.0) ∙ sym b.1, e.1, λ t. rw a.1 refl)
+prim-same t v w p q r s hp hq h = absurd (cc hp)
+
+-- What `enc_value` writes for a text, a blob or a principal: its count, then its bytes, which `as_bytes` gives. The
+-- other getters give nothing.
+abbrev Counted : Values → Value → List ℕ → Type 0
+Counted a v x =
+    (p : List ℕ) × (bytes_of a (Some v) ≡ Some p) × (x ≡ uleb (length p) ++ p)
+    × (bool_of (Some v) ≡ None) × (nat_of (Some v) ≡ None) × (int_of (Some v) ≡ None)
+
+counted-same : (a b : Values) (v w : Value) (x y r s : List ℕ) → Counted a v x → Counted b w y → x ++ r ≡ y ++ s
+  → (p : List ℕ) × (bytes_of a (Some v) ≡ Some p) × (bytes_of b (Some w) ≡ Some p) × (r ≡ s)
+counted-same a b v w x y r s cv cw h =
+    let p = cv.0 in
+    let q = cw.0 in
+    let h2 : uleb (length p) ++ (p ++ r) ≡ uleb (length q) ++ (q ++ s) =
+      sym (append_assoc (uleb (length p)) p r) ∙ ap (λ z. z ++ r) (sym cv.2) ∙ h ∙ ap (λ z. z ++ s) cw.2
+        ∙ append_assoc (uleb (length q)) q s in
+    let c = uleb-same (length p) (length q) (p ++ r) (q ++ s) h2 in
+    let d = cut-same p q r s c.0 c.1 in
+    (p, cv.1, cw.1 ∙ ap (λ z. Some z) (sym d.0), d.1)
+
+-- The type of a primitive's shape.
+type-of : {s t : «Type»} → ◌≡◌ {A = Result Shape Error} (Ok (Shape.Primitive s)) (Ok (Shape.Primitive t)) → s ≡ t
+type-of h = cc h
+
+vec-of : {s t : «Type»} → ◌≡◌ {A = Result Shape Error} (Ok (Shape.Vec s)) (Ok (Shape.Vec t)) → s ≡ t
+vec-of h = cc h
+
+principal-inv : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (a : Values) (n : ℕ) (v : Value) (x : List ℕ) (c : ℕ)
+  → enc_value e types a n (Ok (Shape.Primitive «Type».Principal)) (Some v) ≡ Some (x, c)
+  → (y : List ℕ) × (x ≡ 1 ∷ y) × Counted a v y
+principal-inv e types a n v x c h =
+    elim (matches e types a n (Ok (Shape.Primitive «Type».Principal)) v (x, c) h) [
+      inl p ↦ 
+        let k = enc-principal e types a n p.0 p.1 x c (rw p.3 at h) in
+        (uleb p.1 ++ k.0, k.2, (k.0, rw p.3 k.1, rw k.3 refl, rw p.3 refl, rw p.3 refl, rw p.3 refl))
+    | inr (inl p) ↦ absurd (cc (p.2))
+    | inr (inr (inl p)) ↦ absurd (cc (p.1))
+    | inr (inr (inr (inl p))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inl p)))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inl p))))) ↦ absurd (cc (rw (← type-of p.2) at p.3))
+    | inr (inr (inr (inr (inr (inr (inl p)))))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inr (inr (inl p))))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl p)))))))) ↦ absurd (cc (p.3))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr p)))))))) ↦ absurd (cc (p.1))
+    ]
+
+text-inv : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (a : Values) (n : ℕ) (v : Value) (x : List ℕ) (c : ℕ)
+  → enc_value e types a n (Ok (Shape.Primitive «Type».Text)) (Some v) ≡ Some (x, c) → Counted a v x
+text-inv e types a n v x c h =
+    elim (matches e types a n (Ok (Shape.Primitive «Type».Text)) v (x, c) h) [
+      inl p ↦ absurd (cc (p.2))
+    | inr (inl p) ↦ absurd (cc (p.2))
+    | inr (inr (inl p)) ↦ absurd (cc (p.1))
+    | inr (inr (inr (inl p))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inl p)))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inl p))))) ↦ absurd (cc (rw (← type-of p.2) at p.3))
+    | inr (inr (inr (inr (inr (inr (inl p)))))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inr (inr (inl p))))))) ↦ 
+        let k = enc-text e types a n p.0 p.1 x c (rw p.3 at h) in
+        (k.0, rw p.3 k.1, rw k.3 k.2, rw p.3 refl, rw p.3 refl, rw p.3 refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl p)))))))) ↦ absurd (cc (p.3))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr p)))))))) ↦ absurd (cc (p.1))
+    ]
+
+-- A blob, or a list of anything but `nat8`.
+abbrev Listed : («Type» → ℕ → Option (List ℕ × ℕ)) → Values → ℕ → «Type» → Value → List ℕ → Type 0
+Listed e a n inner v x =
+    (first : ℕ) × (count : ℕ) × (v ≡ Value.List first count) × (inner ≡ «Type».Nat8 → ⊥) × (y : List ℕ) × (d : ℕ)
+    × (enc_items e a inner n 0 count ≡ Some (y, d)) × (x ≡ uleb count ++ y)
+
+vec-inv : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (a : Values) (n : ℕ) (inner : «Type») (v : Value) (x : List ℕ) (c : ℕ)
+  → enc_value e types a n (Ok (Shape.Vec inner)) (Some v) ≡ Some (x, c)
+  → ((inner ≡ «Type».Nat8) × Counted a v x) ⊎ Listed e a n inner v x
+vec-inv e types a n inner v x c h =
+    elim (matches e types a n (Ok (Shape.Vec inner)) v (x, c) h) [
+      inl p ↦ absurd (cc (p.2))
+    | inr (inl p) ↦ 
+        let q : inner ≡ «Type».Nat8 = vec-of p.2 in
+        let k = enc-blob e types a n p.0 p.1 x c (rw (q, p.3) at h) in
+        inl (q, (k.0, rw p.3 k.1, rw k.3 k.2, rw p.3 refl, rw p.3 refl, rw p.3 refl))
+    | inr (inr (inl p)) ↦ absurd (cc (p.1))
+    | inr (inr (inr (inl p))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inl p)))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inl p))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inl p)))))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inr (inr (inl p))))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl p)))))))) ↦ 
+        let k = enc-list e types a n inner p.1 p.2 x c (rw p.4 at h) in
+        inr (p.1, p.2, p.4, k.0, k.1, k.2, k.3, k.4)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr p)))))))) ↦ absurd (cc (p.1))
+    ]
+
+opt-inv : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (a : Values) (n : ℕ) (inner : «Type») (v : Value) (x : List ℕ) (c : ℕ)
+  → enc_value e types a n (Ok (Shape.Opt inner)) (Some v) ≡ Some (x, c)
+  → ((v ≡ Value.Absent) × (x ≡ [ 0 ]))
+    ⊎ ((i : ℕ) × (v ≡ Value.Present i) × (y : List ℕ) × (d : ℕ) × (e inner i ≡ Some (y, d)) × (x ≡ 1 ∷ y))
+opt-inv e types a n inner v x c h =
+    elim (matches e types a n (Ok (Shape.Opt inner)) v (x, c) h) [
+      inl p ↦ absurd (cc (p.2))
+    | inr (inl p) ↦ absurd (cc (p.2))
+    | inr (inr (inl p)) ↦ inl (p.2, enc-absent e types a n inner x c (rw p.2 at h))
+    | inr (inr (inr (inl p))) ↦ 
+        let k = enc-present e types a n inner p.1 x c (rw p.3 at h) in
+        inr (p.1, p.3, k.0, k.1, k.2, k.3)
+    | inr (inr (inr (inr (inl p)))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inl p))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inl p)))))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inr (inr (inl p))))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl p)))))))) ↦ absurd (cc (p.3))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr p)))))))) ↦ absurd (cc (p.1))
+    ]
+
+record-inv : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (a : Values) (n : ℕ) (first count : ℕ) (v : Value) (x : List ℕ) (c : ℕ)
+  → enc_value e types a n (Ok (Shape.Record first count)) (Some v) ≡ Some (x, c)
+  → (i : ℕ) × (v ≡ Value.Record i count) × (d : ℕ) × (enc_rest e types a n first 0 count ≡ Some (x, d))
+record-inv e types a n first count v x c h =
+    elim (matches e types a n (Ok (Shape.Record first count)) v (x, c) h) [
+      inl p ↦ absurd (cc (p.2))
+    | inr (inl p) ↦ absurd (cc (p.2))
+    | inr (inr (inl p)) ↦ absurd (cc (p.1))
+    | inr (inr (inr (inl p))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inl p)))) ↦ 
+        let k = enc-record e types a n first count p.2 p.3 x c (rw p.5 at h) in
+        (p.2, rw (p.5, k.0) refl, k.2, rw k.4 k.3)
+    | inr (inr (inr (inr (inr (inl p))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inl p)))))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inr (inr (inl p))))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl p)))))))) ↦ absurd (cc (p.3))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr p)))))))) ↦ absurd (cc (p.1))
+    ]
+
+variant-inv : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (a : Values) (n : ℕ) (first count : ℕ) (v : Value) (x : List ℕ) (c : ℕ)
+  → enc_value e types a n (Ok (Shape.Variant first count)) (Some v) ≡ Some (x, c)
+  → (k : ℕ) × (i : ℕ) × (v ≡ Value.Variant k i) × (f : Field) × (field_at types first k ≡ Ok f) × (y : List ℕ) × (d : ℕ)
+    × (e f.ty i ≡ Some (y, d)) × (x ≡ uleb k ++ y)
+variant-inv e types a n first count v x c h =
+    elim (matches e types a n (Ok (Shape.Variant first count)) v (x, c) h) [
+      inl p ↦ absurd (cc (p.2))
+    | inr (inl p) ↦ absurd (cc (p.2))
+    | inr (inr (inl p)) ↦ absurd (cc (p.1))
+    | inr (inr (inr (inl p))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inl p)))) ↦ absurd (cc (p.4))
+    | inr (inr (inr (inr (inr (inl p))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inl p)))))) ↦ 
+        let k = enc-variant e types a n first count p.2 p.3 x c (rw p.5 at h) in
+        (p.2, p.3, p.5, k.1, k.2, k.3, k.4, k.5, k.6)
+    | inr (inr (inr (inr (inr (inr (inr (inl p))))))) ↦ absurd (cc (p.2))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl p)))))))) ↦ absurd (cc (p.3))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr p)))))))) ↦ absurd (cc (p.1))
+    ]
+
+-- What the levels below give: two nodes whose bytes agree, with more after each, are related, and so is what follows.
+abbrev Below : («Type» → ℕ → Option (List ℕ × ℕ)) → («Type» → ℕ → Option (List ℕ × ℕ))
+    → («Type» → ℕ → ℕ → Type 0) → Type 0
+Below ea eb rel =
+    (t : «Type») (i j : ℕ) (x y r s : List ℕ) (c d : ℕ) → ea t i ≡ Some (x, c) → eb t j ≡ Some (y, d)
+      → x ++ r ≡ y ++ s → (r ≡ s) × rel t i j
+
+-- The items of two lists, from the `k`-th on.
+items-same : (ea eb : «Type» → ℕ → Option (List ℕ × ℕ)) (rel : «Type» → ℕ → ℕ → Type 0) → Below ea eb rel
+  → (inner : «Type») (a b : Values) (n m k left : ℕ) (x y r s : List ℕ) (c d : ℕ)
+  → enc_items ea a inner n k left ≡ Some (x, c) → enc_items eb b inner m k left ≡ Some (y, d) → x ++ r ≡ y ++ s
+  → (r ≡ s) × ((q : ℕ) → k ≤ q → q < k + left
+      → (i : ℕ) × (j : ℕ) × (item_of a (node_at a n) q ≡ Some i) × (item_of b (node_at b m) q ≡ Some j) × rel inner i j)
+items-same ea eb rel ih inner a b n m k zero x y r s c d hx hy h =
+    let xe = (enc_items-zero ea a inner n k 0 x c refl hx).0 in
+    let ye = (enc_items-zero eb b inner m k 0 y d refl hy).0 in
+    (rw (xe, ye) at h, λ q p1 p2. absurd (omega (p1, p2)))
+items-same ea eb rel ih inner a b n m k (suc left) x y r s c d hx hy h =
+    go (λ x1 y1 c1 d1. items-same ea eb rel ih inner a b n m (suc k) left x1 y1 r s c1 d1)
+      (item_of a (node_at a n) k) (item_of b (node_at b m) k) refl refl
+  where
+    Goal : Type 0
+    Goal = (r ≡ s) × ((q : ℕ) → k ≤ q → q < k + suc left
+      → (i : ℕ) × (j : ℕ) × (item_of a (node_at a n) q ≡ Some i) × (item_of b (node_at b m) q ≡ Some j) × rel inner i j)
+    go : ((x1 y1 : List ℕ) (c1 d1 : ℕ) → enc_items ea a inner n (suc k) left ≡ Some (x1, c1)
+          → enc_items eb b inner m (suc k) left ≡ Some (y1, d1) → x1 ++ r ≡ y1 ++ s
+          → (r ≡ s) × ((q : ℕ) → suc k ≤ q → q < suc k + left
+              → (i : ℕ) × (j : ℕ) × (item_of a (node_at a n) q ≡ Some i) × (item_of b (node_at b m) q ≡ Some j)
+                × rel inner i j))
+      → (o p : Option ℕ) → item_of a (node_at a n) k ≡ o → item_of b (node_at b m) k ≡ p → Goal
+    go rec None p oe pe = absurd (cc (rw oe at hx))
+    go rec (Some i) None oe pe = absurd (cc (rw pe at hy))
+    go rec (Some i) (Some j) oe pe =
+        let u = enc_items-step ea a inner n k left x c i oe hx in
+        let v = enc_items-step eb b inner m k left y d j pe hy in
+        let h2 : u.0 ++ (u.2 ++ r) ≡ v.0 ++ (v.2 ++ s) =
+          sym (append_assoc u.0 u.2 r) ∙ ap (λ z. z ++ r) (sym u.6) ∙ h ∙ ap (λ z. z ++ s) v.6 ∙ append_assoc v.0 v.2 s in
+        let one = ih inner i j u.0 v.0 (u.2 ++ r) (v.2 ++ s) u.1 v.1 u.4 v.4 h2 in
+        let more = rec u.2 v.2 u.3 v.3 u.5 v.5 one.0 in
+        (more.0, λ q p1 p2. elim (dec_lt k q) [
+            yes l ↦ more.1 q (omega (l)) (omega (p2))
+          | no l ↦ let qk : q ≡ k = omega (p1, l) in (i, j, rw qk oe, rw qk pe, one.1)
+          ])
+
+-- The fields of two records, from the `k`-th on.
+rest-same : (ea eb : «Type» → ℕ → Option (List ℕ × ℕ)) (rel : «Type» → ℕ → ℕ → Type 0) → Below ea eb rel
+  → (types : Types) (a b : Values) (n m first k left : ℕ) (x y r s : List ℕ) (c d : ℕ)
+  → enc_rest ea types a n first k left ≡ Some (x, c) → enc_rest eb types b m first k left ≡ Some (y, d)
+  → x ++ r ≡ y ++ s
+  → (r ≡ s) × ((q : ℕ) → k ≤ q → q < k + left
+      → (f : Field) × (i : ℕ) × (j : ℕ) × (field_at types first q ≡ Ok f) × (item_of a (node_at a n) q ≡ Some i)
+        × (item_of b (node_at b m) q ≡ Some j) × rel f.ty i j)
+rest-same ea eb rel ih types a b n m first k zero x y r s c d hx hy h =
+    let xe = enc_rest-zero ea types a n first k 0 x c refl hx in
+    let ye = enc_rest-zero eb types b m first k 0 y d refl hy in
+    (rw (xe, ye) at h, λ q p1 p2. absurd (omega (p1, p2)))
+rest-same ea eb rel ih types a b n m first k (suc left) x y r s c d hx hy h =
+    go (λ x1 y1 c1 d1. rest-same ea eb rel ih types a b n m first (suc k) left x1 y1 r s c1 d1)
+      (field_at types first k) (item_of a (node_at a n) k) (item_of b (node_at b m) k) refl refl refl
+  where
+    Goal : Type 0
+    Goal = (r ≡ s) × ((q : ℕ) → k ≤ q → q < k + suc left
+      → (f : Field) × (i : ℕ) × (j : ℕ) × (field_at types first q ≡ Ok f) × (item_of a (node_at a n) q ≡ Some i)
+        × (item_of b (node_at b m) q ≡ Some j) × rel f.ty i j)
+    go : ((x1 y1 : List ℕ) (c1 d1 : ℕ) → enc_rest ea types a n first (suc k) left ≡ Some (x1, c1)
+          → enc_rest eb types b m first (suc k) left ≡ Some (y1, d1) → x1 ++ r ≡ y1 ++ s
+          → (r ≡ s) × ((q : ℕ) → suc k ≤ q → q < suc k + left
+              → (f : Field) × (i : ℕ) × (j : ℕ) × (field_at types first q ≡ Ok f)
+                × (item_of a (node_at a n) q ≡ Some i) × (item_of b (node_at b m) q ≡ Some j) × rel f.ty i j))
+      → (g : Result Field Error) (o p : Option ℕ) → field_at types first k ≡ g → item_of a (node_at a n) k ≡ o
+      → item_of b (node_at b m) k ≡ p → Goal
+    go rec (Err z) o p ge oe pe = absurd (cc (rw ge at hx))
+    go rec (Ok f) None p ge oe pe = absurd (cc (rw (ge, oe) at hx))
+    go rec (Ok f) (Some i) None ge oe pe = absurd (cc (rw (ge, pe) at hy))
+    go rec (Ok f) (Some i) (Some j) ge oe pe =
+        let u = enc_rest-step ea types a n first k left x c f i ge oe hx in
+        let v = enc_rest-step eb types b m first k left y d f j ge pe hy in
+        let h2 : u.0 ++ (u.2 ++ r) ≡ v.0 ++ (v.2 ++ s) =
+          sym (append_assoc u.0 u.2 r) ∙ ap (λ z. z ++ r) (sym u.6) ∙ h ∙ ap (λ z. z ++ s) v.6 ∙ append_assoc v.0 v.2 s in
+        let one = ih f.ty i j u.0 v.0 (u.2 ++ r) (v.2 ++ s) u.1 v.1 u.4 v.4 h2 in
+        let more = rec u.2 v.2 u.3 v.3 u.5 v.5 one.0 in
+        (more.0, λ q p1 p2. elim (dec_lt k q) [
+            yes l ↦ more.1 q (omega (l)) (omega (p2))
+          | no l ↦ let qk : q ≡ k = omega (p1, l) in (f, i, j, rw qk ge, rw qk oe, rw qk pe, one.1)
+          ])
+
+plain-same : (a b : Values) (t : «Type») (v w : Value) (p q r s : List ℕ)
+  → prim_bytes t v ≡ Some p → prim_bytes t w ≡ Some q → p ++ r ≡ q ++ s
+  → (r ≡ s) × ((bool_of (Some v) ≡ bool_of (Some w)) × (nat_of (Some v) ≡ nat_of (Some w))
+      × (int_of (Some v) ≡ int_of (Some w)) × (bytes_of a (Some v) ≡ bytes_of b (Some w)))
+plain-same a b t v w p q r s hp hq h =
+    let k = prim-same t v w p q r s hp hq h in
+    (k.1, (ap (λ z. bool_of (Some z)) k.0, ap (λ z. nat_of (Some z)) k.0, ap (λ z. int_of (Some z)) k.0,
+      k.2 a ∙ sym (k.2 b) ∙ ap (λ z. bytes_of b (Some z)) k.0))
+
+-- One level: two nodes of one shape, whose bytes agree with more after each.
+parts-same : (ea eb : «Type» → ℕ → Option (List ℕ × ℕ)) (rel : «Type» → ℕ → ℕ → Type 0) → Below ea eb rel
+  → (types : Types) (a b : Values) (n m : ℕ) (sh : Result Shape Error) (v w : Value) (x y r s : List ℕ) (c d : ℕ)
+  → node_at a n ≡ Some v → node_at b m ≡ Some w
+  → enc_value ea types a n sh (Some v) ≡ Some (x, c) → enc_value eb types b m sh (Some w) ≡ Some (y, d)
+  → x ++ r ≡ y ++ s → (r ≡ s) × SameParts rel types a (Some v) b (Some w) sh
+parts-same ea eb rel ih types a b n m (Err e) v w x y r s c d nv nw hx hy h = absurd (cc hx)
+parts-same ea eb rel ih types a b n m (Ok (Shape.Foreign kind)) v w x y r s c d nv nw hx hy h = absurd (cc hx)
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Principal)) v w x y r s c d nv nw hx hy h =
+    let u = principal-inv ea types a n v x c hx in
+    let z = principal-inv eb types b m w y d hy in
+    let h2 : 1 ∷ (u.0 ++ r) ≡ 1 ∷ (z.0 ++ s) = rw (u.1, z.1) at h in
+    let k = counted-same a b v w u.0 z.0 r s u.2 z.2 (tail-same _ _ _ _ h2) in
+    (k.3, (u.2.3 ∙ sym z.2.3, u.2.4 ∙ sym z.2.4, u.2.5 ∙ sym z.2.5, k.1 ∙ sym k.2))
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Text)) v w x y r s c d nv nw hx hy h =
+    let u = text-inv ea types a n v x c hx in
+    let z = text-inv eb types b m w y d hy in
+    let k = counted-same a b v w x y r s u z h in
+    (k.3, (u.3 ∙ sym z.3, u.4 ∙ sym z.4, u.5 ∙ sym z.5, k.1 ∙ sym k.2))
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Reserved)) v w x y r s c d nv nw hx hy h =
+    let xe : x ≡ [] = sym (ap (λ o. elim o [ None ↦ [] | Some z ↦ z.0 ]) hx) in
+    let ye : y ≡ [] = sym (ap (λ o. elim o [ None ↦ [] | Some z ↦ z.0 ]) hy) in
+    (rw (xe, ye) at h, tt)
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Null)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Null v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Null w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Null v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Bool)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Bool v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Bool w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Bool v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Nat)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Nat v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Nat w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Nat v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Int)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Int v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Int w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Int v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Nat8)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Nat8 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Nat8 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Nat8 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Nat16)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Nat16 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Nat16 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Nat16 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Nat32)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Nat32 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Nat32 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Nat32 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Nat64)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Nat64 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Nat64 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Nat64 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Int8)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Int8 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Int8 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Int8 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Int16)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Int16 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Int16 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Int16 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Int32)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Int32 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Int32 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Int32 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Int64)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Int64 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Int64 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Int64 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Float32)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Float32 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Float32 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Float32 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Float64)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Float64 v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Float64 w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Float64 v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive «Type».Empty)) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n «Type».Empty v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in
+    let z = prim-back eb types b m «Type».Empty w y d (λ e. cc e) (λ e. cc e) (λ e. cc e) hy in
+    plain-same a b «Type».Empty v w x y r s u.0 z.0 h
+parts-same ea eb rel ih types a b n m (Ok (Shape.Primitive («Type».At i))) v w x y r s c d nv nw hx hy h =
+    let u = prim-back ea types a n («Type».At i) v x c (λ e. cc e) (λ e. cc e) (λ e. cc e) hx in absurd (cc u.0)
+parts-same ea eb rel ih types a b n m (Ok (Shape.Opt inner)) v w x y r s c d nv nw hx hy h =
+    elim (opt-inv ea types a n inner v x c hx) [
+      inl p ↦ elim (opt-inv eb types b m inner w y d hy) [
+          inl q ↦
+            let h2 : 0 ∷ r ≡ 0 ∷ s = rw (p.1, q.1) at h in
+            (tail-same _ _ _ _ h2, inl (rw p.0 refl, rw q.0 refl))
+        | inr q ↦
+            let h2 : 0 ∷ r ≡ 1 ∷ (q.2 ++ s) = rw (p.1, q.5) at h in
+            absurd (omega (head-same _ _ _ _ h2))
+        ]
+    | inr p ↦ elim (opt-inv eb types b m inner w y d hy) [
+          inl q ↦
+            let h2 : 1 ∷ (p.2 ++ r) ≡ 0 ∷ s = rw (p.5, q.1) at h in
+            absurd (omega (head-same _ _ _ _ h2))
+        | inr q ↦
+            let h2 : 1 ∷ (p.2 ++ r) ≡ 1 ∷ (q.2 ++ s) = rw (p.5, q.5) at h in
+            let k = ih inner p.0 q.0 p.2 q.2 r s p.3 q.3 p.4 q.4 (tail-same _ _ _ _ h2) in
+            (k.0, inr (p.0, q.0, rw p.1 refl, rw q.1 refl, k.1))
+        ]
+    ]
+parts-same ea eb rel ih types a b n m (Ok (Shape.Vec inner)) v w x y r s c d nv nw hx hy h =
+    elim (vec-inv ea types a n inner v x c hx) [
+      inl p ↦ elim (vec-inv eb types b m inner w y d hy) [
+          inl q ↦ let k = counted-same a b v w x y r s p.1 q.1 h in (k.3, inl (k.0, k.1, k.2))
+        | inr q ↦ absurd (q.3 p.0)
+        ]
+    | inr p ↦ elim (vec-inv eb types b m inner w y d hy) [
+          inl q ↦ absurd (p.3 q.0)
+        | inr q ↦
+            let h2 : uleb p.1 ++ (p.4 ++ r) ≡ uleb q.1 ++ (q.4 ++ s) =
+              sym (append_assoc (uleb p.1) p.4 r) ∙ ap (λ z. z ++ r) (sym p.7) ∙ h ∙ ap (λ z. z ++ s) q.7
+                ∙ append_assoc (uleb q.1) q.4 s in
+            let k = uleb-same p.1 q.1 (p.4 ++ r) (q.4 ++ s) h2 in
+            let qi : enc_items eb b inner m 0 p.1 ≡ Some (q.4, q.5) = rw k.0 q.6 in
+            let g = items-same ea eb rel ih inner a b n m 0 p.1 p.4 q.4 r s p.5 q.5 p.6 qi k.1 in
+            let every : (e : ℕ) → e < p.1
+                → (i : ℕ) × (j : ℕ) × (item_of a (Some v) e ≡ Some i) × (item_of b (Some w) e ≡ Some j) × rel inner i j =
+              λ e lt. rw (nv, nw) at (g.1 e (omega) (omega (lt))) in
+            (g.0, inr (p.1, rw p.2 refl, rw (q.2, k.0) refl, every))
+        ]
+    ]
+parts-same ea eb rel ih types a b n m (Ok (Shape.Record first count)) v w x y r s c d nv nw hx hy h =
+    let p = record-inv ea types a n first count v x c hx in
+    let q = record-inv eb types b m first count w y d hy in
+    let g = rest-same ea eb rel ih types a b n m first 0 count x y r s p.2 q.2 p.3 q.3 h in
+    let every : (e : ℕ) → e < count
+        → (f : Field) × (i : ℕ) × (j : ℕ) × (field_at types first e ≡ Ok f) × (item_of a (Some v) e ≡ Some i)
+          × (item_of b (Some w) e ≡ Some j) × rel f.ty i j =
+      λ e lt. rw (nv, nw) at (g.1 e (omega) (omega (lt))) in
+    (g.0, (rw p.1 refl, rw q.1 refl, every))
+parts-same ea eb rel ih types a b n m (Ok (Shape.Variant first count)) v w x y r s c d nv nw hx hy h =
+    let p = variant-inv ea types a n first count v x c hx in
+    let q = variant-inv eb types b m first count w y d hy in
+    let h2 : uleb p.0 ++ (p.5 ++ r) ≡ uleb q.0 ++ (q.5 ++ s) =
+      sym (append_assoc (uleb p.0) p.5 r) ∙ ap (λ z. z ++ r) (sym p.8) ∙ h ∙ ap (λ z. z ++ s) q.8
+        ∙ append_assoc (uleb q.0) q.5 s in
+    let k = uleb-same p.0 q.0 (p.5 ++ r) (q.5 ++ s) h2 in
+    let fe : p.3 ≡ q.3 = cc (sym p.4 ∙ ap (λ z. field_at types first z) k.0 ∙ q.4) in
+    let qe : eb p.3.ty q.1 ≡ Some (q.5, q.6) = rw fe q.7 in
+    let g = ih p.3.ty p.1 q.1 p.5 q.5 r s p.6 q.6 p.7 qe k.1 in
+    (g.0, (p.0, p.3, p.1, q.1, p.4, rw p.2 refl, rw (q.2, k.0) refl, g.1))
+
+-- Two values of one type written as the same bytes, whatever follows each, are the same through the getters, down to
+-- their last parts; and what follows is the same.
+pub enc-same : (fuel : ℕ) (types : Types) (ty : «Type») (a b : Values) (n m : ℕ) (x y r s : List ℕ) (c d : ℕ)
+  → enc fuel types ty a n ≡ Some (x, c) → enc fuel types ty b m ≡ Some (y, d) → x ++ r ≡ y ++ s
+  → (r ≡ s) × Same fuel types ty a n b m
+enc-same zero types ty a b n m x y r s c d hx hy h = absurd (cc hx)
+enc-same (suc fuel) types ty a b n m x y r s c d hx hy h =
+    let ea : «Type» → ℕ → Option (List ℕ × ℕ) = λ t i. enc fuel types t a i in
+    let eb : «Type» → ℕ → Option (List ℕ × ℕ) = λ t i. enc fuel types t b i in
+    let u = matches-opt ea types a n (shape types ty) (node_at a n) (x, c) hx in
+    let z = matches-opt eb types b m (shape types ty) (node_at b m) (y, d) hy in
+    let g = parts-same ea eb (λ t i j. Same fuel types t a i b j)
+      (λ t i j x1 y1 r1 s1 c1 d1. enc-same fuel types t a b i j x1 y1 r1 s1 c1 d1)
+      types a b n m (shape types ty) u.0 z.0 x y r s c d u.1 z.1 (rw u.1 at hx) (rw z.1 at hy) h in
+    (g.0, rw (u.1, z.1) g.1)
+
+-- A message's arguments, from the `k`-th on.
+pub args-same : (types : Types) (args : List «Type») (a b : Values) (ns ms : List ℕ) (k left : ℕ) (x y r s : List ℕ)
+    (c d : ℕ)
+  → args_from types args a ns k left ≡ Some (x, c) → args_from types args b ms k left ≡ Some (y, d) → x ++ r ≡ y ++ s
+  → (q : ℕ) → k ≤ q → q < k + left
+  → (t : «Type») × (n : ℕ) × (m : ℕ) × (get_elem? args q ≡ Some t) × (get_elem? ns q ≡ Some n)
+    × (get_elem? ms q ≡ Some m) × Same 65 types t a n b m
+args-same types args a b ns ms k zero x y r s c d hx hy h q p1 p2 = absurd (omega (p1, p2))
+args-same types args a b ns ms k (suc left) x y r s c d hx hy h q p1 p2 =
+    go (λ x1 y1 c1 d1 u v w l. args-same types args a b ns ms (suc k) left x1 y1 r s c1 d1 u v w q l (omega (p2)))
+      (get_elem? args k) (get_elem? ns k) (get_elem? ms k) refl refl refl
+  where
+    Goal : Type 0
+    Goal = (t : «Type») × (n : ℕ) × (m : ℕ) × (get_elem? args q ≡ Some t) × (get_elem? ns q ≡ Some n)
+      × (get_elem? ms q ≡ Some m) × Same 65 types t a n b m
+    go : ((x1 y1 : List ℕ) (c1 d1 : ℕ) → args_from types args a ns (suc k) left ≡ Some (x1, c1)
+          → args_from types args b ms (suc k) left ≡ Some (y1, d1) → x1 ++ r ≡ y1 ++ s → suc k ≤ q → Goal)
+      → (f : Option «Type») (o p : Option ℕ) → get_elem? args k ≡ f → get_elem? ns k ≡ o → get_elem? ms k ≡ p → Goal
+    go rec None o p fe oe pe = absurd (cc (rw fe at hx))
+    go rec (Some t) None p fe oe pe = absurd (cc (rw (fe, oe) at hx))
+    go rec (Some t) (Some n) None fe oe pe = absurd (cc (rw (fe, pe) at hy))
+    go rec (Some t) (Some n) (Some m) fe oe pe =
+        let u = join-some (enc 65 types t a n) (args_from types args a ns (suc k) left) x c (rw (fe, oe) at hx) in
+        let v = join-some (enc 65 types t b m) (args_from types args b ms (suc k) left) y d (rw (fe, pe) at hy) in
+        let h2 : u.0 ++ (u.2 ++ r) ≡ v.0 ++ (v.2 ++ s) =
+          sym (append_assoc u.0 u.2 r) ∙ ap (λ z. z ++ r) (sym u.6) ∙ h ∙ ap (λ z. z ++ s) v.6 ∙ append_assoc v.0 v.2 s in
+        let one = enc-same 65 types t a b n m u.0 v.0 (u.2 ++ r) (v.2 ++ s) u.1 v.1 u.4 v.4 h2 in
+        elim (dec_lt k q) [
+          yes l ↦ rec u.2 v.2 u.3 v.3 u.5 v.5 one.0 (omega (l))
+        | no l ↦ let qk : q ≡ k = omega (p1, l) in (t, n, m, rw qk fe, rw qk oe, rw qk pe, one.1)
+        ]
+
+-- ---- `record_named`: slots filled by name
+
+same-or : (a b : ℕ) → (a ≡ b) ⊎ (a ≡ b → ⊥)
+same-or a b = elim (dec_lt a b) [
+    yes l ↦ inr (λ e. omega (l, e))
+  | no l ↦ elim (dec_lt b a) [ yes m ↦ inr (λ e. omega (m, e)) | no m ↦ inl (omega (l, m)) ]
+  ]
+
+-- A rising list of ids has each once.
+place-same : (types : Types) (first count i j : ℕ) (f g : Field) → Increasing types first count → i < count → j < count
+  → field_at types first i ≡ Ok f → field_at types first j ≡ Ok g → f.id ≡ g.id → i ≡ j
+place-same types first count i j f g inc li lj fi gj e = elim (dec_lt i j) [
+    yes a ↦ absurd (omega (inc i j f g a lj fi gj, e))
+  | no a ↦ elim (dec_lt j i) [
+        yes b ↦ absurd (omega (inc j i g f b li gj fi, e))
+      | no b ↦ omega (a, b)
+      ]
+  ]
+
+-- One more entry's node, in its field's slot.
+pub filled-set : {A : Type 0} (entries : List A) (id value : A → ℕ) (types : Types) (first count j : ℕ) (p : A) (at : ℕ)
+    (f : Field) (slots : List ℕ)
+  → Fills entries id value types first count → get_elem? entries j ≡ Some p → at < count
+  → field_at types first at ≡ Ok f → id p ≡ f.id → length slots ≡ count
+  → Filled entries id value types first count j slots
+  → Filled entries id value types first count (suc j) (set slots at (value p))
+filled-set entries id value types first count j p at f slots fills pe la fe ie len old i k q g li lk qe ge je =
+    elim (dec_lt i j) [
+      yes a ↦ elim (same-or k at) [
+          inl b ↦
+            let gf : g ≡ f = cc (sym ge ∙ ap (λ z. field_at types first z) b ∙ fe) in
+            let same = fills.2 i j q p qe pe (je ∙ ap (λ z. z.id) gf ∙ sym ie) in
+            absurd (omega (same, a))
+        | inr b ↦ get-set-other slots at k (value p) (λ e. b (sym e)) ∙ old i k q g a lk qe ge je
+        ]
+    | no a ↦
+        let ij : i ≡ j = omega (li, a) in
+        let qp : q ≡ p = cc (sym qe ∙ ap (λ z. get_elem? entries z) ij ∙ pe) in
+        let ka = place-same types first count k at g f fills.0 lk la ge fe (sym je ∙ ap id qp ∙ ie) in
+        rw (ka, qp) (get-set-same slots at (value p) (omega (la, len)))
+    ]
+
+-- Once every entry is in, each slot holds a node, not the mark of an empty one.
+pub filled-all : {A : Type 0} (entries : List A) (id value : A → ℕ) (types : Types) (first count : ℕ) (slots : List ℕ)
+  → Fills entries id value types first count → Filled entries id value types first count (length entries) slots
+  → (k : ℕ) → k < count → (v : ℕ) × (get_elem? slots k ≡ Some v) × (v < 18446744073709551615)
+filled-all entries id value types first count slots fills full k lt =
+    let e = fills.3 k lt in
+    (value e.1, full e.0 k e.1 e.2 (get-lt entries e.0 e.1 e.3) lt e.3 e.4 e.5, (fills.1 e.0 e.1 e.3).0)

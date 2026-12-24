@@ -1,0 +1,67 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+trait Area {
+    fn area(&self) -> u32;
+}
+
+trait Shape: Area {
+    fn sides(&self) -> u32;
+
+    fn score(&self) -> u32 {
+        self.area() + self.sides()
+    }
+}
+
+#[derive(Drop)]
+struct Sq(u32);
+
+#[derive(Drop)]
+struct Tri(u32, u32);
+
+impl Area for Sq {
+    fn area(&self) -> u32 {
+        self.0 * self.0
+    }
+}
+
+impl Shape for Sq {
+    fn sides(&self) -> u32 {
+        4
+    }
+}
+
+impl Area for Tri {
+    fn area(&self) -> u32 {
+        self.0 * self.1 / 2
+    }
+}
+
+impl Shape for Tri {
+    fn sides(&self) -> u32 {
+        3
+    }
+
+    fn score(&self) -> u32 {
+        100
+    }
+}
+
+fn area_of<T: Area>(x: &T) -> u32 {
+    x.area()
+}
+
+// Has only the witness of `T: Shape`, so the witness of `T: Area` that it passes on is a `Part` of it.
+fn total<T: Shape>(xs: &[T]) -> u32 {
+    let mut s = 0;
+    for x in xs.iter() {
+        s += x.score() + area_of(x);
+    }
+    s
+}
+
+fn main() -> u8 {
+    let a = [Sq(2), Sq(3)];
+    let b = [Tri(4, 3)];
+    (total(&a) + total(&b)) as u8
+}

@@ -1,0 +1,21 @@
+ok 7: install w kept -
+FAILED 9: status w module kept_b got the module HASH, and kept_b is HASH
+FAILED 10: status w module handmade got the module HASH, and handmade is HASH
+FAILED 11: status nobody module kept got no canister nobody
+FAILED 12: status w kept got a line that is no case
+FAILED 13: status w got a line that is no case
+FAILED 15: upgrade w kept_b - got not upgraded: Missing upgrade option: Enhanced orthogonal persistence requires the `wasm_memory_persistence` upgrade option.
+FAILED 16: upgrade w kept_b - skip_pre_upgrade got not upgraded: Missing upgrade option: Enhanced orthogonal persistence requires the `wasm_memory_persistence` upgrade option.
+FAILED 17: upgrade w handmade - keep got not upgraded: Invalid upgrade option: The `wasm_memory_persistence: opt Keep` upgrade option requires that the new canister module supports enhanced orthogonal persistence.
+FAILED 18: upgrade w handmade - keep refused Missing upgrade option got refused: Invalid upgrade option: The `wasm_memory_persistence: opt Keep` upgrade option requires that the new canister module supports enhanced orthogonal persistence.
+ok 19: status w module kept
+FAILED 21: upgrade w kept_b - keep refused Missing upgrade option got upgraded, not refused with Missing upgrade option
+FAILED 22: upgrade w kept - keep refused * got upgraded, not refused with *
+FAILED 23: upgrade w kept_b - replace refused * got upgraded, not refused with *
+ok 24: status w module kept_b
+FAILED 27: upgrade w kept - skip_pre_upgrade keep got a line that is no case
+FAILED 28: upgrade w kept - keep replace got a line that is no case
+FAILED 29: upgrade w kept - keep keep got a line that is no case
+FAILED 30: upgrade w kept - replace kept got a line that is no case
+FAILED 31: upgrade w kept - refused * keep got refused: Missing upgrade option: Enhanced orthogonal persistence requires the `wasm_memory_persistence` upgrade option.
+ok 32: status w module kept_b

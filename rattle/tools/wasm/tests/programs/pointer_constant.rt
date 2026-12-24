@@ -1,0 +1,33 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 8.1 of `SPEC-step-6.md`: constants of a pointer type.
+
+#[inline(never)]
+fn is_null(p: *const u8) -> bool {
+    p.is_null()
+}
+
+#[inline(never)]
+fn same(a: *const u8, b: *const u8) -> bool {
+    a == b
+}
+
+fn main() -> u8 {
+    let null = 0 as *const u8;
+    let other = 4096 as *const u8;
+    let mut status = 31;
+    if !is_null(null) {
+        status += 1;
+    }
+    if is_null(other) {
+        status += 2;
+    }
+    if same(null, other) {
+        status += 4;
+    }
+    if !same(other, 4096 as *const u8) {
+        status += 8;
+    }
+    status
+}

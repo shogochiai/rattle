@@ -1,0 +1,230 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `mir_to_wasm` turns the MIR of a program, or of a canister, into a WebAssembly module.
+//!
+//! `README.md` says what it supports.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+mod canister;
+mod crossings;
+mod dump;
+mod frame;
+mod kept;
+mod lower;
+mod optimize;
+mod owned;
+mod program;
+mod statics;
+mod types;
+
+use base::ItemId;
+use codegen::Unit;
+use limits::CompilationConfig;
+use mir_library::Foreign;
+use std::fs;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: mir_to_wasm list MIR...
+       mir_to_wasm dump CRATE MIR...
+       mir_to_wasm dump-plain CRATE MIR...
+       mir_to_wasm compile CRATE OUTPUT MIR...
+       mir_to_wasm compile-plain CRATE OUTPUT MIR...
+       mir_to_wasm dump-canister [--kept] MIR...
+       mir_to_wasm dump-canister-plain [--kept] MIR...
+       mir_to_wasm canister [--kept] OUTPUT MIR...
+       mir_to_wasm canister-plain [--kept] OUTPUT MIR...";
+
+fn main() -> ExitCode {
+    let Ok(mut arguments) = std::env::try_args() else {
+        print("error: can't read the arguments as UTF-8");
+        return ExitCode::FAILURE;
+    };
+    arguments.next();
+    let words: Vec<String> = arguments.collect();
+
+    match run(&words) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(errors) => {
+            print(&errors);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print(text: &str) {
+    // If this can't be written, the status still says how the run went.
+    let _ = io::stderr().write_all(format!("{text}\n").as_bytes());
+}
+
+/// The words after a canister command: whether the first is `--kept`, which asks for a kept module (`kept.rt`), and
+/// the words after it.
+fn kept_flag(words: &[String]) -> (bool, &[String]) {
+    match words {
+        [first, rest @ ..] if first.as_str() == "--kept" => (true, rest),
+        _ => (false, words),
+    }
+}
+
+fn run(words: &[String]) -> Result<(), String> {
+    // `--kept` may follow a canister command. Any other command takes it for one of its words, as before.
+    let canister_commands = ["canister", "canister-plain", "dump-canister", "dump-canister-plain"];
+    let (kept, words) = match words {
+        [command, rest @ ..] if canister_commands.contains(&command.as_str()) => {
+            let (kept, rest) = kept_flag(rest);
+            let mut all = vec![command.clone()];
+            all.extend(rest.iter().cloned());
+            (kept, all)
+        }
+        _ => (false, words.to_vec()),
+    };
+    match words.as_slice() {
+        [command, files @ ..] if command.as_str() == "list" && !files.is_empty() => list(files),
+        // The default path: one run of the compiler's MIR optimizer, then the lowering (`SPEC-step-5.md`).
+        [command, name, files @ ..] if command.as_str() == "dump" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            show(dump::program(&units, limits, name)?)
+        }
+        [command, files @ ..] if command.as_str() == "dump-canister" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            show(dump::canister(&units, limits, kept)?)
+        }
+        [command, name, output, files @ ..] if command.as_str() == "compile" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            let bytes = lower::program(&units, limits, name)?;
+            fs::write(output.as_str(), &bytes)
+                .map_err(|error| format!("error: can't write {output}: {error}"))
+        }
+        [command, output, files @ ..] if command.as_str() == "canister" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            let bytes = canister::module(&units, limits, kept)?;
+            fs::write(output.as_str(), &bytes)
+                .map_err(|error| format!("error: can't write {output}: {error}"))
+        }
+        // The plain path: the MIR as the front end wrote it, without the optimizer.
+        [command, name, files @ ..] if command.as_str() == "dump-plain" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            show(dump::program_plain(&units, limits, name)?)
+        }
+        [command, files @ ..] if command.as_str() == "dump-canister-plain" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            show(dump::canister_plain(&units, limits, kept)?)
+        }
+        [command, name, output, files @ ..] if command.as_str() == "compile-plain" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            let bytes = lower::program_plain(&units, limits, name)?;
+            fs::write(output.as_str(), &bytes)
+                .map_err(|error| format!("error: can't write {output}: {error}"))
+        }
+        [command, output, files @ ..] if command.as_str() == "canister-plain" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            let bytes = canister::module_plain(&units, limits, kept)?;
+            fs::write(output.as_str(), &bytes)
+                .map_err(|error| format!("error: can't write {output}: {error}"))
+        }
+        _ => Err(String::from(USAGE)),
+    }
+}
+
+/// Prints a dump. The dump shows its errors in place; they also go to standard error, and the status says so.
+fn show((text, errors): (String, Vec<String>)) -> Result<(), String> {
+    io::stdout()
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("error: can't print the dump: {error}"))?;
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn limits_and_contents(file: &[u8]) -> Option<(CompilationConfig, &[u8])> {
+    let (_, rest) = file_header::Header::split(file)?;
+    let (_, rest) = file_header::split_versions(rest)?;
+    codegen::split_limits(rest)
+}
+
+fn read(path: &str) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("error: can't read {path}: {error}"))
+}
+
+fn damaged(path: &str) -> String {
+    format!("error: {path} is damaged, or is the wrong kind of file")
+}
+
+fn read_one(path: &str) -> Result<(Unit, Foreign, CompilationConfig), String> {
+    let file = read(path)?;
+    let (limits, rest) = limits_and_contents(&file).ok_or_else(|| damaged(path))?;
+    let (unit, foreign): (Unit, Foreign) = encoding::from_bytes(rest).map_err(|_| damaged(path))?;
+    Ok((unit, foreign, limits))
+}
+
+/// The units of these files, and the limits that they were all built with.
+fn read_all(paths: &[String]) -> Result<(Vec<Unit>, CompilationConfig), String> {
+    let (mut units, mut limits) = (Vec::new(), CompilationConfig::default());
+    for path in paths {
+        let (unit, _, found) = read_one(path)?;
+        if !units.is_empty() && !found.is_same(limits) {
+            return Err(format!("error: {path} was built with other limits than the files before it"));
+        }
+        limits = found;
+        units.push(unit);
+    }
+    Ok((units, limits))
+}
+
+/// Each function of each file, then the file's foreign names, then its crossings. It follows nothing.
+fn list(paths: &[String]) -> Result<(), String> {
+    let mut text = String::new();
+    for path in paths {
+        let (unit, foreign, limits) = read_one(path)?;
+        text.push_str(&format!("{path}\n"));
+        for it in unit.functions() {
+            let function = it.item().get();
+            let generic = if function.generics.parameter_count == 0 {
+                ""
+            } else {
+                " generic"
+            };
+            let mut parameters = Vec::new();
+            for ty in function.parameters {
+                parameters.push(dump::ty(ty));
+            }
+            text.push_str(&format!(
+                "  fn {}{generic} ({}) -> {}\n",
+                it.name().as_str(),
+                parameters.join(", "),
+                dump::ty(function.result),
+            ));
+        }
+        for it in unit.declarations() {
+            let kind = match it.item().get() {
+                mir::Declaration::Type(_) => "type",
+                mir::Declaration::Impl(_) => "impl",
+                mir::Declaration::ThreadLocal(_) => "thread local",
+                mir::Declaration::Static(_) => "static",
+            };
+            text.push_str(&format!("  {kind} {}\n", it.name().as_str()));
+        }
+        for name in foreign.names() {
+            text.push_str(&format!("  foreign {}\n", name.as_str()));
+        }
+        let units = std::slice::from_ref(&unit);
+        let items = types::items(units, limits);
+        let mut table = layout::Types::new(&items);
+        for it in &crossings::read(units, &mut table).all {
+            text.push_str(&crossings::line(it));
+        }
+    }
+    io::stdout()
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("error: can't print the list: {error}"))
+}
+
+/// The id of the program's `main`.
+pub fn main_id(name: &str) -> ItemId {
+    ItemId::root(name).child("main")
+}

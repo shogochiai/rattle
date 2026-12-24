@@ -1,0 +1,15 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: the body of `rattle/tests/programs/bare`, a box on the heap of `bump`.
+//! Gives 5.
+
+use alloc::boxed::Box;
+use bump::PerThread;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+fn main() -> u8 {
+    *Box::new(5)
+}

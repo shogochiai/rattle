@@ -1,0 +1,16 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! An entry point that calls `ic0_msg_reply` with another signature than the table's.
+
+unsafe extern "C" {
+    #[link_name = "ic0_msg_reply"]
+    fn msg_reply(x: u32);
+}
+
+#[unsafe(export_name = "canister_query_call")]
+pub extern "C" fn call() {
+    unsafe {
+        msg_reply(1);
+    }
+}

@@ -1,0 +1,48 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Who sent the message, and the time: the rows `ic0_msg_caller_size`, `ic0_msg_caller_copy` and `ic0_time` of the
+//! system API, through `ic0::caller` and `ic0::time` (step 8). No allocator. A number in a reply is one byte, 1 or 0.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// The time of the last `stamp`, in nanoseconds since 1970, or 0.
+static STAMP: AtomicU64 = AtomicU64::new(0);
+
+const SECOND: u64 = 1_000_000_000;
+
+/// 2020-01-01, in nanoseconds since 1970.
+const YEAR_2020: u64 = 1_577_836_800 * SECOND;
+
+fn reply_bool(value: bool) {
+    ic0::reply(if value { &[1u8] } else { &[0u8] });
+}
+
+/// The bytes of the principal that sent the call.
+#[unsafe(export_name = "canister_query_caller")]
+pub extern "C" fn caller() {
+    let mut buffer = [0u8; ic0::MAX_PRINCIPAL];
+    let size = ic0::caller(&mut buffer);
+    ic0::reply(&buffer[..size]);
+}
+
+/// 1 if the time is after 2020: it is a real clock, not 0 or a count of something else.
+#[unsafe(export_name = "canister_query_recent")]
+pub extern "C" fn recent() {
+    reply_bool(ic0::time() > YEAR_2020);
+}
+
+/// Keeps the time.
+#[unsafe(export_name = "canister_update_stamp")]
+pub extern "C" fn stamp() {
+    STAMP.store(ic0::time(), Ordering::SeqCst);
+    ic0::reply(&[]);
+}
+
+/// 1 if at least 60 seconds and less than a day have passed since the last `stamp`.
+#[unsafe(export_name = "canister_query_minute")]
+pub extern "C" fn minute() {
+    let stamp = STAMP.load(Ordering::SeqCst);
+    let now = ic0::time();
+    reply_bool(stamp != 0 && now >= stamp && now - stamp >= 60 * SECOND && now - stamp < 86_400 * SECOND);
+}

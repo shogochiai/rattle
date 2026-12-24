@@ -1,0 +1,18 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! An entry point that calls `ic0_msg_reply_data_append` with a slice, an aggregate, for its first parameter. The
+//! Wasm signature would be the row's, `(i64 i64)`, but the slice would cross as the address of its two words.
+
+unsafe extern "C" {
+    #[link_name = "ic0_msg_reply_data_append"]
+    fn append(bytes: &[u8], size: usize);
+}
+
+#[unsafe(export_name = "canister_query_call")]
+pub extern "C" fn call() {
+    let bytes = [1u8, 2, 3];
+    unsafe {
+        append(&bytes, 3);
+    }
+}

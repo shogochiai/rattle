@@ -1,0 +1,90 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: each box has its type's alignment, and small boxes are all different.
+//! Gives 38. The tool takes no type aligned to more than 16 bytes, so blocks aligned to 64 and 4,096 bytes come from
+//! `alloc::alloc::alloc` with a `Layout`, not from boxes.
+
+use alloc::alloc::{Layout, alloc, dealloc};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use bump::PerThread;
+use core::operations::addr;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+#[derive(Drop)]
+#[repr(align(2))]
+struct A2(u8);
+
+#[derive(Drop)]
+#[repr(align(16))]
+struct A16(u8);
+
+/// 0 if the box is at a multiple of `align`.
+fn aligned<T>(b: &Box<T>, align: usize) -> u8 {
+    if unsafe { addr(&**b as *const T) } % align == 0 { 0 } else { 1 }
+}
+
+/// 0 if a block of `size` bytes aligned to `align` is at a multiple of `align` and keeps what is stored.
+fn block(size: usize, align: usize) -> u8 {
+    let layout = Layout::from_size_align(size, align).unwrap();
+    unsafe {
+        let p = alloc(layout);
+        if addr(p) == 0 || addr(p) % align != 0 {
+            return 1;
+        }
+        *p = 5;
+        *p.add(size - 1) = 6;
+        let kept = *p == 5 && *p.add(size - 1) == 6;
+        dealloc(p, layout);
+        if kept { 0 } else { 1 }
+    }
+}
+
+fn main() -> u8 {
+    let mut status = 38;
+    let a1 = Box::new(1u8);
+    let a2 = Box::new(A2(2));
+    let a8 = Box::new(8u64);
+    let a16 = Box::new(A16(16));
+    status += aligned(&a1, 1) + aligned(&a2, 2) + aligned(&a8, 8);
+    status += aligned(&a16, 16) + block(100, 64) + block(5000, 4096);
+    // Sizes on both sides of 16,384, so that both `refill` and `map_alone` cut the block, and alignments of the
+    // chunk's size, 65,536, and beyond it.
+    status += block(100, 65_536) + block(20_000, 64) + block(20_000, 4096) + block(20_000, 65_536);
+    status += block(100, 131_072) + block(200_000, 131_072);
+    if *a1 != 1 || a2.0 != 2 || *a8 != 8 || a16.0 != 16 {
+        status += 10;
+    }
+    let mut boxes: Vec<Box<u32>> = Vec::new();
+    let mut i = 0u32;
+    while i < 1000 {
+        boxes.push(Box::new(i));
+        i += 1;
+    }
+    let mut addresses: Vec<usize> = Vec::new();
+    let mut j = 0;
+    while j < boxes.len() {
+        if *boxes[j] != j as u32 {
+            status += 20;
+            break;
+        }
+        addresses.push(unsafe { addr(&*boxes[j] as *const u32) });
+        j += 1;
+    }
+    let mut k = 0;
+    'outer: while k < addresses.len() {
+        let mut m = k + 1;
+        while m < addresses.len() {
+            if addresses[k] == addresses[m] {
+                status += 40;
+                break 'outer;
+            }
+            m += 1;
+        }
+        k += 1;
+    }
+    status
+}

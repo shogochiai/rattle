@@ -1,0 +1,47 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// One generic function at nine kinds of type (section 8.4 of SPEC-step-3.md).
+
+#[derive(Clone, Copy, Drop)]
+struct Zst;
+
+#[derive(Clone, Copy, Drop)]
+struct Wide {
+    a: u8,
+    b: u64,
+}
+
+fn keep<T>(x: T) -> T {
+    let y = x;
+    y
+}
+
+fn main() -> u8 {
+    let unit: () = keep(());
+    let flag = keep(true);
+    let small = keep(7u8);
+    let neg = keep(-3i16);
+    let big = keep(1u64 << 40);
+    let v: u32 = 11;
+    let r = keep(&v);
+    let w = keep(Wide { a: 2, b: 5 });
+    let z = keep(Zst);
+    let o = keep(Some(4u32));
+    let _ = unit;
+    let _ = z;
+    let mut s: u64 = 0;
+    if flag {
+        s += 1;
+    }
+    s += small as u64;
+    s += (neg + 5) as u64;
+    s += big >> 38;
+    s += *r as u64;
+    s += w.a as u64 + w.b;
+    s += match o {
+        Some(n) => n as u64,
+        None => 0,
+    };
+    s as u8
+}

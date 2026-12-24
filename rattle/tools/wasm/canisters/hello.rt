@@ -1,0 +1,22 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The first canister: one query, `greet`, which replies `hello`. It has its own `extern` block, so that it depends
+//! on as little as possible.
+
+unsafe extern "C" {
+    #[link_name = "ic0_msg_reply_data_append"]
+    fn msg_reply_data_append(start: *const u8, size: usize);
+    #[link_name = "ic0_msg_reply"]
+    fn msg_reply();
+}
+
+static HELLO: [u8; 5] = [104, 101, 108, 108, 111];
+
+#[unsafe(export_name = "canister_query_greet")]
+pub extern "C" fn greet() {
+    unsafe {
+        msg_reply_data_append(&HELLO as *const [u8; 5] as *const u8, 5);
+        msg_reply();
+    }
+}

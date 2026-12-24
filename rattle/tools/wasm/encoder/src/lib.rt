@@ -1,0 +1,767 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes WebAssembly modules: a type, an import, a function, a table, a memory, a global, an export, an element, a
+//! code and a data section, and nothing else unless a [`Module`] asks for it. The table and the element section are
+//! there only when a function pointer needs them.
+//!
+//! The imports are functions, and come first: with K of them, import `i` has index and type `i`, and function `j`
+//! has index and type `K + j`. A program's module has none. The module has one memory with 64-bit addresses,
+//! exported as `memory`, and one global, the stack pointer.
+//!
+//! A [`Module`] can also name a start function, hold its data as a passive segment, which adds the data count
+//! section, and end with custom sections.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+pub mod op;
+
+#[cfg(test)]
+mod tests;
+
+/// The magic number and the version.
+const HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+const CUSTOM_SECTION: u8 = 0;
+const TYPE_SECTION: u8 = 1;
+const IMPORT_SECTION: u8 = 2;
+const FUNCTION_SECTION: u8 = 3;
+const TABLE_SECTION: u8 = 4;
+const MEMORY_SECTION: u8 = 5;
+const GLOBAL_SECTION: u8 = 6;
+const EXPORT_SECTION: u8 = 7;
+const START_SECTION: u8 = 8;
+const ELEMENT_SECTION: u8 = 9;
+const CODE_SECTION: u8 = 10;
+const DATA_SECTION: u8 = 11;
+/// It comes before the code section, although its number is higher.
+const DATA_COUNT_SECTION: u8 = 12;
+
+const FUNCTION_TYPE: u8 = 0x60;
+const FUNCTION_EXPORT: u8 = 0x00;
+const FUNCTION_IMPORT: u8 = 0x00;
+const MEMORY_EXPORT: u8 = 0x02;
+/// The limits of a memory with 64-bit addresses and no maximum.
+const MEMORY64_NO_MAXIMUM: u8 = 0x04;
+const MUTABLE: u8 = 0x01;
+/// A table of function references.
+const FUNCREF: u8 = 0x70;
+/// The limits of a table with a minimum and no maximum.
+const NO_MAXIMUM: u8 = 0x00;
+/// An active element segment in table 0, with an offset and function indices.
+const ACTIVE_IN_TABLE_0: u8 = 0x00;
+/// An active data segment in memory 0.
+const ACTIVE_IN_MEMORY_0: u8 = 0x00;
+/// A passive data segment.
+const PASSIVE: u8 = 0x01;
+const PAGE: u64 = 65536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValType {
+    I32,
+    I64,
+}
+
+impl ValType {
+    #[total]
+    pub fn byte(self) -> u8
+        ensures { result ≡ specs.value_type self }
+    {
+        match self {
+            ValType::I32 => 0x7f,
+            ValType::I64 => 0x7e,
+        }
+    }
+}
+
+/// Appends `n` as an unsigned LEB128 number.
+#[total]
+pub fn unsigned(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.uleb n }
+{
+    let mut rest = n;
+    loop {
+        let byte = (rest & 0x7f) as u8;
+        rest >>= 7;
+        if rest == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// Appends `n` as a signed LEB128 number.
+#[total]
+pub fn signed(out: &mut Vec<u8>, n: i64)
+    ensures { out.new ≡ out.old ++ specs.sleb n }
+{
+    let mut rest = n;
+    loop {
+        let byte = (rest & 0x7f) as u8;
+        // An arithmetic shift, which keeps the sign.
+        rest >>= 7;
+        let is_done = (rest == 0 && byte & 0x40 == 0) || (rest == -1 && byte & 0x40 != 0);
+        if is_done {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+#[total]
+fn count(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.uleb n }
+{
+    unsigned(out, n as u64);
+}
+
+/// Writes a length that Wasm reads as a u32: a section's, a function body's or a data segment's. None if it
+/// doesn't fit.
+#[total]
+fn length(out: &mut Vec<u8>, n: usize) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.size n) }
+{
+    if n as u64 > u32::MAX as u64 {
+        return None;
+    }
+    count(out, n);
+    Some(())
+}
+
+/// Appends a section, unless its contents are too long.
+#[total]
+fn section(out: &mut Vec<u8>, id: u8, contents: &[u8]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.section id contents.now) }
+{
+    out.push(id);
+    length(out, contents.len())?;
+    out.extend_from_slice(contents);
+    Some(())
+}
+
+#[total]
+fn value_types(out: &mut Vec<u8>, types: &[ValType])
+    ensures { out.new ≡ out.old ++ specs.value_types types.now }
+{
+    count(out, types.len());
+    for ty in types {
+        out.push(ty.byte());
+    }
+}
+
+/// The instructions of one function, without its final `end`.
+#[derive(Clone, Debug)]
+pub struct Code {
+    bytes: Vec<u8>,
+}
+
+impl Code {
+    #[total]
+    pub fn new() -> Code
+        ensures { result.bytes ≡ [] }
+    {
+        Code { bytes: Vec::new() }
+    }
+
+    #[total]
+    pub fn bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        &self.bytes
+    }
+
+    /// An instruction without immediates.
+    #[total]
+    pub fn op(&mut self, opcode: u8)
+        ensures { self.new.bytes ≡ self.old.bytes ++ [ opcode ] }
+    {
+        self.bytes.push(opcode);
+    }
+
+    /// An instruction with one unsigned LEB128 index.
+    #[total]
+    pub fn op_index(&mut self, opcode: u8, index: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.indexed opcode index }
+    {
+        self.bytes.push(opcode);
+        unsigned(&mut self.bytes, index as u64);
+    }
+
+    #[total]
+    pub fn i32_const(&mut self, n: i32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.i32_const n }
+    {
+        self.bytes.push(op::I32_CONST);
+        signed(&mut self.bytes, n as i64);
+    }
+
+    #[total]
+    pub fn i64_const(&mut self, n: i64)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.i64_const n }
+    {
+        self.bytes.push(op::I64_CONST);
+        signed(&mut self.bytes, n);
+    }
+
+    #[total]
+    pub fn local_get(&mut self, index: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.local_get index }
+    {
+        self.op_index(op::LOCAL_GET, index);
+    }
+
+    #[total]
+    pub fn local_set(&mut self, index: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.local_set index }
+    {
+        self.op_index(op::LOCAL_SET, index);
+    }
+
+    #[total]
+    pub fn call(&mut self, function: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.call function }
+    {
+        self.op_index(op::CALL, function);
+    }
+
+    #[total]
+    pub fn br(&mut self, depth: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.br depth }
+    {
+        self.op_index(op::BR, depth);
+    }
+
+    /// `block`, `loop` or `if`, with the empty block type.
+    #[total]
+    pub fn begin(&mut self, opcode: u8)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.begin opcode }
+    {
+        self.bytes.push(opcode);
+        self.bytes.push(op::EMPTY_BLOCK_TYPE);
+    }
+
+    #[total]
+    pub fn br_if(&mut self, depth: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.br_if depth }
+    {
+        self.op_index(op::BR_IF, depth);
+    }
+
+    #[total]
+    pub fn local_tee(&mut self, index: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.local_tee index }
+    {
+        self.op_index(op::LOCAL_TEE, index);
+    }
+
+    #[total]
+    pub fn global_get(&mut self, index: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.global_get index }
+    {
+        self.op_index(op::GLOBAL_GET, index);
+    }
+
+    #[total]
+    pub fn global_set(&mut self, index: u32)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.global_set index }
+    {
+        self.op_index(op::GLOBAL_SET, index);
+    }
+
+    /// A load or a store, with the alignment hint 0 and the offset 0. The hint is always correct.
+    #[total]
+    pub fn memory(&mut self, opcode: u8)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.memory_access opcode }
+    {
+        self.bytes.push(opcode);
+        self.bytes.push(0);
+        self.bytes.push(0);
+    }
+
+    /// `memory.copy` in memory 0: it takes the target, the source and the length.
+    #[total]
+    pub fn memory_copy(&mut self)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.memory_copy }
+    {
+        self.bytes.push(op::PREFIX_FC);
+        self.bytes.push(op::MEMORY_COPY);
+        self.bytes.push(0);
+        self.bytes.push(0);
+    }
+
+    /// `memory.init` from the module's one data segment into memory 0: it takes the target, which is an `i64`, and
+    /// then the offset in the segment and the length, which are `i32`. Only a module whose data is
+    /// [`Data::Passive`] is valid with it.
+    #[total]
+    pub fn memory_init(&mut self)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.memory_init }
+    {
+        self.bytes.push(op::PREFIX_FC);
+        self.bytes.push(op::MEMORY_INIT);
+        self.bytes.push(0);
+        self.bytes.push(0);
+    }
+
+    /// `memory.size` of memory 0: it gives the size in pages.
+    #[total]
+    pub fn memory_size(&mut self)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.memory_size }
+    {
+        self.bytes.push(op::MEMORY_SIZE);
+        self.bytes.push(0);
+    }
+
+    /// `memory.grow` of memory 0: it takes a number of pages and gives the old size in pages, or -1.
+    #[total]
+    pub fn memory_grow(&mut self)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.memory_grow }
+    {
+        self.bytes.push(op::MEMORY_GROW);
+        self.bytes.push(0);
+    }
+
+    /// `memory.fill` in memory 0: it takes the target, the byte and the length.
+    #[total]
+    pub fn memory_fill(&mut self)
+        ensures { self.new.bytes ≡ self.old.bytes ++ specs.memory_fill }
+    {
+        self.bytes.push(op::PREFIX_FC);
+        self.bytes.push(op::MEMORY_FILL);
+        self.bytes.push(0);
+    }
+
+    /// Appends the instructions of another `Code`.
+    #[total]
+    pub fn append(&mut self, other: &Code)
+        ensures { self.new.bytes ≡ self.old.bytes ++ other.now.bytes }
+    {
+        self.bytes.extend_from_slice(&other.bytes);
+    }
+}
+
+/// The module's memory and its stack pointer.
+#[derive(Clone, Debug)]
+pub struct Memory {
+    /// The stack pointer's first value.
+    pub stack_top: i64,
+    /// Where `data` goes.
+    pub data_base: u64,
+    /// The initial bytes from `data_base` on. No data section is written when it is empty.
+    pub data: Vec<u8>,
+}
+
+impl Memory {
+    /// Enough pages for every byte up to the end of the data, and no fewer than the stack needs.
+    #[total]
+    pub fn pages(&self) -> Option<u64>
+        ensures { result ≡ specs.pages self.now }
+    {
+        let end = self.data_base.checked_add(self.data.len() as u64)?;
+        let top = if self.stack_top < 0 { return None } else { self.stack_top as u64 };
+        let end = if end > top { end } else { top };
+        Some(end.checked_add(PAGE - 1)? / PAGE)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub parameters: Vec<ValType>,
+    pub results: Vec<ValType>,
+    pub locals: Vec<ValType>,
+    pub code: Code,
+}
+
+impl Function {
+    #[total]
+    fn body(&self) -> Vec<u8>
+        ensures { result ≡ specs.body self.now }
+    {
+        let mut out = Vec::new();
+        // Each local is declared on its own, with the count 1.
+        count(&mut out, self.locals.len());
+        for ty in &self.locals {
+            out.push(1);
+            out.push(ty.byte());
+        }
+        out.extend_from_slice(self.code.bytes());
+        out.push(op::END);
+        out
+    }
+}
+
+/// A function that the module imports.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub module: String,
+    pub name: String,
+    pub parameters: Vec<ValType>,
+    pub results: Vec<ValType>,
+}
+
+/// A function that the module exports.
+#[derive(Clone, Debug)]
+pub struct Export {
+    pub name: String,
+    /// The function's index in the module, imports included.
+    pub function: u32,
+}
+
+/// A module of these functions, which exports function 0 under the name `export`, and its memory as `memory`.
+/// `None` if the memory is too large to describe, or a section, a function body or the data segment is longer than
+/// Wasm's 32-bit lengths allow.
+#[total]
+pub fn module(functions: &[Function], export: &str, memory: &Memory) -> Option<Vec<u8>>
+    ensures {
+        result
+            ≡ specs.binary [] functions.now [] [ specs.export_of export.now 0 ] memory.now None types.Active [] None
+    }
+{
+    let export = Export { name: String::from(export), function: 0 };
+    module_with(&[], functions, &[export], memory)
+}
+
+/// A module that imports `imports`, which are functions 0 to K - 1, and defines `functions`, which are K and up.
+/// It exports `exports` in this order, and then its memory as `memory`. Import `i` has type `i`, and function `j`
+/// has type `K + j`: equal types are not merged. `None` as for [`module`].
+pub fn module_with(imports: &[Import], functions: &[Function], exports: &[Export], memory: &Memory) -> Option<Vec<u8>>
+    ensures { result ≡ specs.binary imports.now functions.now [] exports.now memory.now None types.Active [] None }
+    total_if { ⊤ }
+    panics_only_if { specs.too_many imports.now functions.now exports.now }
+{
+    module_with_table(imports, functions, &[], exports, memory)
+}
+
+/// As [`module_with`], with a table of function references whose entry `i + 1` is the function of index
+/// `table[i]`, imports included. Entry 0 is null, so that no function's entry is 0, which a pointer can't be.
+/// Without entries the module has no table, and is the bytes of [`module_with`].
+pub fn module_with_table(
+    imports: &[Import],
+    functions: &[Function],
+    table: &[u32],
+    exports: &[Export],
+    memory: &Memory,
+) -> Option<Vec<u8>>
+    ensures {
+        result
+            ≡ specs.binary imports.now functions.now table.now exports.now memory.now None types.Active [] None
+    }
+    total_if { ⊤ }
+    panics_only_if { specs.too_many imports.now functions.now exports.now }
+{
+    let (start, data, pages) = (None, Data::Active, None);
+    encode(&Module { imports, functions, table, exports, memory, start, data, custom: &[], pages })
+}
+
+/// How the data of a module's [`Memory`] reaches the memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Data {
+    /// An active segment: the engine writes the data at `data_base` when it instantiates the module. Without data
+    /// there is no segment.
+    Active,
+    /// A passive segment, and the data count section that the code section then needs: the engine writes nothing,
+    /// and the module's code copies from the segment with [`Code::memory_init`]. The segment is there even without
+    /// data, so that the instruction is valid. `data_base` then only counts for [`Memory::pages`].
+    Passive,
+}
+
+/// A custom section: a name, and bytes that mean nothing to WebAssembly.
+#[derive(Clone, Debug)]
+pub struct Custom {
+    pub name: String,
+    pub contents: Vec<u8>,
+}
+
+/// Every part of a module. [`module_with_table`] is this without a start function, with active data and without
+/// custom sections.
+#[derive(Clone, Copy, Debug)]
+pub struct Module<'m> {
+    pub imports: &'m [Import],
+    pub functions: &'m [Function],
+    /// As for [`module_with_table`].
+    pub table: &'m [u32],
+    pub exports: &'m [Export],
+    pub memory: &'m Memory,
+    /// The index, imports included, of a function without parameters and results that the engine calls when it has
+    /// instantiated the module, before any export.
+    pub start: Option<u32>,
+    pub data: Data,
+    /// These come last, in this order.
+    pub custom: &'m [Custom],
+    /// The memory's first size in pages. `None` is what [`Memory::pages`] gives, enough for the data and the stack.
+    /// A size that is given is written as it is: the encoder doesn't check that the data and the stack fit.
+    pub pages: Option<u64>,
+}
+
+/// Appends the type section: a type for each import, and then one for each function.
+fn type_section(out: &mut Vec<u8>, imports: &[Import], functions: &[Function]) -> Option<()>
+    ensures {
+        specs.outcome result out.new ≡ specs.both (Some out.old) (specs.type_section imports.now functions.now)
+    }
+    total_if { ⊤ }
+    panics_only_if { 2 ^ 64 ≤ length imports.now + length functions.now }
+{
+    let mut types = Vec::new();
+    count(&mut types, imports.len() + functions.len());
+    for import in imports {
+        types.push(FUNCTION_TYPE);
+        value_types(&mut types, &import.parameters);
+        value_types(&mut types, &import.results);
+    }
+    for function in functions {
+        types.push(FUNCTION_TYPE);
+        value_types(&mut types, &function.parameters);
+        value_types(&mut types, &function.results);
+    }
+    section(out, TYPE_SECTION, &types)
+}
+
+/// Appends the import section, if there are imports.
+#[total]
+fn import_section(out: &mut Vec<u8>, imports: &[Import]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.import_section imports.now) }
+{
+    if !imports.is_empty() {
+        let mut entries = Vec::new();
+        count(&mut entries, imports.len());
+        for (i, import) in imports.iter().enumerate() {
+            length(&mut entries, import.module.len())?;
+            entries.extend_from_slice(import.module.as_bytes());
+            length(&mut entries, import.name.len())?;
+            entries.extend_from_slice(import.name.as_bytes());
+            entries.push(FUNCTION_IMPORT);
+            count(&mut entries, i);
+        }
+        section(out, IMPORT_SECTION, &entries)?;
+    }
+    Some(())
+}
+
+/// Appends the function section: after `imports` imports, function `j` has the type `imports + j`.
+fn function_section(out: &mut Vec<u8>, imports: usize, functions: usize) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.function_section imports functions) }
+    total_if { ⊤ }
+    panics_only_if { 2 ^ 64 ≤ imports + functions }
+{
+    let mut indices = Vec::new();
+    count(&mut indices, functions);
+    for j in 0..functions {
+        count(&mut indices, imports + j);
+    }
+    section(out, FUNCTION_SECTION, &indices)
+}
+
+/// Appends the table section, if the table has entries.
+#[total]
+fn table_section(out: &mut Vec<u8>, table: &[u32]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.table_section (length table.now)) }
+{
+    if !table.is_empty() {
+        let mut tables = Vec::new();
+        count(&mut tables, 1);
+        tables.push(FUNCREF);
+        tables.push(NO_MAXIMUM);
+        count(&mut tables, table.len() + 1);
+        section(out, TABLE_SECTION, &tables)?;
+    }
+    Some(())
+}
+
+/// The memory's first size in pages: the size that the module gives, or else what the data and the stack need.
+#[total]
+fn first_pages(given: Option<u64>, memory: &Memory) -> Option<u64>
+    ensures { result ≡ specs.first_pages given memory.now }
+{
+    match given {
+        Some(pages) => Some(pages),
+        None => memory.pages(),
+    }
+}
+
+/// Appends the memory section, for a memory of `pages` pages.
+#[total]
+fn memory_section(out: &mut Vec<u8>, pages: u64) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.memory_section (Some pages)) }
+{
+    let mut memories = Vec::new();
+    count(&mut memories, 1);
+    memories.push(MEMORY64_NO_MAXIMUM);
+    unsigned(&mut memories, pages);
+    section(out, MEMORY_SECTION, &memories)
+}
+
+/// Appends the global section: the stack pointer, which starts at `stack_top`.
+#[total]
+fn global_section(out: &mut Vec<u8>, stack_top: i64) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.global_section stack_top) }
+{
+    let mut globals = Vec::new();
+    count(&mut globals, 1);
+    globals.push(ValType::I64.byte());
+    globals.push(MUTABLE);
+    globals.push(op::I64_CONST);
+    signed(&mut globals, stack_top);
+    globals.push(op::END);
+    section(out, GLOBAL_SECTION, &globals)
+}
+
+/// Appends the export section: the functions, and then the memory as `memory`.
+fn export_section(out: &mut Vec<u8>, exports: &[Export]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.export_section exports.now) }
+    total_if { ⊤ }
+    panics_only_if { 2 ^ 64 ≤ length exports.now + 1 }
+{
+    let mut entries = Vec::new();
+    count(&mut entries, exports.len() + 1);
+    for export in exports {
+        length(&mut entries, export.name.len())?;
+        entries.extend_from_slice(export.name.as_bytes());
+        entries.push(FUNCTION_EXPORT);
+        unsigned(&mut entries, export.function as u64);
+    }
+    let name = "memory";
+    count(&mut entries, name.len());
+    entries.extend_from_slice(name.as_bytes());
+    entries.push(MEMORY_EXPORT);
+    count(&mut entries, 0);
+    section(out, EXPORT_SECTION, &entries)
+}
+
+/// Appends the start section, if the module names a start function.
+#[total]
+fn start_section(out: &mut Vec<u8>, start: Option<u32>) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.start_section start) }
+{
+    if let Some(function) = start {
+        let mut index = Vec::new();
+        unsigned(&mut index, function as u64);
+        section(out, START_SECTION, &index)?;
+    }
+    Some(())
+}
+
+/// Appends the element section, if the table has entries.
+#[total]
+fn element_section(out: &mut Vec<u8>, table: &[u32]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.element_section table.now) }
+{
+    if !table.is_empty() {
+        let mut elements = Vec::new();
+        count(&mut elements, 1);
+        elements.push(ACTIVE_IN_TABLE_0);
+        elements.push(op::I32_CONST);
+        signed(&mut elements, 1);
+        elements.push(op::END);
+        count(&mut elements, table.len());
+        for &function in table {
+            unsigned(&mut elements, function as u64);
+        }
+        section(out, ELEMENT_SECTION, &elements)?;
+    }
+    Some(())
+}
+
+/// Appends the data count section, which a passive segment needs.
+#[total]
+fn data_count_section(out: &mut Vec<u8>, kind: Data) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.data_count_section kind) }
+{
+    if let Data::Passive = kind {
+        let mut segments = Vec::new();
+        count(&mut segments, 1);
+        section(out, DATA_COUNT_SECTION, &segments)?;
+    }
+    Some(())
+}
+
+/// Appends the code section.
+#[total]
+fn code_section(out: &mut Vec<u8>, functions: &[Function]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.code_section functions.now) }
+{
+    let mut code = Vec::new();
+    count(&mut code, functions.len());
+    for function in functions {
+        let body = function.body();
+        length(&mut code, body.len())?;
+        code.extend_from_slice(&body);
+    }
+    section(out, CODE_SECTION, &code)
+}
+
+/// Appends the data section: a passive segment, or an active one if there is data.
+#[total]
+fn data_section(out: &mut Vec<u8>, kind: Data, memory: &Memory) -> Option<()>
+    ensures {
+        specs.outcome result out.new
+            ≡ specs.both (Some out.old) (specs.data_section kind memory.now.data_base memory.now.«data»)
+    }
+{
+    if let Data::Passive = kind {
+        let mut segment = Vec::new();
+        count(&mut segment, 1);
+        segment.push(PASSIVE);
+        length(&mut segment, memory.data.len())?;
+        segment.extend_from_slice(&memory.data);
+        return section(out, DATA_SECTION, &segment);
+    }
+    if memory.data.is_empty() {
+        return Some(());
+    }
+    if memory.data_base > i64::MAX as u64 {
+        return None;
+    }
+    let base = memory.data_base as i64;
+    let mut data = Vec::new();
+    count(&mut data, 1);
+    data.push(ACTIVE_IN_MEMORY_0);
+    data.push(op::I64_CONST);
+    signed(&mut data, base);
+    data.push(op::END);
+    length(&mut data, memory.data.len())?;
+    data.extend_from_slice(&memory.data);
+    section(out, DATA_SECTION, &data)
+}
+
+/// Appends the custom sections, in their order.
+#[total]
+fn custom_sections(out: &mut Vec<u8>, custom: &[Custom]) -> Option<()>
+    ensures { specs.outcome result out.new ≡ specs.both (Some out.old) (specs.custom_sections custom.now) }
+{
+    for it in custom {
+        let mut contents = Vec::new();
+        length(&mut contents, it.name.len())?;
+        contents.extend_from_slice(it.name.as_bytes());
+        contents.extend_from_slice(&it.contents);
+        section(out, CUSTOM_SECTION, &contents)?;
+    }
+    Some(())
+}
+
+/// The bytes of a [`Module`]. `None` as for [`module`], or when a custom section is longer than Wasm's 32-bit lengths
+/// allow.
+pub fn encode(module: &Module) -> Option<Vec<u8>>
+    ensures { result ≡ specs.module_binary module.now }
+    total_if { ⊤ }
+    panics_only_if { specs.too_many module.now.imports.now module.now.functions.now module.now.exports.now }
+{
+    let Module { imports, functions, table, exports, memory, start, custom, .. } = *module;
+    let mut out = Vec::new();
+    out.extend_from_slice(&HEADER);
+    type_section(&mut out, imports, functions)?;
+    import_section(&mut out, imports)?;
+    function_section(&mut out, imports.len(), functions.len())?;
+    table_section(&mut out, table)?;
+    memory_section(&mut out, first_pages(module.pages, memory)?)?;
+    global_section(&mut out, memory.stack_top)?;
+    export_section(&mut out, exports)?;
+    start_section(&mut out, start)?;
+    element_section(&mut out, table)?;
+    data_count_section(&mut out, module.data)?;
+    code_section(&mut out, functions)?;
+    data_section(&mut out, module.data, memory)?;
+    custom_sections(&mut out, custom)?;
+    Some(out)
+}

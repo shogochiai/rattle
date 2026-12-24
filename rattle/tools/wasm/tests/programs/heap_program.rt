@@ -1,0 +1,131 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 7.1 of `BRIEF-step-7.md`: a program with `heap::Heap` as its allocator. It makes and drops vectors of
+//! many sizes, among them more blocks of their own pages at a time than `heap` keeps (16 below 512 KiB), trims, and
+//! does it again. Every vector keeps its bytes, and a zeroed one is zero, also on reused pages: checked every 61
+//! bytes, which the interpreter's steps allow. Gives 50.
+
+use alloc::vec::Vec;
+use core::mem::drop;
+use heap::Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// Sizes in bytes: small blocks, blocks in segments, and blocks of their own pages.
+const SIZES: [usize; 8] = [1, 24, 1000, 8192, 70000, 258049, 300000, 1048576];
+
+/// How many blocks of their own pages are alive at once: more than `heap` keeps of their size.
+const MANY: usize = 20;
+
+/// The byte at `i` of a vector with this seed. The bytes are checked every `STEP` and at the ends.
+fn byte(seed: usize, i: usize) -> u8 {
+    ((seed ^ i ^ (i >> 8)) % 256) as u8
+}
+
+const STEP: usize = 61;
+
+/// A vector of `size` bytes, from zeros, written every `STEP` and at the last byte.
+fn make(size: usize, seed: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::zeroed(size);
+    let mut i = 0;
+    while i < size {
+        v[i] = byte(seed, i);
+        i += STEP;
+    }
+    v[size - 1] = byte(seed, size - 1);
+    v
+}
+
+/// Whether `v` holds the bytes of `make(size, seed)`: each written byte, and the zero after it. The interpreter's
+/// steps don't allow every byte.
+fn holds(v: &Vec<u8>, size: usize, seed: usize) -> bool {
+    if v.len() != size || v[size - 1] != byte(seed, size - 1) {
+        return false;
+    }
+    let mut i = 0;
+    while i < size {
+        if v[i] != byte(seed, i) || (i + 1 < size - 1 && v[i + 1] != 0) {
+            return false;
+        }
+        i += STEP;
+    }
+    true
+}
+
+/// Whether `v` is zero every `STEP` bytes and at its last byte.
+fn zero(v: &Vec<u8>) -> bool {
+    let mut i = 0;
+    while i < v.len() {
+        if v[i] != 0 {
+            return false;
+        }
+        i += STEP;
+    }
+    v.len() == 0 || v[v.len() - 1] == 0
+}
+
+/// One round: 0 if every check holds, else a bit for the first kind that failed.
+fn round(seed: usize) -> u8 {
+    let mut status = 0;
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    let mut k = 0;
+    while k < SIZES.len() {
+        kept.push(make(SIZES[k], seed + k));
+        k += 1;
+    }
+    let mut large: Vec<Vec<u8>> = Vec::new();
+    let mut n = 0;
+    while n < MANY {
+        large.push(make(300000, seed + 100 + n));
+        n += 1;
+    }
+    k = 0;
+    while k < SIZES.len() {
+        if !holds(&kept[k], SIZES[k], seed + k) {
+            status |= 1;
+        }
+        k += 1;
+    }
+    n = 0;
+    while n < MANY {
+        if !holds(&large[n], 300000, seed + 100 + n) {
+            status |= 2;
+        }
+        n += 1;
+    }
+    drop(large);
+    drop(kept);
+    // These may reuse the pages just given back, which held bytes.
+    let mut zeroed: Vec<Vec<u8>> = Vec::new();
+    n = 0;
+    while n < MANY {
+        zeroed.push(Vec::zeroed(300000));
+        n += 1;
+    }
+    zeroed.push(Vec::zeroed(1048576));
+    zeroed.push(Vec::zeroed(70000));
+    n = 0;
+    while n < zeroed.len() {
+        if !zero(&zeroed[n]) {
+            status |= 4;
+        }
+        n += 1;
+    }
+    status
+}
+
+fn main() -> u8 {
+    let mut status = 50;
+    let first = round(1);
+    heap::trim();
+    let second = round(7);
+    heap::trim();
+    // At most 50 + 56 + 128.
+    status += 8 * first;
+    if second != 0 {
+        status += 128;
+    }
+    status
+}

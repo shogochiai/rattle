@@ -1,0 +1,383 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_binary")
+load("//tests:defs.bzl", "PANICKED", "program_test")
+load("//tools/wasm:defs.bzl", "wasm_module", "wasm_refusal_test")
+
+# Each program runs natively, under the interpreter, and as Wasm in `check.sh`.
+PROGRAMS = [
+    ("const_status", 7),
+    ("unit_main", 0),
+    ("arith32", 42),
+    ("arith64", 35),
+    ("narrow", 99),
+    ("compare", 163),
+    ("gcd", 21),
+    ("collatz", 111),
+    ("fib", 112),
+    ("recursion", 41),
+    ("switch", 121),
+    ("primes", 25),
+    ("shifts", 77),
+    ("bools", 117),
+    ("division", 55),
+    ("casts", 66),
+    ("aborts", PANICKED),
+    # Step 2: memory and aggregates.
+    ("storage", 7),
+    ("struct_value", 7),
+    ("struct_ref", 13),
+    ("enum_match", 44),
+    ("array", 20),
+    ("statics", 45),
+    ("tuple", 92),
+    ("slice_index", 201),
+    ("for_range", 45),
+    ("recursion_frames", 21),
+    ("deep_frames", 200),
+    ("nested", 24),
+    ("array_of_structs", 66),
+    ("array_value", 43),
+    ("repeat", 29),
+    ("enum_in_memory", 41),
+    ("option_ref", 32),
+    ("static_ref", 12),
+    ("atomics", 80),
+    # T9: forms that only `core` produces.
+    ("transmute", 10),
+    ("fill_bytes", 9),
+    # Zero-sized storage gets a real address (section 8.4).
+    ("zero_sized", 9),
+    # A static of a repeated constant (review of pull request 3).
+    ("static_repeat", 70),
+    # A ConstValue of 2^63 (review of pull request 3).
+    ("big_length", 8),
+    # Step 3, part A: generic code.
+    ("gen_fn", 46),
+    ("gen_size", 25),
+    ("gen_shapes", 36),
+    ("gen_struct", 50),
+    ("gen_recursion", 42),
+    ("trait_static", 38),
+    ("trait_super", 140),
+    ("closure", 16),
+    ("drop_glue", 7),
+    ("mem_swap", 56),
+    ("swap_large", 107),
+    ("ptr_ops", 5),
+    ("cmp", 94),
+    ("slice_iter", 9),
+    ("slice_len", 201),
+    # Step 3, part B: library programs.
+    ("option_tools", 31),
+    ("insertion_sort", 154),
+    ("iter_tools", 87),
+    # Step 3: Bulk CompareBytes on unequal bytes
+    ("compare_bytes", 63),
+    # Step 4, T6: the panic path, run
+    ("panic_swap", PANICKED),
+    ("panic_unwrap", PANICKED),
+    # Step 6, part A: forms that need no host
+    ("pointer_constant", 31),
+    ("align_of", 32),
+    ("max_strict", 33),
+    ("copy_bulk", 34),
+    # Step 6, part B: thread locals and pages
+    ("pages", 35),
+    # Step 6, part C: programs that allocate, with the heap of `bump` (rule R29)
+    ("boxed", 5),
+    ("vec_box", 14),
+    ("vec_grow", 10),
+    ("vec_large", 159),
+    ("vec_zeroed", 36),
+    ("vec_try", 37),
+    ("heap_align", 38),
+    ("vec_of_boxes", 39),
+    # Step 6, T10: the forms that `library/heap` needs
+    ("copy_overlap", 40),
+    ("saturating", 41),
+    ("trailing_zeros", 42),
+    # Step 6, review of PR 8: a copy and a fill of 0 bytes at a pointer past the memory
+    ("copy_empty", 47),
+    ("fill_empty", 48),
+    ("fn_pointer", 43),
+    # Step 7: the page runtime (section 7.1 of `BRIEF-step-7.md`)
+    ("page_reuse", 49),
+    ("heap_program", 50),
+    # Rotations and repeats that become one memory.fill
+    ("rotates", 88),
+    ("repeat_fill", 66),
+    # Step 9: integer arithmetic that reports or bounds its result
+    ("checked_mul", 71),
+    ("carrying", 72),
+    ("saturating_all", 73),
+    ("bit_counts", 74),
+    ("byte_order", 75),
+    ("rotates_narrow", 76),
+    ("signed_edges", 77),
+    # The intrinsic `Select` (NOTES-select.md)
+    ("selects", 89),
+]
+
+# Programs whose statics are built by a `const fn`.
+# The programs that allocate: they name `bump::PerThread` as their allocator (rule R29).
+HEAP = [
+    "boxed",
+    "vec_box",
+    "vec_grow",
+    "vec_large",
+    "vec_zeroed",
+    "vec_try",
+    "heap_align",
+    "vec_of_boxes",
+    "heap_abort",
+]
+
+# The programs that name `heap::Heap`, the library's allocator that reuses memory, as theirs (step 7).
+HEAP_LIBRARY = ["heap_program"]
+
+CONST_EVAL = ["statics", "static_ref", "atomics", "static_repeat", "refuses_four_gib", "drop_glue", "max_strict", "copy_overlap", "saturating", "trailing_zeros", "copy_empty", "fill_empty"]
+
+# The programs that `mir_to_wasm` compiles so far. It grows task by task, up to all of `PROGRAMS`.
+WASM = [name for name, _ in PROGRAMS[:17]] + [
+    "for_range",
+    # T4
+    "storage",
+    "recursion_frames",
+    # T5
+    "struct_value",
+    "tuple",
+    # T6
+    "struct_ref",
+    "array",
+    "nested",
+    "array_of_structs",
+    "array_value",
+    "repeat",
+    "slice_index",
+    "deep_frames",
+    # T7
+    "enum_match",
+    "enum_in_memory",
+    "option_ref",
+    # T8
+    "statics",
+    "static_ref",
+    "atomics",
+    # T9
+    "transmute",
+    "fill_bytes",
+    # Section 8.4, zero-sized storage
+    "zero_sized",
+    "static_repeat",
+    "big_length",
+    # Step 3, T3: direct generic calls
+    "gen_fn",
+    "gen_shapes",
+    "gen_struct",
+    "gen_recursion",
+    # Step 3, T4: method calls through a known witness
+    "trait_static",
+    "trait_super",
+    "closure",
+    "drop_glue",
+    # Step 3: these need no form of sections 8.5 to 8.8
+    "slice_iter",
+    "slice_len",
+    "option_tools",
+    # Step 3, T5
+    "gen_size",
+    "ptr_ops",
+    "mem_swap",
+    "swap_large",
+    "cmp",
+    "compare_bytes",
+    # Step 4, T6: the panic path
+    "insertion_sort",
+    "iter_tools",
+    "panic_swap",
+    "panic_unwrap",
+    # Step 6, T1: forms that need no host
+    "pointer_constant",
+    "align_of",
+    "max_strict",
+    "copy_bulk",
+    # Step 6, T2: thread locals and pages
+    "pages",
+    # Step 6, T10: the forms that `library/heap` needs
+    "copy_overlap",
+    "saturating",
+    "trailing_zeros",
+    "fn_pointer",
+    # Step 6, review of PR 8
+    "copy_empty",
+    "fill_empty",
+    # Step 6, T3: programs that allocate
+    "boxed",
+    "vec_box",
+    "vec_grow",
+    "vec_large",
+    "vec_zeroed",
+    "vec_try",
+    "heap_align",
+    "vec_of_boxes",
+    # Step 7: the page runtime
+    "page_reuse",
+    "heap_program",
+    # Rotations, and repeats as memory.fill
+    "rotates",
+    "repeat_fill",
+    # Step 9: integer arithmetic that reports or bounds its result
+    "bit_counts",
+    "byte_order",
+    "signed_edges",
+    "rotates_narrow",
+    "checked_mul",
+    "saturating_all",
+    "carrying",
+    # The intrinsic `Select` (NOTES-select.md)
+    "selects",
+]
+
+[
+    program_test(
+        name = name,
+        srcs = ["programs/" + name + ".rt"],
+        root = "programs/" + name + ".rt",
+        status = status,
+        proved = False,
+        const_eval = name in CONST_EVAL,
+        deps = ["//library/alloc", "//library/bump"] if name in HEAP else ["//library/alloc", "//library/heap"] if name in HEAP_LIBRARY else [],
+    )
+    for name, status in PROGRAMS
+]
+
+# Each program on both paths (section 0 of `SPEC-step-5.md`): `NAME_wasm` from `compile`, which runs the compiler's
+# MIR optimizer first, and `NAME_plain_wasm` from `compile-plain`.
+[wasm_module(name = name + "_wasm", program = name) for name in WASM]
+
+[wasm_module(name = name + "_plain_wasm", program = name, optimized = False) for name in WASM]
+
+# A helper target of a crate: its crate is `gcd`, so its module must be the same bytes as `gcd_wasm`, and its plain
+# module those of `gcd_plain_wasm`.
+wasm_module(name = "gcd_baseline_wasm", program = "gcd.baseline")
+
+wasm_module(name = "gcd_baseline_plain_wasm", optimized = False, program = "gcd.baseline")
+
+genrule(
+    name = "expected",
+    outs = ["expected.txt"],
+    cmd = "printf '%s' '" + "".join([
+        "%s %s\n" % (name, "trap" if status == PANICKED else status)
+        for name, status in PROGRAMS
+        if name in WASM
+    ]) + "' > $@",
+)
+
+# Section 9.3 of `SPEC-step-3.md`: the number of instances that `dump-plain` must report, worked out by hand. They pin
+# what the tool itself instantiates, so they stay on the plain path: the optimizer folds that away.
+INSTANCES = [
+    ("gen_fn", 3),
+    ("gen_size", 7),
+    ("ptr_ops", 3),
+    ("mem_swap", 5),
+]
+
+genrule(
+    name = "instances",
+    outs = ["instances.txt"],
+    cmd = "printf '%s' '" + "".join(["%s %s\n" % (name, count) for name, count in INSTANCES]) + "' > $@",
+)
+
+# Each must trap in `wasmtime`, with this text in its error output. Natively it dies by a signal, so it has
+# no `program_test`.
+TRAPS = [
+    ("overflow", "unreachable"),
+    # Step 6, part C: the heap cannot give 2^50 bytes
+    ("heap_abort", "unreachable"),
+]
+
+[
+    rattle_binary(
+        name = name,
+        srcs = ["programs/" + name + ".rt"],
+        root = "programs/" + name + ".rt",
+        proved = False,
+        deps = ["//library/alloc", "//library/bump"] if name in HEAP else [],
+    )
+    for name, _ in TRAPS
+]
+
+[wasm_module(name = name + "_wasm", program = name) for name, _ in TRAPS]
+
+[wasm_module(name = name + "_plain_wasm", program = name, optimized = False) for name, _ in TRAPS]
+
+genrule(
+    name = "traps",
+    outs = ["traps.txt"],
+    cmd = "printf '%s' '" + "".join(["%s %s\n" % (name, text) for name, text in TRAPS]) + "' > $@",
+)
+
+REFUSED = ["refuses_float", "refuses_four_gib", "refuses_dyn", "refuses_endless"]
+
+[
+    rattle_binary(
+        name = name,
+        srcs = ["programs/" + name + ".rt"],
+        root = "programs/" + name + ".rt",
+        const_eval = name in CONST_EVAL,
+        proved = False,
+    )
+    for name in REFUSED
+]
+
+REFUSALS = [
+    ("refuses_float", "error: refuses_float::main: unsupported MIR: the type Float(Binary64)"),
+    ("refuses_four_gib", "error: the statics: unsupported MIR: statics of 4 GiB or more"),
+    ("refuses_dyn", "error: refuses_dyn::get: unsupported MIR: a method call through a table"),
+    ("refuses_endless", "error: more than 50000 instances"),
+]
+
+# On the default path too, where `compile` refuses the program with the plain path's line. `refuses_dyn` isn't
+# refused there: the optimizer resolves its method calls through a table, and the module returns 19, the program's
+# status (`NOTES-step-5.md` part 12).
+[
+    wasm_refusal_test(
+        name = name + "_test",
+        program = name,
+        error = error,
+    )
+    for name, error in REFUSALS
+    if name != "refuses_dyn"
+]
+
+[
+    wasm_refusal_test(
+        name = name + "_plain",
+        program = name,
+        error = error,
+        optimized = False,
+    )
+    for name, error in REFUSALS
+]
+
+# A module from the encoder alone, with the parts that no program's MIR gives yet (step 1 of the upgrades): `encoded`
+# runs natively and writes it. `check.sh` runs the module before and after `wasm-opt`.
+rattle_binary(
+    name = "encoded",
+    srcs = ["encoded.rt"],
+    root = "encoded.rt",
+    proved = False,
+    deps = [
+        "//library/std",
+        "//tools/wasm/encoder:wasm_encoder",
+    ],
+)
+
+genrule(
+    name = "encoded_wasm",
+    outs = ["encoded.wasm"],
+    cmd = "$(execpath :encoded) $@",
+    tools = [":encoded"],
+)

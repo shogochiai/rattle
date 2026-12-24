@@ -1,0 +1,19 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn find(xs: &[u32], x: u32) -> Option<usize> {
+    let mut i = 0;
+    while i < xs.len() {
+        if xs[i] == x {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn main() -> u8 {
+    let xs: [u32; 3] = [1, 2, 3];
+    // `unwrap` on a `None` that only a run finds.
+    find(&xs, 9).unwrap() as u8
+}

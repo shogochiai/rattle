@@ -1,0 +1,10 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn depth<T: Copy>(x: T, n: u32) -> u32 {
+    if n == 0 { 0 } else { 1 + depth(x, n - 1) }
+}
+
+fn main() -> u8 {
+    (depth(1u8, 20) + depth((1u64, 2u64), 22)) as u8
+}

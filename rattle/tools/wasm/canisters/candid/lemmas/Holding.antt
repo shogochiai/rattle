@@ -1,0 +1,168 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Nodes that hold trees: they still do as the tables grow, and the items of a list or a record hold what its parts do.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], false, inl, inr, leb, ltb, refl, true, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use drop, get_elem?, length, length-append, take, take-append_of_le, take-length
+from native.Bool use ltb-eq-true_iff
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.specs use Grows, bytes_of, count_of, item_of, node_at, piece
+from Rattle.candid.specs.Lemmas.Leb use none-or-some
+from Rattle.candid.specs.Lemmas.Tables use get-append, get-append-right, get-lt, item_of-append, node_at-append, piece-append
+from Rattle.candid.specs.Message use Holds, HoldsAll, HoldsItems, Tree, Trees
+from Rattle.candid.types use Value, Values
+
+pub bytes_of-append : (a b : Values) (o : Option Value) (p : List ℕ) → Grows a b → bytes_of a o ≡ Some p → bytes_of b o ≡ Some p
+bytes_of-append a b (Some (Value.Text f c)) p g h = rw g.2.1 (piece-append a.bytes g.2.0 f c p h)
+bytes_of-append a b (Some (Value.Blob f c)) p g h = rw g.2.1 (piece-append a.bytes g.2.0 f c p h)
+bytes_of-append a b (Some (Value.Principal f c)) p g h = rw g.2.1 (piece-append a.bytes g.2.0 f c p h)
+bytes_of-append a b (Some Value.Null) p g h = absurd (cc h)
+bytes_of-append a b (Some Value.Reserved) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.Bool x)) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.Nat x)) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.Int x)) p g h = absurd (cc h)
+bytes_of-append a b (Some Value.Absent) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.Present x)) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.List x y)) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.Record x y)) p g h = absurd (cc h)
+bytes_of-append a b (Some (Value.Variant x y)) p g h = absurd (cc h)
+bytes_of-append a b None p g h = absurd (cc h)
+
+-- A node that is there stays what it is.
+same-node : (a b : Values) (node : ℕ) (v : Value) → Grows a b → node_at a node ≡ Some v → node_at b node ≡ node_at a node
+same-node a b node v g h = node_at-append a b node v g h ∙ sym h
+
+bytes-stay : (a b : Values) (node : ℕ) (v : Value) (p : List ℕ) → Grows a b → node_at a node ≡ Some v
+  → bytes_of a (node_at a node) ≡ Some p → bytes_of b (node_at b node) ≡ Some p
+bytes-stay a b node v p g h e = rw (same-node a b node v g h) (bytes_of-append a b (node_at a node) p g e)
+
+mutual
+  pub holds-grows : (a b : Values) (node : ℕ) (t : Tree) → Grows a b → Holds a node t → Holds b node t
+  holds-grows a b node Tree.Null g h = node_at-append a b node Value.Null g h
+  holds-grows a b node Tree.Reserved g h = node_at-append a b node Value.Reserved g h
+  holds-grows a b node (Tree.Boolean x) g h = node_at-append a b node (Value.Bool x) g h
+  holds-grows a b node (Tree.Nat x) g h = node_at-append a b node (Value.Nat x) g h
+  holds-grows a b node (Tree.Int x) g h = node_at-append a b node (Value.Int x) g h
+  holds-grows a b node (Tree.Text p) g h =
+      (h.0, h.1, node_at-append a b node (Value.Text h.0 h.1) g h.2, bytes-stay a b node (Value.Text h.0 h.1) p g h.2 h.3)
+  holds-grows a b node (Tree.Principal p) g h =
+      (h.0, h.1, node_at-append a b node (Value.Principal h.0 h.1) g h.2, bytes-stay a b node (Value.Principal h.0 h.1) p g h.2 h.3)
+  holds-grows a b node Tree.Absent g h = node_at-append a b node Value.Absent g h
+  holds-grows a b node (Tree.Present v) g h = (h.0, node_at-append a b node (Value.Present h.0) g h.1, holds-grows a b h.0 v g h.2)
+  holds-grows a b node (Tree.Blob p) g h =
+      (h.0, h.1, node_at-append a b node (Value.Blob h.0 h.1) g h.2, bytes-stay a b node (Value.Blob h.0 h.1) p g h.2 h.3)
+  holds-grows a b node (Tree.Vec vs) g h =
+      (h.0, h.1, node_at-append a b node (Value.List h.0 h.1) g h.2, items-grow a b node (Value.List h.0 h.1) 0 vs g h.2 h.3)
+  holds-grows a b node (Tree.Record vs) g h =
+      (h.0, h.1, node_at-append a b node (Value.Record h.0 h.1) g h.2, items-grow a b node (Value.Record h.0 h.1) 0 vs g h.2 h.3)
+  holds-grows a b node (Tree.Variant c v) g h = (h.0, node_at-append a b node (Value.Variant c h.0) g h.1, holds-grows a b h.0 v g h.2)
+  holds-grows a b node (Tree.Float p) g h = h
+  holds-grows a b node (Tree.Service p) g h = h
+  holds-grows a b node Tree.Func g h = h
+  holds-grows a b node Tree.Future g h = h
+
+  items-grow : (a b : Values) (node : ℕ) (v : Value) (k : ℕ) (ts : Trees) → Grows a b → node_at a node ≡ Some v
+    → HoldsItems a node k ts → HoldsItems b node k ts
+  items-grow a b node v k Trees.End g n h = rw (same-node a b node v g n) h
+  items-grow a b node v k (Trees.More t ts) g n h =
+      (h.0, rw (same-node a b node v g n) (item_of-append a b (node_at a node) k h.0 g h.1), holds-grows a b h.0 t g h.2,
+       items-grow a b node v (suc k) ts g n h.3)
+
+pub all-grow : (a b : Values) (ns : List ℕ) (ts : Trees) → Grows a b → HoldsAll a ns ts → HoldsAll b ns ts
+all-grow a b [] Trees.End g h = h
+all-grow a b [] (Trees.More t ts) g h = absurd h
+all-grow a b (n ∷ ns) Trees.End g h = absurd h
+all-grow a b (n ∷ ns) (Trees.More t ts) g h = (holds-grows a b n t g h.0, all-grow a b ns ts g h.1)
+
+-- ---- Trees one after the other
+
+abbrev pub joined : Trees → Trees → Trees
+joined Trees.End b = b
+joined (Trees.More v vs) b = Trees.More v (joined vs b)
+
+abbrev pub one : Tree → Trees
+one v = Trees.More v Trees.End
+
+abbrev pub size : Trees → ℕ
+size Trees.End = 0
+size (Trees.More v vs) = suc (size vs)
+
+pub joined-one : (a : Trees) (v : Tree) (b : Trees) → joined (joined a (one v)) b ≡ joined a (Trees.More v b)
+joined-one Trees.End v b = refl
+joined-one (Trees.More x a) v b = ap (Trees.More x) (joined-one a v b)
+
+pub joined-end : (a : Trees) → joined a Trees.End ≡ a
+joined-end Trees.End = refl
+joined-end (Trees.More x a) = ap (Trees.More x) (joined-end a)
+
+pub size-one : (a : Trees) (v : Tree) → size (joined a (one v)) ≡ suc (size a)
+size-one Trees.End v = refl
+size-one (Trees.More x a) v = ap suc (size-one a v)
+
+pub all-one : (values : Values) (ns : List ℕ) (ts : Trees) (n : ℕ) (t : Tree) → HoldsAll values ns ts → Holds values n t
+  → HoldsAll values (ns ++ (n ∷ [])) (joined ts (one t))
+all-one values [] Trees.End n t h m = (m, tt)
+all-one values [] (Trees.More x ts) n t h m = absurd h
+all-one values (y ∷ ns) Trees.End n t h m = absurd h
+all-one values (y ∷ ns) (Trees.More x ts) n t h m = (h.0, all-one values ns ts n t h.1 m)
+
+pub held-size : (values : Values) (ns : List ℕ) (ts : Trees) → HoldsAll values ns ts → size ts ≡ length ns
+held-size values [] Trees.End h = refl
+held-size values [] (Trees.More t ts) h = absurd h
+held-size values (n ∷ ns) Trees.End h = absurd h
+held-size values (n ∷ ns) (Trees.More t ts) h = ap suc (held-size values ns ts h.1)
+
+-- ---- The items of a node
+
+-- The items of `node` from `k` on are `ns`.
+items-of : (values : Values) (node k : ℕ) (ns : List ℕ) (ts : Trees) → count_of (node_at values node) ≡ Some (k + length ns)
+  → ((j x : ℕ) → get_elem? ns j ≡ Some x → item_of values (node_at values node) (k + j) ≡ Some x)
+  → HoldsAll values ns ts → HoldsItems values node k ts
+items-of values node k [] Trees.End c get h = let e : k + 0 ≡ k = omega in rw e at c
+items-of values node k [] (Trees.More t ts) c get h = absurd h
+items-of values node k (n ∷ ns) Trees.End c get h = absurd h
+items-of values node k (n ∷ ns) (Trees.More t ts) c get h =
+    let e : k + 0 ≡ k = omega in
+    let s : k + suc (length ns) ≡ suc k + length ns = omega in
+    (n, rw e at (get 0 n refl), h.0,
+     items-of values node (suc k) ns ts (rw s at c)
+       (λ j x g. let q : k + suc j ≡ suc k + j = omega in rw q at (get (suc j) x g)) h.1)
+
+item-in : (values : Values) (before ns : List ℕ) (j x : ℕ) → values.items ≡ before ++ ns → get_elem? ns j ≡ Some x
+  → get_elem? values.items (length before + j) ≡ Some x
+item-in values before ns j x e g = rw e (get-append-right before ns j ∙ g)
+
+in-range : {A : Type 0} (l : List A) (j : ℕ) (x : A) → get_elem? l j ≡ Some x → ltb j (length l) ≡ true
+in-range l j x h = (ltb-eq-true_iff j (length l)).1 (get-lt l j x h)
+
+pub list-holds : (values : Values) (node : ℕ) (before ns : List ℕ) (ts : Trees)
+  → node_at values node ≡ Some (Value.List (length before) (length ns)) → values.items ≡ before ++ ns → HoldsAll values ns ts
+  → Holds values node (Tree.Vec ts)
+list-holds values node before ns ts n e h =
+    (length before, length ns, n,
+      items-of values node 0 ns ts (let z : 0 + length ns ≡ length ns = omega in rw (n, z) refl)
+        (λ j x g. let z : 0 + j ≡ j = omega in rw (n, z, in-range ns j x g) (item-in values before ns j x e g)) h)
+
+pub record-holds : (values : Values) (node : ℕ) (before ns : List ℕ) (ts : Trees)
+  → node_at values node ≡ Some (Value.Record (length before) (length ns)) → values.items ≡ before ++ ns → HoldsAll values ns ts
+  → Holds values node (Tree.Record ts)
+record-holds values node before ns ts n e h =
+    (length before, length ns, n,
+      items-of values node 0 ns ts (let z : 0 + length ns ≡ length ns = omega in rw (n, z) refl)
+        (λ j x g. let z : 0 + j ≡ j = omega in rw (n, z, in-range ns j x g) (item-in values before ns j x e g)) h)
+
+-- ---- Values cut back
+
+take-back : {A : Type 0} (l r : List A) → take (length l) (l ++ r) ≡ l
+take-back l r = take-append_of_le (length l) l r (omega) ∙ take-length l
+
+-- What was added to `a` is gone.
+pub cut-back : (a b c : Values) → Grows a b → c.nodes ≡ take (length a.nodes) b.nodes → c.items ≡ take (length a.items) b.items
+  → c.bytes ≡ take (length a.bytes) b.bytes → Grows a c
+cut-back a b c g n i y =
+    (([], n ∙ rw g.0.1 (take-back a.nodes g.0.0) ∙ sym (append-nil a.nodes)),
+     ([], i ∙ rw g.1.1 (take-back a.items g.1.0) ∙ sym (append-nil a.items)),
+     ([], y ∙ rw g.2.1 (take-back a.bytes g.2.0) ∙ sym (append-nil a.bytes)))

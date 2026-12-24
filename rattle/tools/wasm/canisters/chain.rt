@@ -1,0 +1,26 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister whose entry points call each other: an exported function that other code of the canister calls too.
+//! On the optimized path each must stay an entry point, though its callers may inline it.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(export_name = "canister_query_get")]
+pub extern "C" fn get() {
+    ic0::reply(&ic0::le_bytes(COUNT.load(Ordering::SeqCst)));
+}
+
+#[unsafe(export_name = "canister_update_bump")]
+pub extern "C" fn bump() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    get();
+}
+
+#[unsafe(export_name = "canister_update_bump_twice")]
+pub extern "C" fn bump_twice() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    bump();
+}
