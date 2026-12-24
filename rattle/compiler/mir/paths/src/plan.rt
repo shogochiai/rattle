@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A number for each path of a function, and what a program has to add up to know it as it runs. The
+//! README says how to use one.
+//!
+//! Every jump goes forward but the one to a loop's top, where a path ends. So the steps of a `Run`,
+//! read backwards, say at each point how many ways lead on from it. An arm's weight is how many ways
+//! the arms before it have together, as Ball and Larus have it, so the numbers have no gaps and are in
+//! the order of the choices.
+
+use crate::never::is_set;
+use crate::run::{End, Found, Run, Start, Step};
+use mir::{Entry, Function};
+
+/// What a path comes to next.
+#[derive(Clone, Copy)]
+enum Next {
+    Decision(usize),
+    End(End),
+}
+
+/// How many ways lead on from a point, and what they all come to first.
+#[derive(Clone, Copy)]
+struct Onward {
+    ways: u64,
+    next: Next,
+}
+
+/// An arm or a start.
+#[derive(Clone, Copy)]
+struct Edge {
+    /// What a path that takes it adds to its number.
+    weight: u64,
+    next: Next,
+}
+
+/// A decision that is read backwards.
+#[derive(Drop)]
+struct Reading {
+    after: Onward,
+    /// What each arm leads to, from the last one on. An arm that no path can take has no ways.
+    arms: Vec<Onward>,
+}
+
+/// One path.
+#[derive(Clone, Debug, Drop)]
+pub struct Route {
+    pub start: Start,
+    /// Each decision that it passes, with the arm that it takes there.
+    pub choices: Vec<(usize, usize)>,
+    pub end: End,
+}
+
+/// The numbers of a function's paths. They count from 0, in the order that the dump lists the paths.
+#[derive(Drop)]
+pub struct Plan {
+    starts: Vec<(Start, Edge)>,
+    /// For each decision, its arms.
+    decisions: Vec<Vec<Edge>>,
+    paths: u64,
+}
+
+impl Plan {
+    /// The plan of a function, unless it has too many paths for a `u64` to number.
+    pub fn new(function: &Function<'_>) -> Option<Self> {
+        let mut run = Run::new();
+        run.count(function);
+        let is_coroutine = match &function.entry {
+            Entry::Start => false,
+            Entry::Resume(..) => true,
+        };
+        let plan = Plan::of(&run.found, is_coroutine);
+        if plan.paths == u64::MAX { None } else { Some(plan) }
+    }
+
+    /// The plan of what a count found. If its `paths` stopped at `u64::MAX`, it numbers nothing.
+    pub(crate) fn of(found: &Found, is_coroutine: bool) -> Self {
+        let mut onward = ending(End::Fault);
+        // What comes after each open block or loop.
+        let mut open: Vec<Onward> = Vec::new();
+        let mut readings: Vec<Reading> = Vec::new();
+        let mut decisions: Vec<Vec<Edge>> = Vec::new();
+        let mut labels: Vec<(Start, Onward)> = Vec::new();
+        let mut loops: Vec<(Start, Onward)> = Vec::new();
+        for step in found.steps.iter().rev() {
+            match *step {
+                Step::Open => {
+                    let _unused = open.pop();
+                }
+                Step::Top(index) => {
+                    if is_set(&found.repeats, index) {
+                        loops.push((Start::Loop(index), onward));
+                    }
+                }
+                Step::Close => open.push(onward),
+                Step::Exit(depth) => {
+                    let after = open.iter().rev().nth(depth).copied();
+                    onward = match after {
+                        Some(after) => after,
+                        None => ending(End::Fault),
+                    };
+                }
+                Step::End(end) => onward = ending(end),
+                Step::Label(label) => labels.push((Start::Label(label), onward)),
+                Step::Join => readings.push(Reading {
+                    after: onward,
+                    arms: Vec::new(),
+                }),
+                Step::Arm(can_take) => {
+                    if let Some(reading) = readings.last_mut() {
+                        if !can_take {
+                            onward.ways = 0;
+                        }
+                        reading.arms.push(onward);
+                        onward = reading.after;
+                    }
+                }
+                Step::Decide => {
+                    if let Some(reading) = readings.pop() {
+                        let index = found
+                            .decisions
+                            .len()
+                            .saturating_sub(decisions.len())
+                            .saturating_sub(1);
+                        let (arms, ways) = weigh(&reading.arms);
+                        decisions.push(arms);
+                        onward = if ways == 0 {
+                            ending(End::Unreachable)
+                        } else {
+                            Onward {
+                                ways,
+                                next: Next::Decision(index),
+                            }
+                        };
+                    }
+                }
+            }
+        }
+        decisions.reverse();
+
+        let mut points: Vec<(Start, Onward)> = Vec::new();
+        if !is_coroutine {
+            points.push((Start::Entry, onward));
+        }
+        labels.reverse();
+        loops.reverse();
+        points.extend_from_slice(&labels);
+        points.extend_from_slice(&loops);
+        let mut starts = Vec::new();
+        let mut paths = 0u64;
+        for (start, point) in points.iter() {
+            starts.push((
+                *start,
+                Edge {
+                    weight: paths,
+                    next: point.next,
+                },
+            ));
+            paths = paths.saturating_add(point.ways);
+        }
+        Plan {
+            starts,
+            decisions,
+            paths,
+        }
+    }
+
+    /// How many paths there are, which is one more than the last one's number.
+    pub fn paths(&self) -> u64 {
+        self.paths
+    }
+
+    /// Each start, with the number that a path has there.
+    pub fn starts(&self) -> Vec<(Start, u64)> {
+        let mut starts = Vec::new();
+        for (start, edge) in self.starts.iter() {
+            starts.push((*start, edge.weight));
+        }
+        starts
+    }
+
+    /// What a path adds to its number at each arm of a decision.
+    pub fn weights(&self, decision: usize) -> Vec<u64> {
+        let mut weights = Vec::new();
+        if let Some(arms) = self.decisions.get(decision) {
+            for arm in arms.iter() {
+                weights.push(arm.weight);
+            }
+        }
+        weights
+    }
+
+    /// The path with this number.
+    pub fn route(&self, number: u64) -> Option<Route> {
+        if number >= self.paths {
+            return None;
+        }
+        let mut found = None;
+        for (start, edge) in self.starts.iter() {
+            if edge.weight <= number {
+                found = Some((*start, *edge));
+            }
+        }
+        let (start, mut edge) = found?;
+        let mut left = number.saturating_sub(edge.weight);
+        let mut choices = Vec::new();
+        // A path passes each decision once at most.
+        for _ in 0..=self.decisions.len() {
+            match edge.next {
+                Next::End(end) => {
+                    return if left == 0 {
+                        Some(Route {
+                            start,
+                            choices,
+                            end,
+                        })
+                    } else {
+                        None
+                    };
+                }
+                Next::Decision(decision) => {
+                    // An arm that no path can take has the weight of the next one that a path can, or
+                    // more than is left if there is none. So the last that fits is the one.
+                    let mut taken = None;
+                    for (arm, it) in self.decisions.get(decision)?.iter().enumerate() {
+                        if it.weight <= left {
+                            taken = Some((arm, *it));
+                        }
+                    }
+                    let (arm, it) = taken?;
+                    left = left.saturating_sub(it.weight);
+                    choices.push((decision, arm));
+                    edge = it;
+                }
+            }
+        }
+        None
+    }
+}
+
+fn ending(end: End) -> Onward {
+    Onward {
+        ways: 1,
+        next: Next::End(end),
+    }
+}
+
+/// The arms in order, and how many ways they have together.
+fn weigh(backwards: &[Onward]) -> (Vec<Edge>, u64) {
+    let mut arms = Vec::new();
+    let mut ways = 0u64;
+    for arm in backwards.iter().rev() {
+        arms.push(Edge {
+            weight: ways,
+            next: arm.next,
+        });
+        ways = ways.saturating_add(arm.ways);
+    }
+    (arms, ways)
+}

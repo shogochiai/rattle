@@ -13,6 +13,9 @@
   - switch のキーは 10 進数の文字列
   - 同じ始点の中でパスに重複が無く、選択の列は辞書順
   - 始点は、入口（コルーチンなら各ラベル）と、周回するループ
+  - パスの番号: `starts` は始点の順で 0 から増え、`weights` は死んでいない分岐だけにあって 0 から減らずに並び、
+    始点の番号と通ったアームの重みの和が、`listed` の中の位置に等しい。数が頭打ちなら、番号は付かない。
+    並んでいない関数でも、いちばん大きい重みの和が最後の番号に届く。番号の欄が無い古いダンプでは、番号は調べない
   - arms / branches / totals が分岐の一覧から計算し直した値に等しい
   - ソース位置: `at` は `path:line:column` の形、`from` は 6 語のどれかで分岐の種類 (cond / switch) と合う、
     `resume` は always が 1、`macros` は空でない文字列の列、関数の中では全部の分岐に `from` があるか全部に無い、
@@ -126,6 +129,34 @@ def check_function(function, limit):
     if function["entry"] == "start" and function["labels"]:
         errors += fail(name, "a function that is no coroutine starts paths at labels")
 
+    starts = [["entry"]] if function["entry"] == "start" else [["label", it] for it in function["labels"]]
+    starts += [["loop", it] for it in function["repeating"]]
+    # A dump of a compiler from before the numbers has neither field.
+    is_old = "starts" not in function and not any("weights" in d for d in decisions)
+    numbered = function.get("starts")
+    if not is_old and (numbered is None) != (paths >= 2**64 - 1):
+        errors += fail(name, f"starts is {numbered}, for {paths} paths")
+    if numbered is not None:
+        bases = [number for _, number in numbered]
+        if [start for start, _ in numbered] != starts:
+            errors += fail(name, f"starts is {numbered}, and the function's are {starts}")
+        most = bases[-1] if bases else -1
+        for d in decisions:
+            open_arms = [d["always"]] if "always" in d else range(d["arms"])
+            most += max((w for arm, w in enumerate(d.get("weights", [])) if arm in open_arms
+                         and arm not in d.get("unreachable", [])), default=0)
+        if most < paths - 1:
+            errors += fail(name, f"no path's number is over {most}, and there are {paths} paths")
+        if bases and (bases[0] != 0 or sorted(set(bases)) != bases or bases[-1] >= paths):
+            errors += fail(name, f"starts is {numbered}, for {paths} paths")
+    for index, d in enumerate(decisions):
+        weights = d.get("weights")
+        if (weights is None) != (numbered is None or d.get("dead", False)):
+            errors += fail(name, f"decision {index} has the weights {weights}")
+        elif weights is not None and (len(weights) != d["arms"] or weights[0] != 0 or sorted(weights) != weights
+                                      or weights[-1] > paths):
+            errors += fail(name, f"decision {index} has the weights {weights}, for {paths} paths")
+
     listed = function["listed"]
     if listed is None:
         if paths <= limit and paths < 2**64 - 1:
@@ -136,13 +167,18 @@ def check_function(function, limit):
     if len(listed) != paths:
         errors += fail(name, f"{len(listed)} paths are listed of {paths}")
 
-    starts = [["entry"]] if function["entry"] == "start" else [["label", it] for it in function["labels"]]
-    starts += [["loop", it] for it in function["repeating"]]
+    first = {tuple(start): number for start, number in numbered or []}
     tally = dict.fromkeys(ENDS, 0)
     taken = set()
     last_start, last_choices = None, None
     seen_starts = []
-    for path in listed:
+    for place, path in enumerate(listed):
+        # A choice out of range is reported below.
+        weights = [dict(enumerate(decisions[decision].get("weights", []))).get(arm, 0) if decision < len(decisions)
+                   else 0 for decision, arm in path["choices"]]
+        number = first.get(tuple(path["start"]), 0) + sum(weights)
+        if not is_old and number != place:
+            errors += fail(name, f"path {place} has the number {number}")
         start, choices, end = path["start"], path["choices"], path["end"]
         if start not in starts:
             errors += fail(name, f"a path starts at {start}")

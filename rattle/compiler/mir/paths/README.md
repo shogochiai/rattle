@@ -59,7 +59,7 @@ Each function has these.
 | `id` | The hash of that path, which the compiler's other files name it by, as 16 hex digits |
 | `entry` | `"start"`, or `"resume"` for a coroutine |
 | `at` | Where the item starts that the function is written in, as `path:line:column`. [Below](#where-a-decision-is-written) says which functions have none. |
-| `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; `unreachable`, `always` and `dead` as above, where they apply; and `at`, `from` and `macros` as below, where they are known. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
+| `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; `unreachable`, `always` and `dead` as above, where they apply; the `weights` of its arms, as [below](#the-number-of-a-path); and `at`, `from` and `macros` as below, where they are known. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
 | `loops` | How many loops it has |
 | `repeating` | The loops that have a next round, and so start paths |
 | `labels` | A coroutine's labels that start paths, in the order of the body |
@@ -67,6 +67,7 @@ Each function has these.
 | `branches` | How many of those arms a path can take: those of a decision that is not dead, without the unreachable ones and those that a constant rules out |
 | `paths` | How many paths it has |
 | `ends` | How many of the paths end in each way |
+| `starts` | Each start of a path with the number that a path has there, as [below](#the-number-of-a-path), or `null` if the count stopped |
 | `listed` | Each path, or `null` if there are more than the limit, or the count stopped |
 
 A count stops at 18446744073709551615, which then means that many or more. Those that can get there are a function's `paths` and `ends` and the totals of those, so a total that stopped can be less than the sum of what it adds up.
@@ -82,6 +83,22 @@ Each path has these.
 The paths of one start are together, in the order of their choices. The starts come in this order: the entry or the labels, and then the loops.
 
 A `"fault"` is a body that ends with no return, or an exit that names no block or loop. The compiler writes neither, so its count is 0.
+
+## The number of a path
+
+Each path of a function has a number, which is its place in `listed`, from 0. A function with more paths than the limit has the same numbers, though the dump doesn't list its paths. Only one whose count stopped has none: its `starts` is `null`, and its decisions have no `weights`.
+
+A path's number is that of its start, in `starts`, and the weights of the arms that it takes, added up. A decision's `weights` has one for each arm, and a dead decision has none. So a program that keeps one number for each call knows its path at the end, which is what Ball and Larus do:
+
+- **At a start,** it sets the number: at the function's entry, at a label that a coroutine goes on from, and at the top of a loop on each round after the first. What it had before is of the path that ended.
+- **At the start of an arm,** it adds the arm's weight. Many are 0.
+- **At an end,** it counts the path that has the number: before a `Return` or an `Abort`, before a call that never returns, and before a jump back to a loop's top, which is an `Exit` to the loop or the end of its body.
+
+Nothing of that depends on what runs the code or where the counts go. Whatever adds it to a program needs just the numbers of the decisions and loops, which are in written order, and which calls never return, which `Chart` says. In a compiler, `Plan` gives the starts and weights of one function, and `Plan::route` the path that a number names. Outside one, the starts and weights are in the dump, and so is each path that a number names, if the function's paths are listed.
+
+To name the path that a call is on before its end, as a record's `cut` does, takes the number and the last decision that the path has passed, which is none again at each start. That path begins as the one that has the number does, up to and with that decision. Before any decision, only its start is known. Another path may have the same number at that point, so the number isn't enough by itself.
+
+To read a number back, take the last start whose number is not over it, and what is left after that. Then, at each decision that the path comes to, take the last arm whose weight is not over what is left, and subtract it. A decision that has no arm left to take ends the path. At any other, this chooses no arm that a path can't take, though such an arm has a weight too. Which decision comes next is in the MIR and not in the dump, so for a function that the dump doesn't list, this takes `Plan::route` or a larger limit.
 
 ## Where a decision is written
 
@@ -159,14 +176,14 @@ To read the two together:
 - **The places of loops and ends.** Only a function and its decisions have a place. A path's start at a loop and its end are numbers and words, with no place of their own.
 - **Contracts.** The dump doesn't know which functions may panic, or what a `requires` rules out. It marks only what the MIR itself shows to be unreachable.
 - **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So a record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
-- **The paths that a compiled program takes.** Only the interpreter records. Code that a pass adds to each arm could count too, but `tools/profile` says why the compiler has no counting mode.
+- **The paths that a compiled program takes.** Only the interpreter records. The dump gives what a pass that adds such code needs, but there is no such pass here, and `tools/profile` says why the compiler has no counting mode.
 - **Paths across calls.** Each function's paths are its own.
 
 ## How it works
 
 `src/run.rt` goes through a body once, in written order, and keeps how many paths reach the next statement. A decision gives that number to each arm that a path can take, and adds up what comes out of them. An exit adds its number to its block's end, or ends its paths at its loop's top. This is enough because every jump but the one to a loop's top goes forward. A loop starts paths only if a path reaches its next round, and those may reach the next round of another loop, so the count repeats until it finds no more such loops. That is one pass for a function with no loop that comes round, and two for most others.
 
-To list the paths it goes through the body once for each, taking the arms that a list of choices names. The next path's choices are the last one's with the last arm that can change moved on to the next that a path can take, as a mileage counter turns. The count and the list come from the same code, and the step fails if they disagree.
+`src/plan.rt` numbers the paths. The pass also lists what the paths meet: blocks, exits, arms, labels and ends. Read backwards, that says at each point how many ways lead on from it, since every jump but the one to a loop's top goes forward. An arm's weight is how many ways the arms before it have together. So the numbers have no gaps, and are in the order of the choices, first by the first decision's arm. The dump lists a function's paths by reading back each number in turn, so there is one place that decides what a number means. The two counts, one forwards and one backwards, have to agree, and the step fails if they don't.
 
 The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 

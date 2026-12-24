@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! One pass over a function's body. It either counts the paths from every start at once, or
-//! follows the one path that a start and a list of choices name.
+//! One pass over a function's body, which counts the paths from every start at once, and lists what
+//! the paths meet for a `Plan` to number them by.
 //!
 //! A pass reads the statements in written order, and keeps how many paths reach the next one. That
 //! is enough, since a body's only backward jumps are to the tops of its loops, and a path ends there.
@@ -11,7 +11,7 @@ use mir::{Arm, Body, Entry, Function, List, Operand, Statement, Ty, Walk};
 use std::mem::replace;
 
 /// Where a path starts.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     /// The function's first statement.
     Entry,
@@ -22,7 +22,7 @@ pub enum Start {
 }
 
 /// Where a path ends.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum End {
     Return,
     /// The end of this loop's body, or an exit to its top. The next round is another path.
@@ -134,15 +134,30 @@ pub(crate) struct Found {
     /// decision whose arm it is in, since then nothing stores it to go on from.
     pub(crate) labels: Vec<u32>,
     pub(crate) ends: Ends,
+    pub(crate) steps: Vec<Step>,
 }
 
-/// The arm that a path takes at a decision.
+/// What the paths through a body meet, in written order.
 #[derive(Clone, Copy)]
-pub(crate) struct Choice {
-    pub(crate) decision: usize,
-    pub(crate) arm: usize,
-    /// How many arms after this one are left to take, for the paths that are the same until here.
-    later: usize,
+pub(crate) enum Step {
+    /// A block or a loop starts.
+    Open,
+    /// The top of this loop, where its next round starts.
+    Top(usize),
+    /// A block or a loop ends.
+    Close,
+    /// The paths that come here go on after the block that this many are inside of.
+    Exit(usize),
+    /// The paths that come here end.
+    End(End),
+    /// A label that starts paths.
+    Label(u32),
+    /// A decision starts. Its arms follow, and then its `Join`.
+    Decide,
+    /// The next arm starts, and the one before it ends. This says whether a path can take it.
+    Arm(bool),
+    /// The last arm ends.
+    Join,
 }
 
 /// A block or a loop that is open.
@@ -170,8 +185,8 @@ enum Frame<'a> {
 struct Rest<'a> {
     /// The arm that is running.
     arm: usize,
-    /// The only arm that the paths take, if they don't take every one that they can.
-    only: Option<usize>,
+    /// The only arm that a constant condition takes.
+    always: Option<usize>,
     /// How many paths go on into the arms.
     given: u64,
     /// How many have reached the end of an arm.
@@ -182,10 +197,6 @@ struct Rest<'a> {
 
 #[derive(Drop)]
 pub(crate) struct Run {
-    /// The start of the one path to follow. With none, the pass counts the paths from every start.
-    only: Option<Start>,
-    /// Whether the path to follow has started.
-    has_started: bool,
     /// How many paths reach the next statement.
     reaching: u64,
     /// The blocks and loops around it, with the innermost last.
@@ -200,27 +211,17 @@ pub(crate) struct Run {
     label_count: u32,
     /// The labels that a count has met where a coroutine could go on, whether or not it does.
     met: Vec<u32>,
-    /// How many decisions and loops came before the next statement.
-    decisions: usize,
+    /// How many loops came before the next statement.
     loops: usize,
     /// The loops that start paths, as the last count found them.
     seeds: Vec<bool>,
     seeded: usize,
     pub(crate) found: Found,
-    /// The arms that the path to follow takes. A pass adds the first arm of each decision after them.
-    pub(crate) choices: Vec<Choice>,
-    /// How many of those the pass has come to.
-    used: usize,
-    end: Option<End>,
-    /// Whether a pass met another decision than its choices name. Only a bug here does that.
-    pub(crate) is_broken: bool,
 }
 
 impl Run {
     pub(crate) fn new() -> Self {
         Run {
-            only: None,
-            has_started: false,
             reaching: 0,
             open: Vec::new(),
             reached: Vec::new(),
@@ -228,7 +229,6 @@ impl Run {
             nevers: Nevers::new(),
             label_count: 0,
             met: Vec::new(),
-            decisions: 0,
             loops: 0,
             seeds: Vec::new(),
             seeded: 0,
@@ -238,11 +238,8 @@ impl Run {
                 repeating: 0,
                 labels: Vec::new(),
                 ends: Ends::none(),
+                steps: Vec::new(),
             },
-            choices: Vec::new(),
-            used: 0,
-            end: None,
-            is_broken: false,
         }
     }
 
@@ -254,8 +251,6 @@ impl Run {
     /// functions: more only if the paths from a loop's top reach the next round of a loop that the
     /// others don't.
     pub(crate) fn count(&mut self, function: &Function<'_>) {
-        self.only = None;
-        self.end = None;
         self.seeds.clear();
         self.seeded = 0;
         'passes: loop {
@@ -264,6 +259,7 @@ impl Run {
             self.found.repeating = 0;
             self.found.labels.clear();
             self.found.ends = Ends::none();
+            self.found.steps.clear();
             self.pass(function);
             if self.found.repeating == self.seeded {
                 return;
@@ -271,34 +267,6 @@ impl Run {
             self.seeds.clear();
             self.seeds.extend_from_slice(&self.found.repeats);
             self.seeded = self.found.repeating;
-        }
-    }
-
-    /// Follows the path that has this start and takes the arms in `choices`, and then the first
-    /// arm of each later decision, which it adds to them. It gives how the path ends.
-    pub(crate) fn follow(&mut self, function: &Function<'_>, start: Start) -> Option<End> {
-        self.only = Some(start);
-        self.has_started = false;
-        self.used = 0;
-        self.end = None;
-        self.pass(function);
-        self.end
-    }
-
-    /// Changes `choices` to those of the next path with the same start. It gives whether there is one.
-    pub(crate) fn advance(&mut self) -> bool {
-        'choices: loop {
-            match self.choices.last_mut() {
-                Some(choice) => {
-                    if choice.later != 0 {
-                        choice.arm = choice.arm.saturating_add(1);
-                        choice.later = choice.later.saturating_sub(1);
-                        return true;
-                    }
-                }
-                None => return false,
-            }
-            let _unused = self.choices.pop();
         }
     }
 
@@ -315,9 +283,6 @@ impl Run {
                 self.finish(End::Fault, paths);
                 return;
             }
-            if self.end.is_some() {
-                return;
-            }
         }
     }
 
@@ -326,7 +291,6 @@ impl Run {
         self.reached.clear();
         self.storages = 0;
         self.met.clear();
-        self.decisions = 0;
         self.loops = 0;
         self.nevers.begin(function);
 
@@ -340,12 +304,7 @@ impl Run {
                 true
             }
         };
-        let starts_here = match self.only {
-            Some(start) => start == Start::Entry,
-            None => !is_coroutine,
-        };
-        self.has_started = starts_here;
-        self.reaching = if starts_here { 1 } else { 0 };
+        self.reaching = if is_coroutine { 0 } else { 1 };
     }
 
     fn statement<'a>(&mut self, walk: &mut Walk<'a, Frame<'a>>, statement: Statement<'a>) {
@@ -379,12 +338,7 @@ impl Run {
             }
             Statement::Switch(_, mut arms, last) => {
                 let count = arms.len().saturating_add(1);
-                // Only a count keeps the keys.
-                let keys = if self.only.is_none() {
-                    keys_of(arms.clone())
-                } else {
-                    Vec::new()
-                };
+                let keys = keys_of(arms.clone());
                 let decision = Decision::new(true, count, keys, None);
                 match arms.next() {
                     Some(first) => self.decide(walk, decision, first.body, arms, Some(last)),
@@ -392,6 +346,7 @@ impl Run {
                 }
             }
             Statement::Block(body) => {
+                self.found.steps.push(Step::Open);
                 self.open.push(Open {
                     loop_index: None,
                     exits: 0,
@@ -401,6 +356,7 @@ impl Run {
             Statement::Loop(body) => {
                 let index = self.loops;
                 self.loops = self.loops.saturating_add(1);
+                self.found.steps.push(Step::Open);
                 self.start_loop(index);
                 self.open.push(Open {
                     loop_index: Some(index),
@@ -424,6 +380,7 @@ impl Run {
                 self.storages = self.storages.saturating_sub(1);
             }
             Frame::Block => {
+                self.found.steps.push(Step::Close);
                 if let Some(block) = self.open.pop() {
                     self.reaching = self.reaching.saturating_add(block.exits);
                 }
@@ -431,6 +388,7 @@ impl Run {
             Frame::Loop(index) => {
                 let _unused = self.open.pop();
                 self.end_here(End::Repeat(index));
+                self.found.steps.push(Step::Close);
             }
             Frame::Arm(rest) => self.next_arm(walk, rest),
         }
@@ -445,8 +403,7 @@ impl Run {
         arms: List<'a, Arm<'a>>,
         last: Option<Body<'a>>,
     ) {
-        let index = self.decisions;
-        self.decisions = self.decisions.saturating_add(1);
+        self.found.steps.push(Step::Decide);
         let given = self.take();
 
         // No path takes an arm that starts with `Unreachable`.
@@ -484,19 +441,13 @@ impl Run {
             self.finish(End::Unreachable, given);
             flow = 0;
         }
-        let only = if self.only.is_some() && flow != 0 {
-            Some(self.choose(index, &decision, open))
-        } else {
-            decision.always
-        };
-        if self.only.is_none() {
-            decision.is_dead = given == 0;
-            self.found.decisions.push(decision);
-        }
+        let always = decision.always;
+        decision.is_dead = given == 0;
+        self.found.decisions.push(decision);
         self.reached.push(given);
         let rest = Rest {
             arm: 0,
-            only,
+            always,
             given: flow,
             fallen: 0,
             arms,
@@ -506,48 +457,14 @@ impl Run {
         walk.enter(first, Frame::Arm(rest));
     }
 
-    /// The arm that the path to follow takes at this decision, which has `open` arms to take.
-    fn choose(&mut self, index: usize, decision: &Decision, open: usize) -> usize {
-        let chosen = self.choices.get(self.used).copied();
-        let arm = match chosen {
-            Some(choice) => {
-                // `advance` goes on by one arm, which may be one that no path takes.
-                let arm = next_open(choice.arm, &decision.unreachable);
-                if choice.decision != index || arm >= decision.arms {
-                    self.is_broken = true;
-                }
-                if let Some(stored) = self.choices.get_mut(self.used) {
-                    stored.arm = arm;
-                }
-                arm
-            }
-            None => {
-                let (arm, later) = match decision.always {
-                    Some(arm) => (arm, 0),
-                    None => (next_open(0, &decision.unreachable), open.saturating_sub(1)),
-                };
-                self.choices.push(Choice {
-                    decision: index,
-                    arm,
-                    later,
-                });
-                arm
-            }
-        };
-        self.used = self.used.saturating_add(1);
-        arm
-    }
-
     fn start_arm(&mut self, rest: &Rest<'_>, body: &Body<'_>) {
-        let is_chosen = match rest.only {
+        let is_chosen = match rest.always {
             Some(arm) => arm == rest.arm,
             None => true,
         };
-        self.reaching = if is_chosen && !starts_unreachable(body) {
-            rest.given
-        } else {
-            0
-        };
+        let can_take = is_chosen && !starts_unreachable(body);
+        self.found.steps.push(Step::Arm(can_take));
+        self.reaching = if can_take { rest.given } else { 0 };
     }
 
     /// Goes on with the next arm, or after the decision if that was the last one.
@@ -564,6 +481,7 @@ impl Run {
                 walk.enter(body, Frame::Arm(rest));
             }
             None => {
+                self.found.steps.push(Step::Join);
                 self.reaching = rest.fallen;
                 let _unused = self.reached.pop();
             }
@@ -571,53 +489,32 @@ impl Run {
     }
 
     fn start_loop(&mut self, index: usize) {
-        match self.only {
-            None => {
-                self.found.repeats.push(false);
-                if is_set(&self.seeds, index) {
-                    self.reaching = self.reaching.saturating_add(1);
-                }
-            }
-            Some(start) => {
-                if start == Start::Loop(index) && !self.has_started {
-                    self.has_started = true;
-                    self.reaching = 1;
-                }
-            }
+        self.found.steps.push(Step::Top(index));
+        self.found.repeats.push(false);
+        if is_set(&self.seeds, index) {
+            self.reaching = self.reaching.saturating_add(1);
         }
     }
 
     fn start_label(&mut self, label: u32) {
-        if self.storages != 0 {
+        if self.storages != 0 || label >= self.label_count || self.met.contains(&label) {
             return;
         }
-        match self.only {
-            None => {
-                if label < self.label_count && !self.met.contains(&label) {
-                    self.met.push(label);
-                    let is_stored = match self.reached.last() {
-                        Some(given) => *given != 0,
-                        None => true,
-                    };
-                    if is_stored {
-                        self.found.labels.push(label);
-                        self.reaching = self.reaching.saturating_add(1);
-                    }
-                }
-            }
-            Some(start) => {
-                if start == Start::Label(label) && !self.has_started {
-                    self.has_started = true;
-                    self.reaching = 1;
-                }
-            }
+        self.met.push(label);
+        let is_stored = match self.reached.last() {
+            Some(given) => *given != 0,
+            None => true,
+        };
+        if is_stored {
+            self.found.steps.push(Step::Label(label));
+            self.found.labels.push(label);
+            self.reaching = self.reaching.saturating_add(1);
         }
     }
 
     fn exit(&mut self, depth: u32) {
-        let paths = self.take();
         let Some(target) = self.target(depth) else {
-            self.finish(End::Fault, paths);
+            self.end_here(End::Fault);
             return;
         };
         let loop_index = match self.open.get(target) {
@@ -625,8 +522,10 @@ impl Run {
             None => None,
         };
         match loop_index {
-            Some(index) => self.finish(End::Repeat(index), paths),
+            Some(index) => self.end_here(End::Repeat(index)),
             None => {
+                self.found.steps.push(Step::Exit(depth as usize));
+                let paths = self.take();
                 if let Some(block) = self.open.get_mut(target) {
                     block.exits = block.exits.saturating_add(paths);
                 }
@@ -642,16 +541,13 @@ impl Run {
 
     /// The paths that reach this statement end at it.
     fn end_here(&mut self, end: End) {
+        self.found.steps.push(Step::End(end));
         let paths = self.take();
         self.finish(end, paths);
     }
 
     fn finish(&mut self, end: End, paths: u64) {
         if paths == 0 {
-            return;
-        }
-        if self.only.is_some() {
-            self.end = Some(end);
             return;
         }
         self.found.ends.add(end, paths);
@@ -668,15 +564,6 @@ impl Run {
     fn take(&mut self) -> u64 {
         replace(&mut self.reaching, 0)
     }
-}
-
-/// The first arm from this one on that doesn't start with `Unreachable`.
-fn next_open(from: usize, unreachable: &[usize]) -> usize {
-    let mut arm = from;
-    'arms: while unreachable.contains(&arm) {
-        arm = arm.saturating_add(1);
-    }
-    arm
 }
 
 fn keys_of(arms: List<'_, Arm<'_>>) -> Vec<Vec<u128>> {

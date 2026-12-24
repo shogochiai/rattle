@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A model of rattle/compiler/mir/paths/src/run.rt, checked against a brute-force reference.
+"""A model of rattle/compiler/mir/paths/src/run.rt and plan.rt, checked against a brute-force reference.
 
-The engine below is a line-by-line port of run.rt (same state, same rules). The reference builds
+The engine below is a line-by-line port of run.rt (same state, same rules), and `Plan` one of plan.rt. The reference builds
 explicit program points with continuations, like the MIR interpreter does, and enumerates paths by
 plain search. Random structured bodies are run through both.
 """
@@ -17,12 +17,6 @@ def sat(a, b):
 
 def starts_unreachable(body):
     return bool(body) and body[0][0] == "unreachable"
-
-
-def next_open(arm, unreachable):
-    while arm in unreachable:
-        arm += 1
-    return arm
 
 
 # ---- structured bodies -------------------------------------------------------------------------
@@ -61,24 +55,17 @@ class Walk:
 
 class Run:
     def __init__(self):
-        self.only = None
-        self.has_started = False
         self.reaching = 0
         self.open = []
         self.reached = []
         self.storages = 0
         self.label_count = 0
         self.met = []
-        self.decisions = 0
         self.loops = 0
         self.seeds = []
         self.seeded = 0
         self.found = None
         self.reset_found()
-        self.choices = []
-        self.used = 0
-        self.end = None
-        self.is_broken = False
         self.passes = 0
 
     def reset_found(self):
@@ -88,11 +75,10 @@ class Run:
             "repeating": 0,
             "labels": [],
             "ends": {},
+            "steps": [],
         }
 
     def count(self, function):
-        self.only = None
-        self.end = None
         self.seeds = []
         self.seeded = 0
         while True:
@@ -103,24 +89,6 @@ class Run:
                 return
             self.seeds = list(self.found["repeats"])
             self.seeded = self.found["repeating"]
-
-    def follow(self, function, start):
-        self.only = start
-        self.has_started = False
-        self.used = 0
-        self.end = None
-        self.pass_(function)
-        return self.end
-
-    def advance(self):
-        while True:
-            if not self.choices:
-                return False
-            choice = self.choices[-1]
-            if choice[2] != 0:
-                self.choices[-1] = (choice[0], choice[1] + 1, choice[2] - 1)
-                return True
-            self.choices.pop()
 
     def pass_(self, function):
         self.begin(function)
@@ -137,24 +105,16 @@ class Run:
                     paths = self.take()
                     self.finish(("fault",), paths)
                     return
-            if self.end is not None:
-                return
 
     def begin(self, function):
         self.open = []
         self.reached = []
         self.storages = 0
         self.met = []
-        self.decisions = 0
         self.loops = 0
         is_coroutine = function["labels"] is not None
         self.label_count = function["labels"] or 0
-        if self.only is not None:
-            starts_here = self.only == ("entry",)
-        else:
-            starts_here = not is_coroutine
-        self.has_started = starts_here
-        self.reaching = 1 if starts_here else 0
+        self.reaching = 0 if is_coroutine else 1
 
     def statement(self, walk, statement):
         kind = statement[0]
@@ -181,11 +141,13 @@ class Run:
             else:
                 self.decide(walk, decision, statement[2], arms, None)
         elif kind == "block":
+            self.found["steps"].append(("open",))
             self.open.append([None, 0])
             walk.enter(statement[1], ("block",))
         elif kind == "loop":
             index = self.loops
             self.loops += 1
+            self.found["steps"].append(("open",))
             self.start_loop(index)
             self.open.append([index, 0])
             walk.enter(statement[1], ("loop", index))
@@ -207,11 +169,13 @@ class Run:
         if kind == "storage":
             self.storages = max(self.storages - 1, 0)
         elif kind == "block":
+            self.found["steps"].append(("close",))
             block = self.open.pop()
             self.reaching = sat(self.reaching, block[1])
         elif kind == "loop":
             self.open.pop()
             self.end_here(("repeat", frame[1]))
+            self.found["steps"].append(("close",))
         elif kind == "arm":
             self.next_arm(walk, frame[1])
 
@@ -220,8 +184,7 @@ class Run:
         return {"is_switch": is_switch, "arms": arms, "unreachable": [], "always": always, "is_dead": False}
 
     def decide(self, walk, decision, first, arms, last):
-        index = self.decisions
-        self.decisions += 1
+        self.found["steps"].append(("decide",))
         given = self.take()
 
         arm = 0
@@ -244,37 +207,18 @@ class Run:
         if open_ == 0:
             self.finish(("unreachable",), given)
             flow = 0
-        if self.only is not None and flow != 0:
-            only = self.choose(index, decision, open_)
-        else:
-            only = decision["always"]
-        if self.only is None:
-            decision["is_dead"] = given == 0
-            self.found["decisions"].append(decision)
+        decision["is_dead"] = given == 0
+        self.found["decisions"].append(decision)
         self.reached.append(given)
-        rest = {"arm": 0, "only": only, "given": flow, "fallen": 0, "arms": arms, "last": last}
+        rest = {"arm": 0, "always": decision["always"], "given": flow, "fallen": 0, "arms": arms, "last": last}
         self.start_arm(rest, first)
         walk.enter(first, ("arm", rest))
 
-    def choose(self, index, decision, open_):
-        if self.used < len(self.choices):
-            choice = self.choices[self.used]
-            arm = next_open(choice[1], decision["unreachable"])
-            if choice[0] != index or arm >= decision["arms"]:
-                self.is_broken = True
-            self.choices[self.used] = (choice[0], arm, choice[2])
-        else:
-            if decision["always"] is not None:
-                arm, later = decision["always"], 0
-            else:
-                arm, later = next_open(0, decision["unreachable"]), max(open_ - 1, 0)
-            self.choices.append((index, arm, later))
-        self.used += 1
-        return arm
-
     def start_arm(self, rest, body):
-        is_chosen = rest["only"] is None or rest["only"] == rest["arm"]
-        self.reaching = rest["given"] if is_chosen and not starts_unreachable(body) else 0
+        is_chosen = rest["always"] is None or rest["always"] == rest["arm"]
+        can_take = is_chosen and not starts_unreachable(body)
+        self.found["steps"].append(("arm", can_take))
+        self.reaching = rest["given"] if can_take else 0
 
     def next_arm(self, walk, rest):
         rest["fallen"] = sat(rest["fallen"], self.reaching)
@@ -290,56 +234,46 @@ class Run:
             self.start_arm(rest, body)
             walk.enter(body, ("arm", rest))
         else:
+            self.found["steps"].append(("join",))
             self.reaching = rest["fallen"]
             if self.reached:
                 self.reached.pop()
 
     def start_loop(self, index):
-        if self.only is None:
-            self.found["repeats"].append(False)
-            if index < len(self.seeds) and self.seeds[index]:
-                self.reaching = sat(self.reaching, 1)
-        else:
-            if self.only == ("loop", index) and not self.has_started:
-                self.has_started = True
-                self.reaching = 1
+        self.found["steps"].append(("top", index))
+        self.found["repeats"].append(False)
+        if index < len(self.seeds) and self.seeds[index]:
+            self.reaching = sat(self.reaching, 1)
 
     def start_label(self, label):
-        if self.storages != 0:
+        if self.storages != 0 or label >= self.label_count or label in self.met:
             return
-        if self.only is None:
-            if label < self.label_count and label not in self.met:
-                self.met.append(label)
-                is_stored = self.reached[-1] != 0 if self.reached else True
-                if is_stored:
-                    self.found["labels"].append(label)
-                    self.reaching = sat(self.reaching, 1)
-        else:
-            if self.only == ("label", label) and not self.has_started:
-                self.has_started = True
-                self.reaching = 1
+        self.met.append(label)
+        is_stored = self.reached[-1] != 0 if self.reached else True
+        if is_stored:
+            self.found["steps"].append(("label", label))
+            self.found["labels"].append(label)
+            self.reaching = sat(self.reaching, 1)
 
     def exit(self, depth):
-        paths = self.take()
         target = len(self.open) - 1 - depth
         if len(self.open) == 0 or target < 0:
-            self.finish(("fault",), paths)
+            self.end_here(("fault",))
             return
         loop_index = self.open[target][0]
         if loop_index is not None:
-            self.finish(("repeat", loop_index), paths)
+            self.end_here(("repeat", loop_index))
         else:
-            self.open[target][1] = sat(self.open[target][1], paths)
+            self.found["steps"].append(("exit", depth))
+            self.open[target][1] = sat(self.open[target][1], self.take())
 
     def end_here(self, end):
+        self.found["steps"].append(("end", end))
         paths = self.take()
         self.finish(end, paths)
 
     def finish(self, end, paths):
         if paths == 0:
-            return
-        if self.only is not None:
-            self.end = end
             return
         ends = self.found["ends"]
         ends[end[0]] = sat(ends.get(end[0], 0), paths)
@@ -355,34 +289,91 @@ class Run:
         return paths
 
 
+class Plan:
+    """A port of plan.rt. An onward is (ways, next), and an edge (weight, next), where next is ("decision", d)
+    or ("end", end)."""
+
+    def __init__(self, found, is_coroutine):
+        onward = (1, ("end", ("fault",)))
+        open_, readings, decisions, labels, loops = [], [], [], [], []
+        for step in reversed(found["steps"]):
+            kind = step[0]
+            if kind == "open":
+                open_.pop()
+            elif kind == "top":
+                if found["repeats"][step[1]]:
+                    loops.append((("loop", step[1]), onward))
+            elif kind == "close":
+                open_.append(onward)
+            elif kind == "exit":
+                onward = open_[-1 - step[1]]
+            elif kind == "end":
+                onward = (1, ("end", step[1]))
+            elif kind == "label":
+                labels.append((("label", step[1]), onward))
+            elif kind == "join":
+                readings.append((onward, []))
+            elif kind == "arm":
+                after, arms = readings[-1]
+                arms.append(onward if step[1] else (0, onward[1]))
+                onward = after
+            elif kind == "decide":
+                _, backwards = readings.pop()
+                index = len(found["decisions"]) - len(decisions) - 1
+                arms, ways = [], 0
+                for arm in reversed(backwards):
+                    arms.append((ways, arm[1]))
+                    ways = sat(ways, arm[0])
+                decisions.append(arms)
+                onward = (ways, ("decision", index)) if ways else (1, ("end", ("unreachable",)))
+        assert not open_ and not readings
+        self.decisions = decisions[::-1]
+        points = ([] if is_coroutine else [(("entry",), onward)]) + labels[::-1] + loops[::-1]
+        self.starts, self.paths = [], 0
+        for start, (ways, next_) in points:
+            self.starts.append((start, (self.paths, next_)))
+            self.paths = sat(self.paths, ways)
+
+    def route(self, number):
+        assert 0 <= number < self.paths
+        start, (weight, next_) = [it for it in self.starts if it[1][0] <= number][-1]
+        left, choices = number - weight, []
+        while next_[0] == "decision":
+            arms = self.decisions[next_[1]]
+            arm = [a for a, (weight, _) in enumerate(arms) if weight <= left][-1]
+            choices.append((next_[1], arm))
+            left -= arms[arm][0]
+            next_ = arms[arm][1]
+        assert left == 0, "a number names no path"
+        return start, tuple(choices), next_[1]
+
+
+def check_cuts(plan, listed):
+    """The number so far and the last decision since the path's start name the choices so far."""
+    starts = {start: weight for start, (weight, _) in plan.starts}
+    for place, (start, choices, _) in enumerate(listed):
+        number = starts[start]
+        assert listed[number][0] == start
+        for passed, (decision, arm) in enumerate(choices, 1):
+            number += plan.decisions[decision][arm][0]
+            assert listed[number][0] == start and listed[number][1][:passed] == choices[:passed]
+        assert number == place, ("the path", place, "adds up to", number)
+
+
 def dump(function, limit):
-    """What lib.rt does for one function: the count, and the list if it is short enough."""
+    """What lib.rt does for one function: the count, the plan, and the list if it is short enough."""
     run = Run()
     run.count(function)
     found = run.found
     total = 0
     for value in found["ends"].values():
         total = sat(total, value)
+    plan = Plan(found, function["labels"] is not None)
+    assert plan.paths == total, ("numbered", plan.paths, "counted", total)
     listed = None
     if total <= limit and total != U64:
-        starts = []
-        if function["labels"] is not None:
-            starts += [("label", k) for k in found["labels"]]
-        else:
-            starts.append(("entry",))
-        starts += [("loop", i) for i, r in enumerate(found["repeats"]) if r]
-        listed = []
-        for start in starts:
-            run.choices = []
-            while True:
-                end = run.follow(function, start)
-                assert end is not None, "a start led nowhere"
-                assert not run.is_broken
-                assert len(listed) < total, "listed more paths than counted"
-                listed.append((start, tuple((d, a) for d, a, _ in run.choices), end))
-                if not run.advance():
-                    break
-        assert len(listed) == total, ("listed", len(listed), "counted", total)
+        listed = [plan.route(number) for number in range(total)]
+        check_cuts(plan, listed)
     return found, total, listed, run.passes
 
 
