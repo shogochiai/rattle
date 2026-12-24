@@ -5,6 +5,7 @@
 
 use crate::chart::{Chart, Mark};
 use crate::json::{push_count, push_index, push_string};
+use crate::plan::Route;
 use crate::run::{End, Start};
 use base::ItemId;
 use mir::Function;
@@ -103,18 +104,18 @@ impl Paths {
         }
     }
 
-    fn add(&mut self, way: &Vec<usize>, limit: u64) {
+    fn add(&mut self, way: &Vec<usize>, times: u64, limit: u64) {
         if let Some(path) = self.listed.get_mut(self.latest)
             && path.way == *way
         {
-            path.count = path.count.saturating_add(1);
+            path.count = path.count.saturating_add(times);
             return;
         }
 
         let known = self.places.get(way).copied();
         if let Some(place) = known {
             if let Some(path) = self.listed.get_mut(place) {
-                path.count = path.count.saturating_add(1);
+                path.count = path.count.saturating_add(times);
             }
             self.latest = place;
         } else if (self.listed.len() as u64) < limit {
@@ -122,10 +123,10 @@ impl Paths {
             self.places.insert(way.clone(), self.listed.len());
             self.listed.push(Path {
                 way: way.clone(),
-                count: 1,
+                count: times,
             });
         } else {
-            self.unlisted = self.unlisted.saturating_add(1);
+            self.unlisted = self.unlisted.saturating_add(times);
         }
     }
 }
@@ -143,6 +144,48 @@ struct Tally {
     ended: Paths,
     /// The paths that the run's end cut short.
     cut: Paths,
+}
+
+impl Tally {
+    /// An arm that the decision doesn't have is counted nowhere.
+    fn count_arm(&mut self, decision: usize, arm: usize, times: u64) {
+        let place = self.chart.arms_before(decision).saturating_add(arm);
+        if place < self.chart.arms_before(decision.saturating_add(1))
+            && let Some(count) = self.counts.get_mut(place)
+        {
+            *count = count.saturating_add(times);
+        }
+    }
+}
+
+/// Adds the two numbers of a path's end.
+fn push_end(way: &mut Vec<usize>, end: End) {
+    match end {
+        End::Return => {
+            way.push(0);
+            way.push(0);
+        }
+        End::Repeat(index) => {
+            way.push(1);
+            way.push(index);
+        }
+        End::Abort => {
+            way.push(2);
+            way.push(0);
+        }
+        End::Diverges => {
+            way.push(3);
+            way.push(0);
+        }
+        End::Unreachable => {
+            way.push(4);
+            way.push(0);
+        }
+        End::Fault => {
+            way.push(5);
+            way.push(0);
+        }
+    }
 }
 
 /// What a run took, which grows as it runs.
@@ -177,6 +220,17 @@ impl Taken {
 
     /// Counts the first call of a function, whose name is only for a reader.
     pub fn enter_new(&mut self, id: ItemId, name: &str, function: &Function<'_>) -> Trail {
+        Trail::new(self.add_tally(id, name, function, 1))
+    }
+
+    /// Adds a function that the run has not called before, and gives its place.
+    fn add_tally(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &Function<'_>,
+        calls: u64,
+    ) -> usize {
         let chart = Chart::new(function);
         let mut counts = Vec::new();
         for _ in 0..chart.all_arms() {
@@ -188,12 +242,58 @@ impl Taken {
             id,
             name: String::from(name),
             chart,
-            calls: 1,
+            calls,
             counts,
             ended: Paths::new(),
             cut: Paths::new(),
         });
-        Trail::new(number)
+        number
+    }
+
+    /// Adds a path that something else counted, by its number in the function's `Plan`: a program
+    /// that carries its own counters, for one. `times` is how many times it was taken. If the run's
+    /// end cut the path short, `cut` has the decision that it had passed last, or `None` if it had
+    /// passed none, and `route` is any path that starts as it does.
+    ///
+    /// A call has one path from the entry, so these add up to what `enter`, `choose`, `repeat`,
+    /// `end` and `cut` count of a function that is no coroutine.
+    pub fn add(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &Function<'_>,
+        route: &Route,
+        cut: Option<Option<usize>>,
+        times: u64,
+    ) {
+        let place = match self.numbers.get(&id).copied() {
+            Some(place) => place,
+            None => self.add_tally(id, name, function, 0),
+        };
+        let mut trail = Trail::new(place);
+        trail.begin(route.start);
+        let Some(tally) = self.tallies.get_mut(place) else {
+            return;
+        };
+        if matches!(route.start, Start::Entry) {
+            tally.calls = tally.calls.saturating_add(times);
+        }
+        let mut is_past = matches!(cut, Some(None));
+        for (decision, arm) in route.choices.iter() {
+            if is_past {
+                break;
+            }
+            trail.way.push(*decision);
+            trail.way.push(*arm);
+            tally.count_arm(*decision, *arm, times);
+            is_past = cut == Some(Some(*decision));
+        }
+        if cut.is_some() {
+            tally.cut.add(&trail.way, times, self.limit);
+        } else {
+            push_end(&mut trail.way, route.end);
+            tally.ended.add(&trail.way, times, self.limit);
+        }
     }
 
     /// Starts the path of a call that runs its function from the top.
@@ -256,15 +356,8 @@ impl Taken {
             trail.way.push(decision);
             trail.way.push(arm);
         }
-        let Some(tally) = self.tallies.get_mut(trail.function) else {
-            return;
-        };
-        // An arm that the decision doesn't have is counted nowhere.
-        let place = tally.chart.arms_before(decision).saturating_add(arm);
-        if place < tally.chart.arms_before(decision.saturating_add(1))
-            && let Some(count) = tally.counts.get_mut(place)
-        {
-            *count = count.saturating_add(1);
+        if let Some(tally) = self.tallies.get_mut(trail.function) {
+            tally.count_arm(decision, arm, 1);
         }
     }
 
@@ -294,34 +387,9 @@ impl Taken {
         if !replace(&mut trail.is_open, false) {
             return;
         }
-        match end {
-            End::Return => {
-                trail.way.push(0);
-                trail.way.push(0);
-            }
-            End::Repeat(index) => {
-                trail.way.push(1);
-                trail.way.push(index);
-            }
-            End::Abort => {
-                trail.way.push(2);
-                trail.way.push(0);
-            }
-            End::Diverges => {
-                trail.way.push(3);
-                trail.way.push(0);
-            }
-            End::Unreachable => {
-                trail.way.push(4);
-                trail.way.push(0);
-            }
-            End::Fault => {
-                trail.way.push(5);
-                trail.way.push(0);
-            }
-        }
+        push_end(&mut trail.way, end);
         if let Some(tally) = self.tallies.get_mut(trail.function) {
-            tally.ended.add(&trail.way, self.limit);
+            tally.ended.add(&trail.way, 1, self.limit);
         }
     }
 
@@ -331,7 +399,7 @@ impl Taken {
             return;
         }
         if let Some(tally) = self.tallies.get_mut(trail.function) {
-            tally.cut.add(&trail.way, self.limit);
+            tally.cut.add(&trail.way, 1, self.limit);
         }
     }
 

@@ -4,7 +4,7 @@
 # Checks a crate's proofs by hand, as bazel/proofs.bzl would, with no Bazel.
 #   RATTLE  the full compiler, such as /home/user/rattle/rattle/build/dumppaths/rattle
 #   WORK    a folder for every output (interfaces, contracts, theorems, antt's caches). Nothing else is written.
-#   LOGIC   front or backend: the //compiler:LOGIC_logic that the crate's BUILD.bazel names
+#   LOGIC   front or backend: the //compiler:LOGIC_logic that the crate's BUILD.bazel names; whole for //compiler:logic
 #   TARGET  the crate, as bootstrap/steps.sh spells it: compiler/mir/paths:mir_paths, compiler/cli,
 #           compiler/interpreter. The part after the colon is the crate's name, where it isn't the folder's.
 #   MODE    print    only print the commands (it still writes WORK/LOGIC.hashes and .words, which the commands name)
@@ -52,11 +52,13 @@ source_folder() {
     //*) echo "${1#//}/src" ;;
   esac
 }
+rule=${kind}_logic
+[ "$kind" != whole ] || rule=logic
 logic_words=()
 if [ ! -s "$work/$kind.hashes" ] || [ ! -s "$work/$kind.words" ]; then
   : > "$work/$kind.hashes.new"; : > "$work/$kind.words.new"
   { pairs bazel/BUILD.bazel compiler_logic; pairs bazel/BUILD.bazel stated_logic; pairs bazel/BUILD.bazel logic
-    pairs bazel/BUILD.bazel linux_logic; pairs compiler/BUILD.bazel "${kind}_logic"; } |
+    pairs bazel/BUILD.bazel linux_logic; pairs compiler/BUILD.bazel "$rule"; } |
     while read -r label library; do
       folder=$(source_folder "$label")
       [ -e "$folder/Lib.antt" ] || { echo "error: $folder has no Lib.antt ($label)" >&2; exit 1; }

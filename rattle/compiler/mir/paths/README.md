@@ -138,7 +138,7 @@ To find the places, the step checks an item again and lowers nothing, as the `th
 rattle interpret --crate-name app --output app.outcome --record-paths app.taken.json core.mir app.mir
 ```
 
-The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. Only the interpreter records, and only when it is asked to. The run is the same with the record as without it, and a compiled program has no code for it.
+The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. The interpreter records only when it is asked to, and the run is the same with the record as without it. `rattle`'s own object code has nothing for it. A WebAssembly module can count its paths, and gives the same record (`tools/wasm/PATHS.md`).
 
 `--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
 
@@ -176,7 +176,7 @@ To read the two together:
 - **The places of loops and ends.** Only a function and its decisions have a place. A path's start at a loop and its end are numbers and words, with no place of their own.
 - **Contracts.** The dump doesn't know which functions may panic, or what a `requires` rules out. It marks only what the MIR itself shows to be unreachable.
 - **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So a record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
-- **The paths that a compiled program takes.** Only the interpreter records. The dump gives what a pass that adds such code needs, but there is no such pass here, and `tools/profile` says why the compiler has no counting mode.
+- **The paths that a native program takes.** Only the interpreter and the WebAssembly modules of `tools/wasm` record. The dump gives what a pass that adds such code needs, but the native backend has no such pass, and `tools/profile` says why the compiler has no counting mode.
 - **Paths across calls.** Each function's paths are its own.
 
 ## How it works
@@ -187,4 +187,4 @@ To read the two together:
 
 The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 
-`src/chart.rt` numbers a function's bodies in that same order for the record, and says of each statement which decision, loop or inner body it is. `src/taken.rt` keeps, for each call, the body that it is in and the path that it is on, and counts the paths as they end. The interpreter's `Frame` tells it what each step did: it went into a body, took an arm, went round a loop, or reached an end.
+`src/chart.rt` numbers a function's bodies in that same order for the record, and says of each statement which decision, loop or inner body it is. `src/taken.rt` keeps, for each call, the body that it is in and the path that it is on, and counts the paths as they end. The interpreter's `Frame` tells it what each step did: it went into a body, took an arm, went round a loop, or reached an end. A program that carries its own counters has no such steps: `Taken::add` takes the route that a path's number stands for, with how many times it was taken, so that its record has the same form. `mir_to_wasm` uses it (`tools/wasm/PATHS.md`).

@@ -1,0 +1,724 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A module that counts the paths that its functions take. `../PATHS.md` says how to use one, and has the memory
+//! that is described here in short.
+//!
+//! The compiler's crate `mir_paths` gives each path of a function its number, and says what each arm adds to it.
+//! The lowering writes that into the code, and this has the rest: the memory that the counts are in, the functions
+//! that write it, and the reader that makes a record of them, in the form of `rattle interpret --record-paths`.
+//!
+//! A program's host reads the memory when `main` has ended or trapped. A canister's can't: a trap rolls its memory
+//! back, and so does the end of each query. So a canister prints its counts with `ic0.debug_print` as each message
+//! ends, and just before it traps, and starts again from none.
+
+use crate::kept;
+use crate::lower::STATICS_BASE;
+use crate::program::Instances;
+use base::ItemId;
+use codegen::Named;
+use mir::PackedFunction;
+use mir_paths::{Chart, Plan, Start, Taken};
+use std::collections::BTreeMap;
+use wasm_encoder::{Code, Function, ValType, op};
+
+/// The function by which a program's module gives the address of its header.
+pub const EXPORT: &str = "rattle_paths";
+
+/// The bytes `ratlpath`.
+const MAGIC: u64 = 0x687461706c746172;
+
+// The header: words of 8 bytes, and then the line that a canister prints.
+const COUNTED: u64 = 16;
+const LOST: u64 = 24;
+const TOP: u64 = 32;
+const PAUSED: u64 = 64;
+const LINE: u64 = 72;
+
+/// How many different paths there is room for, and the bytes of each: its function's row, its number, how many times
+/// it was taken, and the address of its slot in the index.
+const PATHS: u64 = 65536;
+const PATH_SIZE: u64 = 32;
+/// The index has a word for each of its slots: 0, or one more than the place of a path in the list. At most half of
+/// them are in use.
+const SLOTS: u64 = 131072;
+/// How many calls there is room for, and the bytes of each: one more than its function's row, or 0 while it is on no
+/// path; its path's number; and one more than the last decision that the path has passed, or 0.
+const CALLS: u64 = 32768;
+const CALL_SIZE: u64 = 24;
+
+/// A line starts with this word and the module's stamp. Then come a letter and three numbers, in 16 digits each.
+const WORD: &str = "rattle-paths ";
+const KIND: u64 = 30;
+const FIRST: u64 = 32;
+const SECOND: u64 = 49;
+const THIRD: u64 = 66;
+const LENGTH: usize = 82;
+
+/// One function, which all its instances share.
+pub struct Row<'u> {
+    pub function: &'u Named<PackedFunction>,
+    pub chart: Chart,
+    /// `None` if it has too many paths to number. Its paths aren't counted.
+    pub plan: Option<Plan>,
+}
+
+/// The functions that a module reaches.
+pub struct Rows<'u> {
+    pub rows: Vec<Row<'u>>,
+    pub places: BTreeMap<ItemId, usize>,
+    /// A hash of the functions' ids and their MIR, so that a module's counts are read with the paths it was made with.
+    pub stamp: u64,
+}
+
+impl<'u> Rows<'u> {
+    pub fn new(reached: &Instances<'u>) -> Rows<'u> {
+        let mut rows = Vec::new();
+        let mut places = BTreeMap::new();
+        let mut listing = String::new();
+        let mut bodies: Vec<u8> = Vec::new();
+        for function in reached.functions() {
+            let body = function.item().get();
+            let plan = Plan::new(&body);
+            listing.push_str(&format!("{:016x}\n", function.id().to_bits()));
+            bodies.extend_from_slice(&encoding::to_payload(function.item()));
+            places.insert(function.id(), rows.len());
+            rows.push(Row { function, chart: Chart::new(&body), plan });
+        }
+        Rows { rows, places, stamp: kept::stamp(&listing, &bodies) }
+    }
+
+    /// The names of the functions whose paths aren't counted.
+    pub fn uncounted(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for row in &self.rows {
+            if row.plan.is_none() {
+                names.push(String::from(row.function.name().as_str()));
+            }
+        }
+        names
+    }
+}
+
+/// Where the counts are in a module's memory: the header, the paths, their index and the calls, one after another.
+#[derive(Clone, Copy)]
+pub struct Area {
+    header: u64,
+    paths: u64,
+    index: u64,
+    calls: u64,
+    end: u64,
+}
+
+impl Area {
+    /// Puts the area after a module's statics, and its header into their bytes. The rest starts as zeros.
+    pub fn new(data: &mut Vec<u8>, stamp: u64) -> Area {
+        while data.len() % 16 != 0 {
+            data.push(0);
+        }
+        let header = STATICS_BASE + data.len() as u64;
+        let paths = header + 160;
+        let index = paths + PATHS * PATH_SIZE;
+        let calls = index + SLOTS * 8;
+        let end = calls + CALLS * CALL_SIZE;
+        for word in [MAGIC, stamp, 0, 0, calls, paths, calls, end, 0] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        let line = format!("{WORD}{stamp:016x} . {0:016x} {0:016x} {0:016x}", 0);
+        data.extend_from_slice(line.as_bytes());
+        while data.len() % 16 != 0 {
+            data.push(0);
+        }
+        Area { header, paths, index, calls, end }
+    }
+
+    /// The module's first memory size, in pages.
+    pub fn pages(&self) -> u64 {
+        self.end.div_ceil(65536)
+    }
+}
+
+/// The functions that count: their indices in the module.
+#[derive(Clone, Copy)]
+pub struct Calls {
+    /// Counts the path of a row that has a number.
+    pub count: u32,
+    /// In a canister: prints the counts, and starts again from none. With a 1, it also prints the paths that the
+    /// calls that are still open are on.
+    pub print: Option<u32>,
+}
+
+/// What the lowering of every function shares.
+pub struct Counting<'c, 'u> {
+    pub rows: &'c Rows<'u>,
+    pub area: Area,
+    pub calls: Calls,
+}
+
+impl Counting<'_, '_> {
+    /// In a canister, prints the counts: where a message ends, or before a trap, which rolls the memory back. The
+    /// open calls end at a trap too. This is for every function, also one that isn't counted itself.
+    pub fn print(&self, code: &mut Code, is_trap: bool) {
+        if let Some(print) = self.calls.print {
+            code.i32_const(is_trap as i32);
+            code.call(print);
+        }
+    }
+}
+
+fn load(code: &mut Code, address: u64) {
+    code.i64_const(address as i64);
+    code.memory(op::I64_LOAD);
+}
+
+/// Pushes a local's value and `offset`, added up.
+fn local_plus(code: &mut Code, local: u32, offset: u64) {
+    code.local_get(local);
+    if offset != 0 {
+        code.i64_const(offset as i64);
+        code.op(op::I64_ADD);
+    }
+}
+
+fn load_at(code: &mut Code, local: u32, offset: u64) {
+    local_plus(code, local, offset);
+    code.memory(op::I64_LOAD);
+}
+
+/// Adds 1 to the word at `address`.
+fn add_one(code: &mut Code, address: u64) {
+    code.i64_const(address as i64);
+    load(code, address);
+    code.i64_const(1);
+    code.op(op::I64_ADD);
+    code.memory(op::I64_STORE);
+}
+
+/// While this is so, nothing is counted. The page runtime runs then: it stands for what is no function in the
+/// interpreter, and its calls of `core` aren't the program's.
+pub fn pause(area: Area, is_paused: bool, code: &mut Code) {
+    code.i64_const((area.header + PAUSED) as i64);
+    code.i64_const(is_paused as i64);
+    code.memory(op::I64_STORE);
+}
+
+/// What one function's lowering adds to its code. Each path of a call starts, adds, and ends here.
+pub struct Track<'c> {
+    row: usize,
+    plan: &'c Plan,
+    chart: &'c Chart,
+    area: Area,
+    calls: Calls,
+    /// The Wasm locals: the path's number so far, one more than the last decision that it has passed, and the
+    /// address of the call's place among the open calls.
+    number: u32,
+    last: u32,
+    place: u32,
+    /// The number of the body that is lowered, as the chart has it, and how far.
+    pub body: usize,
+    pub at: usize,
+    /// The open blocks and loops, with the number of each loop.
+    pub scopes: Vec<Option<usize>>,
+}
+
+/// How many locals a track has. They are all `i64`.
+pub const LOCALS: u32 = 3;
+
+impl<'c> Track<'c> {
+    /// The track of a function whose first free local is `local`, unless its paths aren't counted.
+    pub fn new(counting: &'c Counting<'c, '_>, id: ItemId, local: u32) -> Option<Track<'c>> {
+        let row = *counting.rows.places.get(&id)?;
+        let Row { chart, plan, .. } = counting.rows.rows.get(row)?;
+        Some(Track {
+            row,
+            plan: plan.as_ref()?,
+            chart,
+            area: counting.area,
+            calls: counting.calls,
+            number: local,
+            last: local + 1,
+            place: local + 2,
+            body: 0,
+            at: 0,
+            scopes: Vec::new(),
+        })
+    }
+
+    /// What the statement that is lowered is to a path.
+    pub fn mark(&self) -> mir_paths::Mark {
+        self.chart.mark(self.body, self.at)
+    }
+
+    /// The number that a path has where it starts, unless none starts there.
+    fn start(&self, start: Start) -> Option<u64> {
+        for (known, number) in self.plan.starts() {
+            if known == start {
+                return Some(number);
+            }
+        }
+        None
+    }
+
+    fn begin(&self, code: &mut Code, number: u64) {
+        code.i64_const(number as i64);
+        code.local_set(self.number);
+        code.i64_const(0);
+        code.local_set(self.last);
+    }
+
+    /// The call comes in: it takes the next place among the open calls, and starts a path.
+    pub fn enter(&self, code: &mut Code) {
+        code.i64_const((self.area.header + TOP) as i64);
+        load(code, self.area.header + TOP);
+        code.local_tee(self.place);
+        code.i64_const(CALL_SIZE as i64);
+        code.op(op::I64_ADD);
+        code.memory(op::I64_STORE);
+        self.begin(code, self.start(Start::Entry).unwrap_or(0));
+        self.save(code);
+    }
+
+    /// Runs code that writes the call's place, if there was room for it.
+    fn if_it_has_a_place(&self, code: &mut Code) {
+        code.local_get(self.place);
+        code.i64_const(self.area.end as i64);
+        code.op(op::I64_LT_U);
+        code.begin(op::IF);
+    }
+
+    /// Writes down the path so far, for a reader that comes after a trap.
+    pub fn save(&self, code: &mut Code) {
+        self.if_it_has_a_place(code);
+        code.local_get(self.place);
+        code.i64_const(self.row as i64 + 1);
+        code.memory(op::I64_STORE);
+        for (offset, local) in [(8, self.number), (16, self.last)] {
+            local_plus(code, self.place, offset);
+            code.local_get(local);
+            code.memory(op::I64_STORE);
+        }
+        code.op(op::END);
+    }
+
+    /// A path takes an arm.
+    pub fn arm(&self, code: &mut Code, decision: usize, arm: usize) {
+        let weight = self.plan.weights(decision).get(arm).copied().unwrap_or(0);
+        if weight != 0 {
+            local_plus(code, self.number, weight);
+            code.local_set(self.number);
+        }
+        code.i64_const(decision as i64 + 1);
+        code.local_set(self.last);
+    }
+
+    fn count(&self, code: &mut Code) {
+        code.i64_const(self.row as i64);
+        code.local_get(self.number);
+        code.call(self.calls.count);
+    }
+
+    /// A path ends where a loop goes round, and the next one starts there.
+    pub fn repeat(&self, code: &mut Code, index: usize) {
+        // Without a start there, no path comes here.
+        if let Some(number) = self.start(Start::Loop(index)) {
+            self.count(code);
+            self.begin(code, number);
+            // A trap in the new round must not find the path that has just been counted.
+            self.save(code);
+        }
+    }
+
+    /// A path ends, and the call goes on without one, before it aborts or calls what never returns.
+    pub fn stop(&self, code: &mut Code) {
+        self.count(code);
+        self.if_it_has_a_place(code);
+        code.local_get(self.place);
+        code.i64_const(0);
+        code.memory(op::I64_STORE);
+        code.op(op::END);
+    }
+
+    /// A path ends in a return, and the call gives its place back.
+    pub fn leave(&self, code: &mut Code) {
+        self.count(code);
+        code.i64_const((self.area.header + TOP) as i64);
+        code.local_get(self.place);
+        code.memory(op::I64_STORE);
+    }
+}
+
+/// The functions that a module has for its counts, which start at the index `first`, and what they are. In a
+/// canister, `debug_print` is that import's index.
+pub fn functions(area: Area, first: u32, debug_print: Option<u32>) -> (Vec<Function>, Calls) {
+    match debug_print {
+        None => (vec![count(area), address(area)], Calls { count: first, print: None }),
+        Some(debug_print) => {
+            let functions = vec![
+                count(area),
+                digits(),
+                line(area, first + 1, debug_print),
+                print(area, first + 2),
+            ];
+            (functions, Calls { count: first, print: Some(first + 3) })
+        }
+    }
+}
+
+/// The function that `EXPORT` names: the address of the header.
+fn address(area: Area) -> Function {
+    let mut code = Code::new();
+    code.i64_const(area.header as i64);
+    Function { parameters: Vec::new(), results: vec![ValType::I64], locals: Vec::new(), code }
+}
+
+/// `count(row, number)`: finds the path by its place in the index, or adds it, and counts it once more.
+fn count(area: Area) -> Function {
+    let (row, number, slot, path) = (0, 1, 2, 3);
+    let mut code = Code::new();
+    load(&mut code, area.header + PAUSED);
+    code.op(op::I64_EQZ);
+    code.op(op::I32_EQZ);
+    code.begin(op::IF);
+    code.op(op::RETURN);
+    code.op(op::END);
+    // A hash of the two, whose top bits are the slot's number.
+    code.local_get(row);
+    code.i64_const(0x9e3779b97f4a7c15u64 as i64);
+    code.op(op::I64_MUL);
+    code.local_get(number);
+    code.op(op::I64_ADD);
+    code.i64_const(0xd6e8feb86659fd93u64 as i64);
+    code.op(op::I64_MUL);
+    code.i64_const(64 - SLOTS.trailing_zeros() as i64);
+    code.op(op::I64_SHR_U);
+    code.local_set(slot);
+    code.begin(op::LOOP);
+    {
+        // The slot's address, and then the path that it has.
+        code.local_get(slot);
+        code.i64_const(8);
+        code.op(op::I64_MUL);
+        code.i64_const(area.index as i64);
+        code.op(op::I64_ADD);
+        code.memory(op::I64_LOAD);
+        code.local_tee(path);
+        code.op(op::I64_EQZ);
+        code.begin(op::IF);
+        {
+            load(&mut code, area.header + COUNTED);
+            code.local_tee(path);
+            code.i64_const(PATHS as i64);
+            code.op(op::I64_GE_U);
+            code.begin(op::IF);
+            add_one(&mut code, area.header + LOST);
+            code.op(op::RETURN);
+            code.op(op::END);
+            // The path's address.
+            code.local_get(path);
+            code.i64_const(PATH_SIZE as i64);
+            code.op(op::I64_MUL);
+            code.i64_const(area.paths as i64);
+            code.op(op::I64_ADD);
+            code.local_set(path);
+            // The slot's address, from here on.
+            code.local_get(slot);
+            code.i64_const(8);
+            code.op(op::I64_MUL);
+            code.i64_const(area.index as i64);
+            code.op(op::I64_ADD);
+            code.local_set(slot);
+            add_one(&mut code, area.header + COUNTED);
+            code.local_get(slot);
+            load(&mut code, area.header + COUNTED);
+            code.memory(op::I64_STORE);
+            for (offset, local) in [(0, Some(row)), (8, Some(number)), (16, None), (24, Some(slot))] {
+                local_plus(&mut code, path, offset);
+                match local {
+                    Some(local) => code.local_get(local),
+                    None => code.i64_const(1),
+                }
+                code.memory(op::I64_STORE);
+            }
+            code.op(op::RETURN);
+        }
+        code.op(op::END);
+        code.local_get(path);
+        code.i64_const(PATH_SIZE as i64);
+        code.op(op::I64_MUL);
+        code.i64_const((area.paths - PATH_SIZE) as i64);
+        code.op(op::I64_ADD);
+        code.local_set(path);
+        load_at(&mut code, path, 0);
+        code.local_get(row);
+        code.op(op::I64_EQ);
+        load_at(&mut code, path, 8);
+        code.local_get(number);
+        code.op(op::I64_EQ);
+        code.op(op::I32_AND);
+        code.begin(op::IF);
+        {
+            local_plus(&mut code, path, 16);
+            load_at(&mut code, path, 16);
+            code.i64_const(1);
+            code.op(op::I64_ADD);
+            code.memory(op::I64_STORE);
+            code.op(op::RETURN);
+        }
+        code.op(op::END);
+        // Another path has the slot. The next one is free, or has a path too.
+        code.local_get(slot);
+        code.i64_const(1);
+        code.op(op::I64_ADD);
+        code.i64_const(SLOTS as i64 - 1);
+        code.op(op::I64_AND);
+        code.local_set(slot);
+        code.br(0);
+    }
+    code.op(op::END);
+    Function {
+        parameters: vec![ValType::I64, ValType::I64],
+        results: Vec::new(),
+        locals: vec![ValType::I64, ValType::I64],
+        code,
+    }
+}
+
+/// `digits(address, number)`: writes the number's 16 hexadecimal digits.
+fn digits() -> Function {
+    let (address, number, place, digit) = (0, 1, 2, 3);
+    let mut code = Code::new();
+    local_plus(&mut code, address, 16);
+    code.local_set(place);
+    code.begin(op::LOOP);
+    {
+        // From the last digit to the first.
+        code.local_get(place);
+        code.i64_const(1);
+        code.op(op::I64_SUB);
+        code.local_tee(place);
+        code.local_get(number);
+        code.i64_const(15);
+        code.op(op::I64_AND);
+        code.local_tee(digit);
+        // `0` to `9`, and then `a` to `f`, which come 39 bytes after where they would be.
+        code.i64_const(48);
+        code.op(op::I64_ADD);
+        code.local_get(digit);
+        code.i64_const(9);
+        code.op(op::I64_GT_U);
+        code.op(op::I64_EXTEND_I32_U);
+        code.i64_const(39);
+        code.op(op::I64_MUL);
+        code.op(op::I64_ADD);
+        code.memory(op::I64_STORE8);
+        code.local_get(number);
+        code.i64_const(4);
+        code.op(op::I64_SHR_U);
+        code.local_set(number);
+        code.local_get(place);
+        code.local_get(address);
+        code.op(op::I64_GT_U);
+        code.br_if(0);
+    }
+    code.op(op::END);
+    Function {
+        parameters: vec![ValType::I64, ValType::I64],
+        results: Vec::new(),
+        locals: vec![ValType::I64, ValType::I64],
+        code,
+    }
+}
+
+/// `line(kind, first, second, third)`: prints a line.
+fn line(area: Area, digits: u32, debug_print: u32) -> Function {
+    let line = area.header + LINE;
+    let mut code = Code::new();
+    code.i64_const((line + KIND) as i64);
+    code.local_get(0);
+    code.memory(op::I64_STORE8);
+    for (local, offset) in [(1, FIRST), (2, SECOND), (3, THIRD)] {
+        code.i64_const((line + offset) as i64);
+        code.local_get(local);
+        code.call(digits);
+    }
+    code.i64_const(line as i64);
+    code.i64_const(LENGTH as i64);
+    code.call(debug_print);
+    Function {
+        parameters: vec![ValType::I64, ValType::I64, ValType::I64, ValType::I64],
+        results: Vec::new(),
+        locals: Vec::new(),
+        code,
+    }
+}
+
+/// `print(is_trap)`: prints each path that is counted, then how many weren't, and, before a trap, the paths of the
+/// open calls. Then nothing is counted any more.
+fn print(area: Area, line: u32) -> Function {
+    let (is_trap, at, end) = (0, 1, 2);
+    let mut code = Code::new();
+    code.i64_const(area.paths as i64);
+    code.local_set(at);
+    load(&mut code, area.header + COUNTED);
+    code.i64_const(PATH_SIZE as i64);
+    code.op(op::I64_MUL);
+    code.i64_const(area.paths as i64);
+    code.op(op::I64_ADD);
+    code.local_set(end);
+    each(&mut code, at, end, PATH_SIZE, |code| {
+        code.i64_const(TAKEN as i64);
+        for offset in [0, 8, 16] {
+            load_at(code, at, offset);
+        }
+        code.call(line);
+        load_at(code, at, 24);
+        code.i64_const(0);
+        code.memory(op::I64_STORE);
+    });
+    load(&mut code, area.header + LOST);
+    code.op(op::I64_EQZ);
+    code.op(op::I32_EQZ);
+    code.begin(op::IF);
+    code.i64_const(MISSED as i64);
+    code.i64_const(0);
+    code.i64_const(0);
+    load(&mut code, area.header + LOST);
+    code.call(line);
+    code.op(op::END);
+    for word in [COUNTED, LOST] {
+        code.i64_const((area.header + word) as i64);
+        code.i64_const(0);
+        code.memory(op::I64_STORE);
+    }
+    code.local_get(is_trap);
+    code.begin(op::IF);
+    {
+        code.i64_const(area.calls as i64);
+        code.local_set(at);
+        load(&mut code, area.header + TOP);
+        code.local_tee(end);
+        code.i64_const(area.end as i64);
+        code.op(op::I64_GT_U);
+        code.begin(op::IF);
+        {
+            // The calls that had no place.
+            code.i64_const(MISSED as i64);
+            code.i64_const(1);
+            code.i64_const(0);
+            code.local_get(end);
+            code.i64_const(area.end as i64);
+            code.op(op::I64_SUB);
+            code.i64_const(CALL_SIZE as i64);
+            code.op(op::I64_DIV_U);
+            code.call(line);
+            code.i64_const(area.end as i64);
+            code.local_set(end);
+        }
+        code.op(op::END);
+        each(&mut code, at, end, CALL_SIZE, |code| {
+            load_at(code, at, 0);
+            code.op(op::I64_EQZ);
+            code.op(op::I32_EQZ);
+            code.begin(op::IF);
+            code.i64_const(CUT as i64);
+            load_at(code, at, 0);
+            code.i64_const(1);
+            code.op(op::I64_SUB);
+            load_at(code, at, 8);
+            load_at(code, at, 16);
+            code.call(line);
+            code.op(op::END);
+        });
+    }
+    code.op(op::END);
+    Function {
+        parameters: vec![ValType::I32],
+        results: Vec::new(),
+        locals: vec![ValType::I64, ValType::I64],
+        code,
+    }
+}
+
+/// Runs `body` for each address from the local `at` up to the local `end`, in steps of `size`.
+fn each(code: &mut Code, at: u32, end: u32, size: u64, body: impl Fn(&mut Code)) {
+    code.begin(op::BLOCK);
+    code.begin(op::LOOP);
+    code.local_get(at);
+    code.local_get(end);
+    code.op(op::I64_GE_U);
+    code.br_if(1);
+    body(code);
+    local_plus(code, at, size);
+    code.local_set(at);
+    code.br(0);
+    code.op(op::END);
+    code.op(op::END);
+}
+
+/// A line's letters: a path that was taken to its end, with its row, its number and its count; a path that a trap cut
+/// short, with its row, its number and one more than the last decision that it had passed, or 0; and how many paths
+/// had no room, after 0 for ones that were taken to their ends and 1 for ones that were cut short.
+const TAKEN: u8 = b't';
+const CUT: u8 = b'c';
+const MISSED: u8 = b'm';
+
+fn hexadecimal(text: &str) -> Option<u64> {
+    if text.len() == 16 { u64::from_str_radix(text, 16).ok() } else { None }
+}
+
+/// The record of what modules with these functions wrote: every line of a text that has one, wherever in it, so that
+/// it may be a log. Lines of other modules are left out, since a log may have several canisters' lines. The number
+/// that comes with it is how many paths had no room and aren't in the record.
+pub fn record(rows: &Rows<'_>, krate: &str, text: &str) -> Result<(String, u64), String> {
+    let mut taken = Taken::new(u64::MAX);
+    let mut missed = 0u64;
+    let mut found = false;
+    let mut others = false;
+    for (place, whole) in text.lines().enumerate() {
+        let Some((_, rest)) = whole.split_once(WORD) else {
+            continue;
+        };
+        let bad = |what: &str| format!("error: line {}: {what}", place + 1);
+        let words: Vec<&str> = rest.split_ascii_whitespace().collect();
+        if words.first().and_then(|stamp| hexadecimal(stamp)).is_some_and(|stamp| stamp != rows.stamp) {
+            others = true;
+            continue;
+        }
+        found = true;
+        let [_, kind, first, second, third, ..] = words.as_slice() else {
+            return Err(bad("a cut line of paths"));
+        };
+        let numbers = (hexadecimal(first), hexadecimal(second), hexadecimal(third));
+        let (Some(first), Some(second), Some(third)) = numbers else {
+            return Err(bad("a cut line of paths"));
+        };
+        if *kind == "m" {
+            missed = missed.saturating_add(third);
+            continue;
+        }
+        let row = rows.rows.get(first as usize);
+        let route = row.and_then(|row| row.plan.as_ref()).and_then(|plan| plan.route(second));
+        let (Some(row), Some(route)) = (row, route) else {
+            return Err(bad("a path that the function doesn't have"));
+        };
+        let (cut, times) = match *kind {
+            "t" => (None, third),
+            "c" if third == 0 => (Some(None), 1),
+            "c" => {
+                let last = (third - 1) as usize;
+                if !route.choices.iter().any(|(decision, _)| *decision == last) {
+                    return Err(bad("a path that the function doesn't have"));
+                }
+                (Some(Some(last)), 1)
+            }
+            _ => return Err(bad("a cut line of paths")),
+        };
+        taken.add(row.function.id(), row.function.name().as_str(), &row.function.item().get(), &route, cut, times);
+    }
+    if !found && others {
+        return Err(String::from("error: every line of paths is of a module that was made from other MIR files"));
+    }
+    if !found {
+        return Err(String::from("error: the text has no line of paths"));
+    }
+    Ok((taken.finish(krate), missed))
+}
