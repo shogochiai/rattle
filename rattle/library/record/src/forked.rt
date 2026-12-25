@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The paths of forked children. A child has a copy of the counts, which ends with it. So it writes
+//! each path that is new to it into a file, and the process that the record is of adds those.
+//!
+//! At the fork another thread may have held a lock, or been inside a call of the heap. A child has
+//! no such thread, and would wait for it for ever. So what runs in a child here takes no lock, and
+//! uses no heap while it has room.
+
+use crate::roots::number_in;
+use crate::{absolute, complain};
+use std::ffi::CString;
+use std::fmt::Write;
+use std::os::linux;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::{fs, process};
+
+/// `O_WRONLY | O_NOCTTY | O_APPEND | O_CLOEXEC`
+const TO_APPEND: u32 = 0x8_0501;
+const F_DUPFD_CLOEXEC: u32 = 1030;
+const EBADF: isize = 9;
+
+/// The least number that the file's descriptor gets, if the limit on those allows it. So the
+/// program's own files have the numbers that they would have without a record, and a child that
+/// puts another file in place of a low number doesn't get its lines.
+const LEAST: u32 = 1000;
+
+/// The longest path that Linux takes, with its zero.
+const PATH_BYTES: usize = 4096;
+
+/// The file that children write to.
+pub(crate) struct Forked {
+    /// The process that the record is of.
+    first: u32,
+    path: PathBuf,
+    /// The same path, as Linux takes it.
+    string: CString,
+    descriptor: AtomicU32,
+    /// Whether a line couldn't be written.
+    has_failed: AtomicBool,
+}
+
+impl Forked {
+    /// Makes the file, or empties it.
+    #[unconfined]
+    pub(crate) fn new(name: &str) -> Result<Self, String> {
+        let path = absolute(name);
+        if let Err(error) = fs::write(&path, "") {
+            return Err(format!("can't write {name}: {error}"));
+        }
+        let string = CString::new(path.as_path().as_os_str().as_bytes());
+        if let Ok(string) = string
+            && let Some(descriptor) = open(&string)
+        {
+            return Ok(Forked {
+                first: process::id(),
+                path,
+                string,
+                descriptor: AtomicU32::new(descriptor),
+                has_failed: AtomicBool::new(false),
+            });
+        }
+        Err(format!("can't open {name}"))
+    }
+
+    #[unconfined]
+    pub(crate) fn is_child(&self) -> bool {
+        process::id() != self.first
+    }
+
+    /// Writes a line with one call, so that the lines of several children don't mix.
+    #[unconfined]
+    pub(crate) fn send(&self, line: &str) {
+        let line = line.as_bytes();
+        let mut answer = linux::write(self.descriptor.load(Ordering::Relaxed), line);
+        // A child often closes every descriptor that isn't for the program that it starts.
+        if answer == -EBADF
+            && let Some(descriptor) = open(&self.string)
+        {
+            self.descriptor.store(descriptor, Ordering::Relaxed);
+            answer = linux::write(descriptor, line);
+        }
+        let is_whole = usize::try_from(answer).is_ok_and(|it| it == line.len());
+        if !is_whole && !self.has_failed.swap(true, Ordering::Relaxed) {
+            let _answer = linux::write(2, b"some paths of a forked process aren't recorded\n");
+        }
+    }
+
+    /// The paths that children have written, each as often as they have. It removes the file.
+    #[unconfined]
+    pub(crate) fn take(&self) -> Vec<Vec<u64>> {
+        let text = fs::read_to_string(&self.path);
+        let _unused = fs::remove_file(&self.path);
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => {
+                complain(&format!("the paths of forked processes aren't recorded: {error}"));
+                return Vec::new();
+            }
+        };
+        let mut ways = Vec::new();
+        for line in text.lines() {
+            // The first line has only its break.
+            if line.is_empty() {
+                continue;
+            }
+            match way_in(line) {
+                Some(way) => ways.push(way),
+                None => complain("a forked process's path isn't recorded: its line is cut off"),
+            }
+        }
+        ways
+    }
+}
+
+/// Opens the file to append to it.
+#[unconfined]
+fn open(path: &CString) -> Option<u32> {
+    let path = path.as_bytes_with_nul();
+    if path.len() > PATH_BYTES {
+        return None;
+    }
+    let low = u32::try_from(linux::open(path, TO_APPEND, 0)).ok()?;
+    match u32::try_from(linux::fcntl_dupfd_cloexec(low, F_DUPFD_CLOEXEC, LEAST)) {
+        Ok(high) => {
+            // SAFETY: the call above opened it, and nothing else knows its number.
+            let _answer = unsafe { linux::close(low) };
+            Some(high)
+        }
+        Err(_) => Some(low),
+    }
+}
+
+/// Puts a path into a line: how many numbers it has, and those. The line starts with its break, so
+/// one that is cut off takes no other with it.
+pub(crate) fn write_way(line: &mut String, way: &[u64]) {
+    line.clear();
+    let _unused = write!(line, "\n{:016x}", way.len());
+    for number in way {
+        let _unused = write!(line, " {number:016x}");
+    }
+}
+
+fn way_in(line: &str) -> Option<Vec<u64>> {
+    let mut numbers = line.split(' ');
+    let len = number_in(numbers.next()?)?;
+    let mut way = Vec::new();
+    for number in numbers {
+        way.push(number_in(number)?);
+    }
+    if usize::try_from(len).is_ok_and(|it| it == way.len()) {
+        Some(way)
+    } else {
+        None
+    }
+}

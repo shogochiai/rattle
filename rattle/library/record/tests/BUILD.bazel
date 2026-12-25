@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:logic.bzl", "logic_test")
+
+logic_test(
+    name = "recorded_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = [
+        "calls.rt",
+        "forks.rt",
+        "loops.rt",
+        "matches.rt",
+        "roots.json",
+        "roots.rt",
+        "tasks.rt",
+        "threads.rt",
+        "//library/access:access_files",
+        "//library/alloc:alloc_files",
+        "//library/core:core_files",
+        "//library/global:global_files",
+        "//library/heap:heap_files",
+        "//library/os:os_files",
+        "//library/record:path_record_files",
+        "//library/std:std_files",
+    ],
+    program = "recorded.sh",
+)

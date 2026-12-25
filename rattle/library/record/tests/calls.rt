@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Calls: recursion, closures that the library calls, a function used at several types, methods of
+//! a `dyn`, some of which open it, and drops that some ways to them don't need.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::process::ExitCode;
+
+fn fibonacci(n: u32) -> u64 {
+    if n < 2 {
+        return n as u64;
+    }
+    fibonacci(n - 1) + fibonacci(n - 2)
+}
+
+fn is_even(n: u32) -> bool {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+fn is_odd(n: u32) -> bool {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+fn largest<T: PartialOrd + Copy>(all: &[T], start: T) -> T {
+    let mut best = start;
+    for it in all {
+        if *it > best {
+            best = *it;
+        }
+    }
+    best
+}
+
+fn fold<A, F: FnMut(A, i64) -> A>(start: A, count: i64, mut step: F) -> A {
+    let mut all = start;
+    for n in 0..count {
+        all = step(all, n);
+    }
+    all
+}
+
+trait Animal {
+    fn name(&self) -> String;
+
+    fn legs(&self) -> u32 {
+        if self.name().len() > 4 { 2 } else { 4 }
+    }
+}
+
+struct Dog(u32);
+
+struct Sparrow {
+    is_small: bool,
+}
+
+impl Animal for Dog {
+    fn name(&self) -> String {
+        if self.0 > 1 {
+            String::from("dogs")
+        } else {
+            String::from("dog")
+        }
+    }
+}
+
+impl Animal for Sparrow {
+    fn name(&self) -> String {
+        match self.is_small {
+            true => String::from("sparrow"),
+            false => String::from("big sparrow"),
+        }
+    }
+}
+
+fn count_legs(zoo: &[Box<dyn Animal>], which: Option<&dyn Fn(&dyn Animal) -> bool>) -> u32 {
+    let mut legs = 0;
+    for animal in zoo {
+        if let Some(which) = which
+            && !which(animal.as_ref())
+        {
+            continue;
+        }
+        legs += animal.legs();
+    }
+    legs
+}
+
+struct Counted<'a>(&'a Cell<u32>);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        if self.0.get() < 3 {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+}
+
+/// Whether `kept` and `second` are still there to drop depends on the way.
+fn keep(n: u32, count: &Cell<u32>) -> Option<u32> {
+    let kept = Counted(count);
+    let second = if n % 2 == 0 {
+        Some(Counted(count))
+    } else {
+        None
+    };
+    if n > 4 {
+        drop(kept);
+        return None;
+    }
+    let _taken = second?;
+    Some(n)
+}
+
+/// It returns from two places, and either writes the record.
+fn main() -> ExitCode {
+    let mut words = vec!["pear", "fig", "apple", "kiwi", "plum", "date"];
+    words.sort_by(|a, b| if a.len() == b.len() {
+        a.cmp(b)
+    } else {
+        a.len().cmp(&b.len())
+    });
+    let mut lengths = HashMap::new();
+    for word in &words {
+        lengths
+            .entry(word.len())
+            .or_insert_with(|| Vec::new())
+            .push(*word);
+    }
+    let mut sorted = BTreeMap::new();
+    for (length, all) in lengths {
+        let all: Vec<&str> = all.into_iter().filter(|it| !it.starts_with('p')).collect();
+        sorted.insert(length, all);
+    }
+    println!("{words:?} {sorted:?}");
+
+    let sum: i64 = (0..20)
+        .filter(|n| n % 2 == 1)
+        .map(|n| if n > 10 { n * 2 } else { n })
+        .sum();
+    let text = fold(String::new(), 5, |mut all, n| {
+        if n > 0 {
+            all.push('-');
+        }
+        all.push_str(&n.to_string());
+        all
+    });
+    let product = fold(1, 6, |all, n| if n == 0 { all } else { all * n });
+    println!("{sum} {text} {product} {} {}", fibonacci(12), is_even(7));
+    println!("{} {} {}", largest(&[3, 9, 4], 0), largest(&['a', 'z'], 'b'), largest(&[], 1));
+
+    let zoo: Vec<Box<dyn Animal>> = vec![
+        Box::new(Dog(1)),
+        Box::new(Sparrow { is_small: true }),
+        Box::new(Dog(2)),
+        Box::new(Sparrow { is_small: false }),
+    ];
+    let limit = 3;
+    println!("{} {}", count_legs(&zoo, None), count_legs(&zoo, Some(&|it| it.name().len() > limit)));
+
+    let count = Cell::new(0);
+    let kept: Vec<u32> = (0..7).filter_map(|n| keep(n, &count)).collect();
+    println!("{kept:?} {}", count.get());
+    if kept.is_empty() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::from(5)
+}

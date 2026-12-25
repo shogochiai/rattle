@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The record as JSON.
+
+use crate::{ABORT, DIVERGES, ENTRY, LABEL, NO_ROOT, REPEAT, RETURN};
+
+/// A reader checks this. The interpreter's record, which has no roots, is version 1.
+const VERSION: u64 = 2;
+
+/// The text for these paths, which are in order. Each has its root, its function, its start, its
+/// choices and its end.
+pub(crate) fn of(paths: &[(Vec<u64>, u64)]) -> String {
+    let mut text = format!("{{\"version\":{VERSION},\"roots\":[");
+    let mut rest = paths;
+    let mut is_first = true;
+    while let Some((way, _)) = rest.first() {
+        let root = number_at(way, 0);
+        let (own, others) = split(rest, 0);
+        rest = others;
+        text.push_str(if is_first { "\n" } else { ",\n" });
+        is_first = false;
+        if root == NO_ROOT {
+            text.push_str("{\"root\":null");
+        } else {
+            text.push_str(&format!("{{\"root\":\"{root:016x}\""));
+        }
+        text.push_str(",\"functions\":[");
+        push_functions(&mut text, own);
+        text.push_str("\n]}");
+    }
+    text.push_str("\n]}\n");
+    text
+}
+
+/// Splits off the paths at the front that have the same number at this place.
+fn split(paths: &[(Vec<u64>, u64)], place: usize) -> (&[(Vec<u64>, u64)], &[(Vec<u64>, u64)]) {
+    let Some((first, _)) = paths.first() else {
+        return (paths, paths);
+    };
+    let number = number_at(first, place);
+    let mut count = 0usize;
+    for (way, _) in paths {
+        if number_at(way, place) != number {
+            break;
+        }
+        count = count.saturating_add(1);
+    }
+    paths.split_at_checked(count).unwrap_or((paths, &[]))
+}
+
+fn push_functions(text: &mut String, paths: &[(Vec<u64>, u64)]) {
+    let mut rest = paths;
+    let mut is_first = true;
+    while let Some((way, _)) = rest.first() {
+        let function = number_at(way, 1);
+        let (own, others) = split(rest, 1);
+        rest = others;
+        text.push_str(if is_first { "\n" } else { ",\n" });
+        is_first = false;
+
+        // A call's first path is the only one that doesn't start at a loop.
+        let mut calls = 0u64;
+        for (way, count) in own {
+            if number_at(way, 2) == ENTRY || number_at(way, 2) >= LABEL {
+                calls = calls.saturating_add(*count);
+            }
+        }
+        text.push_str(&format!("{{\"id\":\"{function:016x}\",\"calls\":{calls},\"taken\":["));
+        for (place, (way, count)) in own.iter().enumerate() {
+            if place != 0 {
+                text.push(',');
+            }
+            push_path(text, way, *count);
+        }
+        text.push_str("]}");
+    }
+}
+
+fn push_path(text: &mut String, way: &[u64], count: u64) {
+    let start = number_at(way, 2);
+    let number = start & 0xffff_ffff;
+    text.push_str("{\"start\":");
+    if start == ENTRY {
+        text.push_str("[\"entry\"]");
+    } else if start >= LABEL {
+        text.push_str(&format!("[\"label\",{number}]"));
+    } else {
+        text.push_str(&format!("[\"loop\",{number}]"));
+    }
+
+    text.push_str(",\"choices\":[");
+    let last = way.len().saturating_sub(1);
+    for place in 3..last {
+        if place != 3 {
+            text.push(',');
+        }
+        let choice = number_at(way, place);
+        let (decision, arm) = (choice >> 32, choice & 0xffff_ffff);
+        text.push_str(&format!("[{decision},{arm}]"));
+    }
+
+    text.push_str("],\"end\":");
+    let end = number_at(way, last);
+    if end == RETURN {
+        text.push_str("[\"return\"]");
+    } else if end == ABORT {
+        text.push_str("[\"abort\"]");
+    } else if end == DIVERGES {
+        text.push_str("[\"diverges\"]");
+    } else {
+        text.push_str(&format!("[\"repeat\",{}]", end.saturating_sub(REPEAT)));
+    }
+    text.push_str(&format!(",\"count\":{count}}}"));
+}
+
+/// The number at this place of a list, or 0 if it has none.
+fn number_at(numbers: &[u64], place: usize) -> u64 {
+    match numbers.get(place) {
+        Some(number) => *number,
+        None => 0,
+    }
+}

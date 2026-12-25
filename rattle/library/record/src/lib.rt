@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Records the paths that a compiled program takes. `rattle bodies --record-paths` writes a crate's
+//! bodies with calls of these functions in them. The README says when, and what the record is.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod forked;
+mod roots;
+mod text;
+
+use crate::forked::Forked;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, FoldState, Hash, Hasher};
+use std::io::{self, Write};
+use std::marker::Unconditional;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::{env, fs};
+
+/// The variables that name the file to write, and the file that lists the roots.
+const OUTPUT: &str = "RATTLE_PATHS";
+const ROOTS: &str = "RATTLE_PATHS_ROOTS";
+
+/// A path is a list of numbers: its root, its function, its start, its choices and its end. A choice
+/// has the decision's number in its upper half and the arm's in the lower.
+type Counts = HashMap<Vec<u64>, Arc<AtomicU64>>;
+
+/// The root of a path that belongs to none. No function has this id but by chance.
+const NO_ROOT: u64 = 0;
+
+/// Where a path starts. The last two have the number of the loop or the label in the lower half.
+const ENTRY: u64 = 0;
+const LOOP: u64 = 1 << 32;
+const LABEL: u64 = 2 << 32;
+
+/// How a path ends. A repeat has the number of the loop added.
+const RETURN: u64 = 0;
+const REPEAT: u64 = 1;
+const ABORT: u64 = 1 << 32;
+const DIVERGES: u64 = 2 << 32;
+
+/// What the threads of a recorded run share.
+struct Record {
+    /// The file to write, and what the variable calls it.
+    output: PathBuf,
+    name: String,
+    /// The ids of the functions that paths belong to, in order.
+    roots: Vec<u64>,
+    counts: Mutex<Counts>,
+    /// What forked children have told.
+    forked: Forked,
+}
+
+/// It has `None` if the run isn't recorded.
+static RECORD: OnceLock<Option<Record>> = OnceLock::new();
+
+/// What a thread knows of the run.
+#[derive(Clone, Copy)]
+enum Run {
+    /// The thread has yet to ask.
+    Unknown,
+    Plain,
+    Recorded(&'static Record),
+}
+
+std::thread_local! {
+    static THREAD: RefCell<Thread> = const { RefCell::new(Thread::new()) };
+}
+
+/// The calls that are open on one thread.
+#[derive(Drop)]
+struct Thread {
+    run: Run,
+    /// Where each call's numbers start in `ways`. The innermost call is the last.
+    calls: Vec<usize>,
+    /// The path that each call is on, up to where it is.
+    ways: Vec<u64>,
+    /// The paths that this thread has taken to their ends.
+    known: Counts,
+    /// In a forked child, the hashes of those that it has told of since, and its latest line.
+    told: HashSet<u64>,
+    line: String,
+}
+
+impl Thread {
+    const fn new() -> Self {
+        Thread {
+            run: Run::Unknown,
+            calls: Vec::new(),
+            ways: Vec::new(),
+            known: HashMap::with_hasher(FoldState),
+            told: HashSet::with_hasher(FoldState),
+            line: String::new(),
+        }
+    }
+
+    #[unconfined]
+    fn enter(&mut self, function: u64, start: u64) {
+        let record = match self.run {
+            Run::Recorded(record) => record,
+            Run::Plain => return,
+            Run::Unknown => match self.ask() {
+                Some(record) => record,
+                None => return,
+            },
+        };
+        let root = if record.roots.binary_search(&function).is_ok() {
+            function
+        } else {
+            self.innermost_root()
+        };
+        self.calls.push(self.ways.len());
+        self.ways.push(root);
+        self.ways.push(function);
+        self.ways.push(start);
+    }
+
+    #[inline(never)]
+    #[unconfined]
+    fn ask(&mut self) -> Option<&'static Record> {
+        match RECORD.get_or_init(open) {
+            Some(record) => {
+                self.run = Run::Recorded(record);
+                self.make_room();
+                Some(record)
+            }
+            None => {
+                self.run = Run::Plain;
+                None
+            }
+        }
+    }
+
+    /// A forked child of this thread uses no heap until it needs more than this.
+    fn make_room(&mut self) {
+        self.calls.reserve(256);
+        self.ways.reserve(4096);
+        self.told.reserve(256);
+        self.line.reserve(4096);
+    }
+
+    fn innermost_root(&self) -> u64 {
+        match self.calls.last() {
+            Some(base) => match self.ways.get(*base) {
+                Some(root) => *root,
+                None => NO_ROOT,
+            },
+            None => NO_ROOT,
+        }
+    }
+
+    fn choose(&mut self, choice: u64) {
+        if !self.calls.is_empty() {
+            self.ways.push(choice);
+        }
+    }
+
+    #[unconfined]
+    fn repeat(&mut self, index: u64) {
+        let Some(base) = self.calls.last() else {
+            return;
+        };
+        let base = *base;
+        self.count(base, REPEAT.saturating_add(index));
+        self.ways.truncate(base.saturating_add(2));
+        self.ways.push(LOOP | index);
+    }
+
+    #[unconfined]
+    fn leave(&mut self) {
+        let Some(base) = self.calls.pop() else {
+            return;
+        };
+        self.count(base, RETURN);
+        self.ways.truncate(base);
+    }
+
+    /// The innermost call's path ends, but not the call, which goes on no more.
+    #[unconfined]
+    fn stop(&mut self, end: u64) {
+        let Some(base) = self.calls.last() else {
+            return;
+        };
+        let base = *base;
+        self.count(base, end);
+        let _end = self.ways.pop();
+    }
+
+    /// Counts the innermost call's path, which starts at `base` and has reached this end.
+    #[unconfined]
+    fn count(&mut self, base: usize, end: u64) {
+        self.ways.push(end);
+        let Some(way) = self.ways.get(base..) else {
+            return;
+        };
+        if let Some(count) = self.known.get(way) {
+            let _before = count.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let Run::Recorded(record) = self.run else {
+            return;
+        };
+        if !record.forked.is_child() {
+            self.known.insert(way.to_vec(), record.count_first(way));
+        } else if self.told.insert(hash_of(way)) {
+            forked::write_way(&mut self.line, way);
+            record.forked.send(&self.line);
+        }
+    }
+}
+
+fn hash_of(way: &[u64]) -> u64 {
+    let mut hasher = FoldState.build_hasher();
+    way.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Record {
+    /// Counts a path that is new to its thread, and gives its count.
+    #[inline(never)]
+    fn count_first(&self, way: &[u64]) -> Arc<AtomicU64> {
+        let mut counts = self.counts.lock();
+        if let Some(count) = counts.get(way) {
+            let _before = count.fetch_add(1, Ordering::Relaxed);
+            return Arc::clone(count);
+        }
+        let count = Arc::new(AtomicU64::new(1));
+        counts.insert(way.to_vec(), Arc::clone(&count));
+        count
+    }
+
+    /// Every path so far with its count, in order.
+    fn all(&self) -> Vec<(Vec<u64>, u64)> {
+        let mut all = Vec::new();
+        for (way, count) in self.counts.lock().iter() {
+            all.push((way.clone(), count.load(Ordering::Relaxed)));
+        }
+        all.sort_unstable();
+        all
+    }
+}
+
+/// What the environment says of the run.
+#[unconfined]
+fn open() -> Option<Record> {
+    match asked() {
+        Ok(record) => record,
+        Err(why) => {
+            complain(&format!("no paths are recorded: {why}"));
+            None
+        }
+    }
+}
+
+#[unconfined]
+fn asked() -> Result<Option<Record>, String> {
+    let Some(name) = value_of(OUTPUT)? else {
+        return Ok(None);
+    };
+    let output = absolute(&name);
+    // A run that stops before `main` returns writes no record, and an older one isn't its own.
+    // What isn't a file, such as `/dev/stdout`, stays.
+    if fs::symlink_metadata(&output).is_ok_and(|it| it.is_file())
+        && let Err(error) = fs::remove_file(&output)
+    {
+        return Err(format!("can't remove the old {name}: {error}"));
+    }
+    let roots = match value_of(ROOTS)? {
+        Some(path) => roots::read(&path)?,
+        None => Vec::new(),
+    };
+    Ok(Some(Record {
+        forked: Forked::new(&format!("{name}.forked"))?,
+        output,
+        name,
+        roots,
+        counts: Mutex::new(HashMap::new()),
+    }))
+}
+
+/// The program may change its folder before the record is written.
+#[unconfined]
+fn absolute(name: &str) -> PathBuf {
+    match env::current_dir() {
+        Ok(folder) => folder.join(name),
+        Err(_) => PathBuf::from(name),
+    }
+}
+
+/// A variable that is empty is as good as none.
+fn value_of(name: &str) -> Result<Option<String>, String> {
+    match env::var(name) {
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(format!("{name} isn't UTF-8")),
+    }
+}
+
+#[unconfined]
+fn complain(why: &str) {
+    let text = format!("{why}\n");
+    let _unused = io::stderr().write_all(text.as_bytes());
+}
+
+/// Runs `act` on the thread's calls. It does nothing once the thread has dropped its locals, or if
+/// this is a call from inside the recorder, which only an allocator with calls of its own can make.
+#[inline]
+fn on_thread<F: FnOnce(&mut Thread) + Unconditional + Drop>(act: F) {
+    let _unused = THREAD.try_with(|thread| {
+        if let Ok(mut thread) = thread.try_borrow_mut() {
+            act(&mut thread);
+        }
+    });
+}
+
+/// A call of a function starts, and with it a path.
+#[unconfined]
+pub fn enter(function: u64) {
+    on_thread(|thread| thread.enter(function, ENTRY));
+}
+
+/// A coroutine's call goes on from a label, and starts a path there.
+#[unconfined]
+pub fn resume(function: u64, label: u64) {
+    on_thread(|thread| thread.enter(function, LABEL | label));
+}
+
+/// The path takes an arm of a decision.
+pub fn choose(choice: u64) {
+    on_thread(|thread| thread.choose(choice));
+}
+
+/// The path ends where a loop goes round, and the call's next path starts there.
+#[unconfined]
+pub fn repeat(index: u64) {
+    on_thread(|thread| thread.repeat(index));
+}
+
+/// The path ends as the call returns.
+#[unconfined]
+pub fn leave() {
+    on_thread(|thread| thread.leave());
+}
+
+/// The path ends at a call that never returns, which is about to start.
+#[unconfined]
+pub fn diverge() {
+    on_thread(|thread| thread.stop(DIVERGES));
+}
+
+/// The path ends as the process aborts.
+#[unconfined]
+pub fn abort() {
+    on_thread(|thread| thread.stop(ABORT));
+}
+
+/// `main` returns, so the record is whole. A forked child's `main` writes none.
+#[unconfined]
+pub fn finish() {
+    on_thread(|thread| {
+        if let Run::Recorded(record) = thread.run
+            && thread.calls.is_empty()
+            && !record.forked.is_child()
+        {
+            write(record);
+        }
+    });
+}
+
+#[unconfined]
+fn write(record: &Record) {
+    for way in record.forked.take() {
+        let _count = record.count_first(&way);
+    }
+    let text = text::of(&record.all());
+    if let Err(error) = fs::write(&record.output, text.as_bytes()) {
+        let name = record.name.as_str();
+        complain(&format!("no paths are recorded: can't write {name}: {error}"));
+    }
+}

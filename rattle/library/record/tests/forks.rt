@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Forked children, each of which takes an arm of `mark` that no other process takes. The first
+//! process's record is to have all of those, with the counts that `recorded.sh` gives.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use core::alloc::{AllocError, Allocator};
+use heap::Heap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::{env, thread};
+
+unsafe extern "C" {
+    safe fn fork() -> i32;
+    fn waitpid(child: i32, status: &mut i32, options: i32) -> i32;
+    safe fn _exit(status: i32) -> !;
+    safe fn close_range(first: u32, last: u32, flags: i32) -> i32;
+    safe fn dup2(from: i32, to: i32) -> i32;
+    safe fn getpid() -> i32;
+    safe fn kill(process: i32, signal: i32) -> i32;
+}
+
+const SIGKILL: i32 = 9;
+
+/// The heap, with a count of its calls.
+struct Counting;
+
+#[global_allocator]
+static HEAP: Counting = Counting;
+
+static CALLS: AtomicU32 = AtomicU32::new(0);
+
+unsafe impl Allocator for Counting {
+    ghost heap = { λ _. specs.the_heap };
+    ghost Extra = { specs.Extra };
+
+    fn allocate(&self, size: usize, align: usize) -> Result<*mut u8, AllocError> {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        Heap.allocate(size, align)
+    }
+
+    unsafe fn deallocate(&self, block: *mut u8, size: usize, align: usize) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { Heap.deallocate(block, size, align) }
+    }
+}
+
+fn mark(n: u32) -> u32 {
+    match n {
+        0 => 10,
+        1 => 11,
+        2 => 12,
+        3 => 13,
+        4 => 14,
+        5 => 15,
+        6 => 16,
+        7 => 17,
+        8 => 18,
+        9 => 19,
+        10 => 20,
+        11 => 21,
+        12 => 22,
+        _ => 0,
+    }
+}
+
+/// Takes an arm of `mark`. Another thread may have been in a call of the heap at the fork, so the
+/// recorder mustn't use the heap for it.
+fn marks(n: u32) -> bool {
+    let calls = CALLS.load(Ordering::Relaxed);
+    mark(n) > 0 && CALLS.load(Ordering::Relaxed) == calls
+}
+
+/// All that a child does. Its path ends at the call that ends the process.
+fn child(n: u32) -> ! {
+    _exit(if does(n) { 0 } else { 1 });
+}
+
+/// Whether the child did as it should.
+fn does(n: u32) -> bool {
+    match n {
+        2 => close_range(3, u32::MAX, 0) == 0 && marks(n),
+        3 => {
+            // Its next file still gets the lowest number.
+            close_range(0, u32::MAX, 0) == 0
+                && marks(n)
+                && File::open("/dev/null").is_ok_and(|it| it.as_raw_fd() == 0)
+        }
+        4 => env::set_current_dir("/").is_ok() && marks(n),
+        5 => grandchild_marks(n),
+        6 => thread::spawn(move || mark(n) > 0).join().unwrap(),
+        7 => marks(n) && kill(getpid(), SIGKILL) == 0,
+        8 => {
+            let mut is_quiet = true;
+            for _ in 0..10_000 {
+                is_quiet &= marks(n);
+            }
+            is_quiet
+        }
+        10 => covers(n),
+        _ => marks(n),
+    }
+}
+
+/// Puts a file in place of the first descriptors. What the recorder writes is not to get there.
+fn covers(n: u32) -> bool {
+    let file = File::create("covered").unwrap();
+    for number in 3..100 {
+        if number != file.as_raw_fd() && dup2(file.as_raw_fd(), number) != number {
+            return false;
+        }
+    }
+    marks(n) && fs::read("covered").unwrap().is_empty()
+}
+
+fn grandchild_marks(n: u32) -> bool {
+    let process = fork();
+    if process == 0 {
+        _exit(if marks(n) { 0 } else { 1 });
+    }
+    status_of(process) == 0
+}
+
+fn status_of(process: i32) -> i32 {
+    let mut status = -1;
+    let ended = unsafe { waitpid(process, &mut status, 0) };
+    if ended == process { status } else { -1 }
+}
+
+/// It has 1,024 paths, which are new to each thread that calls it.
+fn many(n: u32) -> u32 {
+    let mut sum = 0;
+    if n & 1 == 0 {
+        sum ^= 1;
+    }
+    if n & 2 == 0 {
+        sum ^= 2;
+    }
+    if n & 4 == 0 {
+        sum ^= 3;
+    }
+    if n & 8 == 0 {
+        sum ^= 4;
+    }
+    if n & 16 == 0 {
+        sum ^= 5;
+    }
+    if n & 32 == 0 {
+        sum ^= 6;
+    }
+    if n & 64 == 0 {
+        sum ^= 7;
+    }
+    if n & 128 == 0 {
+        sum ^= 8;
+    }
+    if n & 256 == 0 {
+        sum ^= 9;
+    }
+    if n & 512 == 0 {
+        sum ^= 10;
+    }
+    sum
+}
+
+/// Forks while other threads take new paths, so that one of them often holds the recorder's lock.
+fn fork_among_threads(n: u32) -> bool {
+    static IS_DONE: AtomicBool = AtomicBool::new(false);
+    let mut threads = Vec::new();
+    for _ in 0..2 {
+        threads.push(thread::spawn(|| {
+            while !IS_DONE.load(Ordering::Relaxed) {
+                let taking = thread::spawn(|| (0..1024).fold(0, |sum, n| sum ^ many(n)));
+                taking.join().unwrap();
+            }
+        }));
+    }
+    let mut are_well = true;
+    for _ in 0..100 {
+        are_well &= grandchild_marks(n);
+    }
+    IS_DONE.store(true, Ordering::Relaxed);
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    are_well
+}
+
+/// Leaves what a child would that was stopped inside a line. The next line is still to be read.
+fn cut_off() {
+    if let Ok(record) = env::var("RATTLE_PATHS") {
+        let lines = OpenOptions::new()
+            .append(true)
+            .open(format!("{record}.forked"));
+        lines
+            .unwrap()
+            .write_all(b"\n0000000000000005 00000000")
+            .unwrap();
+    }
+}
+
+fn main() {
+    mark(0);
+    cut_off();
+    for n in 1..=10 {
+        let process = fork();
+        if process == 0 {
+            if n == 9 {
+                // It returns from `main`, and leaves the record to the first process.
+                mark(n);
+                return;
+            }
+            child(n);
+        }
+        let status = status_of(process);
+        if status != if n == 7 { SIGKILL } else { 0 } {
+            println!("child {n} ended with {status:#x}");
+        }
+    }
+    // A thread that isn't the first one can fork too.
+    if !thread::spawn(|| grandchild_marks(11)).join().unwrap() {
+        println!("the thread's child went wrong");
+    }
+    if !fork_among_threads(12) {
+        println!("a child among threads went wrong");
+    }
+}
