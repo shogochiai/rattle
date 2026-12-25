@@ -11,13 +11,12 @@
 //! back, and so does the end of each query. So a canister prints its counts with `ic0.debug_print` as each message
 //! ends, and just before it traps, and starts again from none.
 
-use crate::kept;
 use crate::lower::STATICS_BASE;
 use crate::program::Instances;
 use base::ItemId;
 use codegen::Named;
 use mir::PackedFunction;
-use mir_paths::{Chart, Plan, Start, Taken};
+use mir_paths::{Chart, MirHash, Plan, Start, Taken};
 use std::collections::BTreeMap;
 use wasm_encoder::{Code, Function, ValType, op};
 
@@ -66,7 +65,7 @@ pub struct Row<'u> {
 pub struct Rows<'u> {
     pub rows: Vec<Row<'u>>,
     pub places: BTreeMap<ItemId, usize>,
-    /// A hash of the functions' ids and their MIR, so that a module's counts are read with the paths it was made with.
+    /// The first eight bytes of the hash of the functions' hashes, so that a module's counts are read with the paths it was made with.
     pub stamp: u64,
 }
 
@@ -74,17 +73,16 @@ impl<'u> Rows<'u> {
     pub fn new(reached: &Instances<'u>) -> Rows<'u> {
         let mut rows = Vec::new();
         let mut places = BTreeMap::new();
-        let mut listing = String::new();
-        let mut bodies: Vec<u8> = Vec::new();
+        let mut hashes = Vec::new();
         for function in reached.functions() {
             let body = function.item().get();
             let plan = Plan::new(&body);
-            listing.push_str(&format!("{:016x}\n", function.id().to_bits()));
-            bodies.extend_from_slice(&encoding::to_payload(function.item()));
+            hashes.push(MirHash::of(function.id(), function.item()));
             places.insert(function.id(), rows.len());
             rows.push(Row { function, chart: Chart::new(&body), plan });
         }
-        Rows { rows, places, stamp: kept::stamp(&listing, &bodies) }
+        let [stamp, ..] = MirHash::of_all(&hashes).to_words();
+        Rows { rows, places, stamp }
     }
 
     /// The names of the functions whose paths aren't counted.
@@ -712,7 +710,7 @@ pub fn record(rows: &Rows<'_>, krate: &str, text: &str) -> Result<(String, u64),
             }
             _ => return Err(bad("a cut line of paths")),
         };
-        taken.add(row.function.id(), row.function.name().as_str(), &row.function.item().get(), &route, cut, times);
+        taken.add(row.function.id(), row.function.name().as_str(), row.function.item(), &route, cut, times);
     }
     if !found && others {
         return Err(String::from("error: every line of paths is of a module that was made from other MIR files"));

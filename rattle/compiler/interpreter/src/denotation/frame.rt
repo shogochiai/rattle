@@ -991,9 +991,9 @@ fn open(
     };
     let mut new = match taken.enter(id) {
         Some(new) => new,
-        None => match program.function(id) {
-            Ok((_, function)) => taken.enter_new(id, name, &function),
-            Err(_) => return,
+        None => match program.packed(id) {
+            Some(function) => taken.enter_new(id, name, function),
+            None => return,
         },
     };
     if is_start {

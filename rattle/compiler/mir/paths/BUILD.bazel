@@ -10,6 +10,7 @@ rattle_library(
     logic = "//compiler:front_logic",
     deps = [
         "//compiler/base",
+        "//compiler/encoding",
         "//compiler/lemmas/goals:goal_lemmas",
         "//compiler/mir",
         "//library/std",

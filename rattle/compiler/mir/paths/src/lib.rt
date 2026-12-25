@@ -9,6 +9,8 @@
 
 mod calls;
 mod chart;
+mod graph;
+mod hash;
 mod json;
 mod never;
 mod plan;
@@ -18,11 +20,14 @@ mod written;
 
 pub use crate::calls::{RECORDER, with_calls};
 pub use crate::chart::{Chart, Mark};
+pub use crate::hash::MirHash;
 pub use crate::plan::{Plan, Route};
 pub use crate::run::{End, Start};
 pub use crate::taken::{Taken, Trail};
 pub use crate::written::{Source, Whence, Written};
 
+use crate::graph::push_graph;
+use crate::hash::push_hash;
 use crate::json::{push_count, push_index, push_indices, push_string};
 use crate::run::{Decision, Ends, Found, Run};
 use crate::written::{fits, push_written};
@@ -48,6 +53,8 @@ pub struct Dump {
     branches: u64,
     ends: Ends,
     unlisted: u64,
+    /// The hash of each function.
+    hashes: Vec<MirHash>,
 }
 
 impl Dump {
@@ -70,6 +77,7 @@ impl Dump {
             branches: 0,
             ends: Ends::none(),
             unlisted: 0,
+            hashes: Vec::new(),
         }
     }
 
@@ -83,6 +91,7 @@ impl Dump {
         function: &PackedFunction,
         source: Option<&Source>,
     ) -> bool {
+        let hash = MirHash::of(id, function);
         let function = function.get();
         self.run.count(&function);
         let ends = self.run.found.ends;
@@ -106,6 +115,9 @@ impl Dump {
         self.text.push_str("\n{\"name\":");
         push_string(&mut self.text, name);
         self.text.push_str(&format!(",\"id\":\"{:016x}\"", id.to_bits()));
+        self.text.push_str(",\"mir_hash\":");
+        push_hash(&mut self.text, &hash);
+        self.hashes.push(hash);
         self.text.push_str(if is_coroutine(&function) {
             ",\"entry\":\"resume\""
         } else {
@@ -154,6 +166,8 @@ impl Dump {
         } else {
             self.text.push_str("null");
         }
+        self.text.push_str(",\"graph\":");
+        push_graph(&mut self.text, &plan, &self.run.found.decisions);
         self.text.push_str(",\"listed\":");
         if paths > self.limit || !is_numbered {
             self.text.push_str("null");
@@ -174,7 +188,9 @@ impl Dump {
 
     /// The whole text.
     pub fn finish(mut self) -> String {
-        self.text.push_str("\n],\"totals\":{\"functions\":");
+        self.text.push_str("\n],\"mir_hash\":");
+        push_hash(&mut self.text, &MirHash::of_all(&self.hashes));
+        self.text.push_str(",\"totals\":{\"functions\":");
         push_count(&mut self.text, self.functions);
         self.text.push_str(",\"decisions\":");
         push_count(&mut self.text, self.decisions);
@@ -371,7 +387,12 @@ fn push_path(out: &mut String, route: &Route) {
         out.push(']');
     }
     out.push_str("],\"end\":");
-    match route.end {
+    push_end(out, route.end);
+    out.push('}');
+}
+
+fn push_end(out: &mut String, end: End) {
+    match end {
         End::Return => out.push_str("[\"return\"]"),
         End::Repeat(index) => push_numbered(out, "repeat", index),
         End::Abort => out.push_str("[\"abort\"]"),
@@ -379,7 +400,6 @@ fn push_path(out: &mut String, route: &Route) {
         End::Unreachable => out.push_str("[\"unreachable\"]"),
         End::Fault => out.push_str("[\"fault\"]"),
     }
-    out.push('}');
 }
 
 /// Adds a word and a number, as a list.

@@ -29,6 +29,9 @@ const ROOTS: &str = "RATTLE_PATHS_ROOTS";
 /// has the decision's number in its upper half and the arm's in the lower.
 type Counts = HashMap<Vec<u64>, Arc<AtomicU64>>;
 
+/// The hash of a function's MIR, as `rattle bodies` gives it with each call.
+type MirHash = [u64; 4];
+
 /// The root of a path that belongs to none. No function has this id but by chance.
 const NO_ROOT: u64 = 0;
 
@@ -50,9 +53,18 @@ struct Record {
     name: String,
     /// The ids of the functions that paths belong to, in order.
     roots: Vec<u64>,
-    counts: Mutex<Counts>,
+    counted: Mutex<Counted>,
     /// What forked children have told.
     forked: Forked,
+}
+
+/// The paths that all threads have taken, and what they are paths of.
+#[derive(Drop)]
+struct Counted {
+    counts: Counts,
+    /// The hash that came with each function, or `None` if it came with two. The record of such a
+    /// function fits no dump.
+    hashes: HashMap<u64, Option<MirHash>>,
 }
 
 /// It has `None` if the run isn't recorded.
@@ -75,15 +87,23 @@ std::thread_local! {
 #[derive(Drop)]
 struct Thread {
     run: Run,
-    /// Where each call's numbers start in `ways`. The innermost call is the last.
-    calls: Vec<usize>,
+    /// The innermost call is the last.
+    calls: Vec<Call>,
     /// The path that each call is on, up to where it is.
     ways: Vec<u64>,
-    /// The paths that this thread has taken to their ends.
-    known: Counts,
+    /// The paths that this thread has taken to their ends, each with the hash that its call had.
+    known: HashMap<Vec<u64>, (MirHash, Arc<AtomicU64>), FoldState>,
     /// In a forked child, the hashes of those that it has told of since, and its latest line.
     told: HashSet<u64>,
     line: String,
+}
+
+/// A call that is open.
+#[derive(Clone, Copy)]
+struct Call {
+    /// Where its numbers start in `ways`.
+    base: usize,
+    hash: MirHash,
 }
 
 impl Thread {
@@ -99,7 +119,7 @@ impl Thread {
     }
 
     #[unconfined]
-    fn enter(&mut self, function: u64, start: u64) {
+    fn enter(&mut self, function: u64, hash: MirHash, start: u64) {
         let record = match self.run {
             Run::Recorded(record) => record,
             Run::Plain => return,
@@ -113,7 +133,10 @@ impl Thread {
         } else {
             self.innermost_root()
         };
-        self.calls.push(self.ways.len());
+        self.calls.push(Call {
+            base: self.ways.len(),
+            hash,
+        });
         self.ways.push(root);
         self.ways.push(function);
         self.ways.push(start);
@@ -145,7 +168,7 @@ impl Thread {
 
     fn innermost_root(&self) -> u64 {
         match self.calls.last() {
-            Some(base) => match self.ways.get(*base) {
+            Some(call) => match self.ways.get(call.base) {
                 Some(root) => *root,
                 None => NO_ROOT,
             },
@@ -161,43 +184,45 @@ impl Thread {
 
     #[unconfined]
     fn repeat(&mut self, index: u64) {
-        let Some(base) = self.calls.last() else {
+        let Some(call) = self.calls.last() else {
             return;
         };
-        let base = *base;
-        self.count(base, REPEAT.saturating_add(index));
-        self.ways.truncate(base.saturating_add(2));
+        let call = *call;
+        self.count(&call, REPEAT.saturating_add(index));
+        self.ways.truncate(call.base.saturating_add(2));
         self.ways.push(LOOP | index);
     }
 
     #[unconfined]
     fn leave(&mut self) {
-        let Some(base) = self.calls.pop() else {
+        let Some(call) = self.calls.pop() else {
             return;
         };
-        self.count(base, RETURN);
-        self.ways.truncate(base);
+        self.count(&call, RETURN);
+        self.ways.truncate(call.base);
     }
 
     /// The innermost call's path ends, but not the call, which goes on no more.
     #[unconfined]
     fn stop(&mut self, end: u64) {
-        let Some(base) = self.calls.last() else {
+        let Some(call) = self.calls.last() else {
             return;
         };
-        let base = *base;
-        self.count(base, end);
+        let call = *call;
+        self.count(&call, end);
         let _end = self.ways.pop();
     }
 
-    /// Counts the innermost call's path, which starts at `base` and has reached this end.
+    /// Counts this call's path, which has reached this end. The call is the innermost.
     #[unconfined]
-    fn count(&mut self, base: usize, end: u64) {
+    fn count(&mut self, call: &Call, end: u64) {
         self.ways.push(end);
-        let Some(way) = self.ways.get(base..) else {
+        let Some(way) = self.ways.get(call.base..) else {
             return;
         };
-        if let Some(count) = self.known.get(way) {
+        if let Some((hash, count)) = self.known.get(way)
+            && *hash == call.hash
+        {
             let _before = count.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -205,16 +230,18 @@ impl Thread {
             return;
         };
         if !record.forked.is_child() {
-            self.known.insert(way.to_vec(), record.count_first(way));
-        } else if self.told.insert(hash_of(way)) {
-            forked::write_way(&mut self.line, way);
+            let count = record.count_first(way, call.hash);
+            self.known.insert(way.to_vec(), (call.hash, count));
+        } else if self.told.insert(hash_of(call.hash, way)) {
+            forked::write_way(&mut self.line, call.hash, way);
             record.forked.send(&self.line);
         }
     }
 }
 
-fn hash_of(way: &[u64]) -> u64 {
+fn hash_of(function: MirHash, way: &[u64]) -> u64 {
     let mut hasher = FoldState.build_hasher();
+    function.hash(&mut hasher);
     way.hash(&mut hasher);
     hasher.finish()
 }
@@ -222,8 +249,16 @@ fn hash_of(way: &[u64]) -> u64 {
 impl Record {
     /// Counts a path that is new to its thread, and gives its count.
     #[inline(never)]
-    fn count_first(&self, way: &[u64]) -> Arc<AtomicU64> {
-        let mut counts = self.counts.lock();
+    fn count_first(&self, way: &[u64], hash: MirHash) -> Arc<AtomicU64> {
+        let mut counted = self.counted.lock();
+        let counted = &mut *counted;
+        if let Some(function) = way.get(1) {
+            let known = counted.hashes.entry(*function).or_insert(Some(hash));
+            if *known != Some(hash) {
+                *known = None;
+            }
+        }
+        let counts = &mut counted.counts;
         if let Some(count) = counts.get(way) {
             let _before = count.fetch_add(1, Ordering::Relaxed);
             return Arc::clone(count);
@@ -233,14 +268,15 @@ impl Record {
         count
     }
 
-    /// Every path so far with its count, in order.
-    fn all(&self) -> Vec<(Vec<u64>, u64)> {
+    /// The record's text, with every path so far and its count.
+    fn text(&self) -> String {
+        let counted = self.counted.lock();
         let mut all = Vec::new();
-        for (way, count) in self.counts.lock().iter() {
+        for (way, count) in counted.counts.iter() {
             all.push((way.clone(), count.load(Ordering::Relaxed)));
         }
         all.sort_unstable();
-        all
+        text::of(&all, &counted.hashes)
     }
 }
 
@@ -278,7 +314,10 @@ fn asked() -> Result<Option<Record>, String> {
         output,
         name,
         roots,
-        counts: Mutex::new(HashMap::new()),
+        counted: Mutex::new(Counted {
+            counts: HashMap::new(),
+            hashes: HashMap::new(),
+        }),
     }))
 }
 
@@ -318,16 +357,16 @@ fn on_thread<F: FnOnce(&mut Thread) + Unconditional + Drop>(act: F) {
     });
 }
 
-/// A call of a function starts, and with it a path.
+/// A call of a function starts, and with it a path. The four numbers are the hash of its MIR.
 #[unconfined]
-pub fn enter(function: u64) {
-    on_thread(|thread| thread.enter(function, ENTRY));
+pub fn enter(function: u64, a: u64, b: u64, c: u64, d: u64) {
+    on_thread(|thread| thread.enter(function, [a, b, c, d], ENTRY));
 }
 
 /// A coroutine's call goes on from a label, and starts a path there.
 #[unconfined]
-pub fn resume(function: u64, label: u64) {
-    on_thread(|thread| thread.enter(function, LABEL | label));
+pub fn resume(function: u64, a: u64, b: u64, c: u64, d: u64, label: u64) {
+    on_thread(|thread| thread.enter(function, [a, b, c, d], LABEL | label));
 }
 
 /// The path takes an arm of a decision.
@@ -374,10 +413,10 @@ pub fn finish() {
 
 #[unconfined]
 fn write(record: &Record) {
-    for way in record.forked.take() {
-        let _count = record.count_first(&way);
+    for (hash, way) in record.forked.take() {
+        let _count = record.count_first(&way, hash);
     }
-    let text = text::of(&record.all());
+    let text = record.text();
     if let Err(error) = fs::write(&record.output, text.as_bytes()) {
         let name = record.name.as_str();
         complain(&format!("no paths are recorded: can't write {name}: {error}"));

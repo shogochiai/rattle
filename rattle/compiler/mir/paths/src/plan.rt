@@ -14,7 +14,7 @@ use mir::{Entry, Function};
 
 /// What a path comes to next.
 #[derive(Clone, Copy)]
-enum Next {
+pub(crate) enum Next {
     Decision(usize),
     End(End),
 }
@@ -32,6 +32,8 @@ struct Edge {
     /// What a path that takes it adds to its number.
     weight: u64,
     next: Next,
+    /// Whether a path can take it.
+    is_open: bool,
 }
 
 /// A decision that is read backwards.
@@ -154,6 +156,7 @@ impl Plan {
                 Edge {
                     weight: paths,
                     next: point.next,
+                    is_open: true,
                 },
             ));
             paths = paths.saturating_add(point.ways);
@@ -188,6 +191,27 @@ impl Plan {
             }
         }
         weights
+    }
+
+    /// Each start, with what a path comes to first there. Unlike the numbers, this and `steps` are
+    /// right for any number of paths.
+    pub(crate) fn first_steps(&self) -> Vec<(Start, Next)> {
+        let mut steps = Vec::new();
+        for (start, edge) in self.starts.iter() {
+            steps.push((*start, edge.next));
+        }
+        steps
+    }
+
+    /// What a path comes to next after each arm of a decision, or `None` if none can take the arm.
+    pub(crate) fn steps(&self, decision: usize) -> Vec<Option<Next>> {
+        let mut steps = Vec::new();
+        if let Some(arms) = self.decisions.get(decision) {
+            for arm in arms.iter() {
+                steps.push(if arm.is_open { Some(arm.next) } else { None });
+            }
+        }
+        steps
     }
 
     /// The path with this number.
@@ -253,6 +277,7 @@ fn weigh(backwards: &[Onward]) -> (Vec<Edge>, u64) {
         arms.push(Edge {
             weight: ways,
             next: arm.next,
+            is_open: arm.ways != 0,
         });
         ways = ways.saturating_add(arm.ways);
     }

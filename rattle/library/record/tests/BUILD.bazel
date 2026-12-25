@@ -15,6 +15,7 @@ logic_test(
         "roots.rt",
         "tasks.rt",
         "threads.rt",
+        "twice.rt",
         "//library/access:access_files",
         "//library/alloc:alloc_files",
         "//library/core:core_files",

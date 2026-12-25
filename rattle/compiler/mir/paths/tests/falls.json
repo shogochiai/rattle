@@ -1,7 +1,7 @@
-{"name":"falls::main","id":"4a78839489bb6a7c","calls":1,"arms":[],"taken":[],"cut":[
+{"name":"falls::main","id":"4a78839489bb6a7c","mir_hash":"335a4b7eb98af94c81cbc3affe762d12baf22dc779bdf4ec07add6c9e2d115e1","calls":1,"arms":[],"taken":[],"cut":[
  {"start":["entry"],"choices":[],"count":1}],"unlisted":0}
-{"name":"falls::twice","id":"f4757970a9fea877","calls":1,"arms":[],"taken":[],"cut":[
+{"name":"falls::twice","id":"f4757970a9fea877","mir_hash":"83488f6937c0ff2cc283e8aa4a3b034ded868b70329233d90b32c4e229257ab1","calls":1,"arms":[],"taken":[],"cut":[
  {"start":["entry"],"choices":[],"count":1}],"unlisted":0}
-{"name":"falls::small","id":"c76e085af03fda2a","calls":2,"arms":[[1,1]],"taken":[
+{"name":"falls::small","id":"c76e085af03fda2a","mir_hash":"d179c65f1343bd506d8f2c6bdcebb11944a4fcaa8d538ab83bb505cdb5d0a15a","calls":2,"arms":[[1,1]],"taken":[
  {"start":["entry"],"choices":[[0,1]],"end":["return"],"count":1},
  {"start":["entry"],"choices":[[0,0]],"end":["diverges"],"count":1}],"cut":[],"unlisted":0}

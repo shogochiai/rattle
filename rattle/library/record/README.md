@@ -35,7 +35,7 @@ It is one JSON object, with each function on a line of its own. All of it is in 
 | `version` | 2. The interpreter's record is version 1. |
 | `roots` | Each root that has paths: its id as `root`, or `null` for those that belong to none, and its `functions` |
 
-Each function has its `id`, how many `calls` of it have come to the end of a first path, and the paths that they have `taken`. Each of those has its `start`, `choices` and `end` as in the dump, and its `count`. A name isn't there, since the dump has one for each id.
+Each function has its `id`, its `mir_hash` as in the dump, how many `calls` of it have come to the end of a first path, and the paths that they have `taken`. Each of those has its `start`, `choices` and `end` as in the dump, and its `count`. A name isn't there, since the dump has one for each id. The hash is a part of the program's code: the compiler puts it into the calls. If it isn't the dump's, the program was compiled from other code, and its paths aren't that dump's. It is `null` if two bodies with one id and different hashes ran, which a program that is linked from one compilation of each crate doesn't have.
 
 ## Forked processes
 
@@ -45,7 +45,7 @@ A child that `fork` makes has a copy of the counts, which is gone once it ends o
 - **A child that is killed loses nothing that has ended.** The paths that its calls are on are lost, as they are where it starts another program. A function that then ends the process by a call that never returns, such as `_exit`, has ended its path.
 - **What is written after the first process has written the record is lost.** So wait for the children first.
 - **A child may close its descriptors, or change its folder.** The file's descriptor has a number of at least 1,000, if the limit allows it, so the child's own files get the numbers that they would have. If it is closed, the child opens the file again by its name. If it can't, because a sandbox such as Landlock came first, it says on standard error that some paths aren't recorded. Closing the descriptors before that, or with `CLOSE_RANGE_CLOEXEC`, avoids it.
-- **A child takes no lock and doesn't use the heap here,** since another thread may have been in either at the fork. It needs more room, and so the heap, only where calls are more than 256 deep, where they hold more than 4,000 choices together or one more than 200, and from a thread's 257th new path on.
+- **A child takes no lock and doesn't use the heap here,** since another thread may have been in either at the fork. It needs more room, and so the heap, only where calls are more than 256 deep, where three for each open call and the choices that they hold are more than 4,096 together, where one call holds more than 200 choices, and from a thread's 257th new path on. A thread whose first recorded call comes after the fork gets its room then, from the heap.
 
 A limit that a child sets for itself holds for this file too. A write past its `RLIMIT_FSIZE` gets the child a `SIGXFSZ`, which ends it unless it ignores that.
 
@@ -70,8 +70,8 @@ A path that a thread has taken before costs about 5 to 10 ns for each choice, on
 
 | Call | Where | What it does |
 |---|---|---|
-| `enter(function)` | At the start of a function | Opens a call, on a path from its entry |
-| `resume(function, label)` | After each label that a coroutine can go on from | The same, from that label |
+| `enter(function, hash)` | At the start of a function | Opens a call, on a path from its entry |
+| `resume(function, hash, label)` | After each label that a coroutine can go on from | The same, from that label |
 | `choose(choice)` | At the start of each arm | Adds the choice to the path |
 | `repeat(loop)` | Before each jump to the top of a loop | Counts the path, and starts one there |
 | `leave()` | Before each return | Counts the path, and closes the call |

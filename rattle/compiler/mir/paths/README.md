@@ -6,7 +6,7 @@
 rattle mir --crate-name app --interface core.interface --output app.mir --dump-paths app.json app.rt
 ```
 
-`--dump-paths-limit COUNT` sets how many paths a function may have and still have them listed. The default is 256. A function with more only has them counted.
+`--dump-paths-limit COUNT` sets how many paths a function may have and still have them listed. The default is 256. A function with more only has them counted, and its `graph` still says which there are.
 
 The file's name has to end in `.json`, and can't be that of an input or of the `--output`. Names are compared as they are written, as the `--output`'s is, so another name of the same file, such as `./app.json` for `app.json`, gets past the check. A file of that name is removed before the step.
 
@@ -49,6 +49,7 @@ The file is one JSON object. Each function is on a line of its own, and so is ea
 | `crate` | The crate's name |
 | `limit` | The `--dump-paths-limit` |
 | `functions` | The functions, in the order of the MIR file |
+| `mir_hash` | The SHA-256 of the functions' `mir_hash`es, 32 bytes each, in this order |
 | `totals` | The sums of `decisions`, `arms`, `branches`, `paths` and `ends` over the functions, how many `functions` there are, how many of them are `unlisted`, and how many of the decisions are `placed`, which is to have an `at` |
 
 Each function has these.
@@ -57,6 +58,7 @@ Each function has these.
 |---|---|
 | `name` | Its path, such as `app::shapes::area` or `app::impl-Shape-for-Square::area`. A closure's is like `app::run::closure-1::Fn::call`, and the `poll` of an `async fn` like `app::fetch::future::impl-Future::poll`. |
 | `id` | The hash of that path, which the compiler's other files name it by, as 16 hex digits |
+| `mir_hash` | Which MIR the function has, [below](#which-code-a-record-is-of), as 64 hex digits |
 | `entry` | `"start"`, or `"resume"` for a coroutine |
 | `at` | Where the item starts that the function is written in, as `path:line:column`. [Below](#where-a-decision-is-written) says which functions have none. |
 | `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; `unreachable`, `always` and `dead` as above, where they apply; the `weights` of its arms, as [below](#the-number-of-a-path); and `at`, `from` and `macros` as below, where they are known. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
@@ -68,6 +70,7 @@ Each function has these.
 | `paths` | How many paths it has |
 | `ends` | How many of the paths end in each way |
 | `starts` | Each start of a path with the number that a path has there, as [below](#the-number-of-a-path), or `null` if the count stopped |
+| `graph` | Where each start and each arm leads, [below](#the-graph). It is there however many paths the function has. |
 | `listed` | Each path, or `null` if there are more than the limit, or the count stopped |
 
 A count stops at 18446744073709551615, which then means that many or more. Those that can get there are a function's `paths` and `ends` and the totals of those, so a total that stopped can be less than the sum of what it adds up.
@@ -84,6 +87,28 @@ The paths of one start are together, in the order of their choices. The starts c
 
 A `"fault"` is a body that ends with no return, or an exit that names no block or loop. The compiler writes neither, so its count is 0.
 
+## The graph
+
+`listed` can be `null`, and `starts` too. `graph` never is, so what a function's paths are is always known from it.
+
+| Field | Meaning |
+|---|---|
+| `starts` | Each start of a path, in the order of `starts` above, with what a path from there comes to first, as `[start, next]` |
+| `next` | For each decision, in the order of `decisions`, what each of its arms leads to, or `null` for an arm that no path takes. All arms of a dead decision are `null`. |
+
+What comes next is the number of a decision, or an `end` as a path has it, such as `["return"]` or `["repeat", 0]`. A decision's number is larger than that of any decision that leads to it. So these hold:
+
+- **A path is one of the function's** if its `start` is in `starts`, each of its choices is of the decision that comes next and takes an arm that isn't `null`, and its `end` is what comes after the last one.
+- **All paths of the function** are the ways through the graph, each once. If `listed` isn't `null`, it has just these, in the order of the starts and then of the arms.
+- **How many there are** is one sum over `next`, from the last decision to the first. In numbers without a limit it is right also where `paths` stopped.
+- **The arms that some path takes** are those that aren't `null`.
+
+## Which code a record is of
+
+A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump and every record give a function's `mir_hash`: the interpreter's, a compiled program's and a WebAssembly module's. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it, and neither do the calls that record. **A record whose `mir_hash` for a function isn't the dump's, or that has none, says nothing about that function's paths.**
+
+The functions that a library writes beside a program's `main`, such as the allocator's, have the same `id` in every program, and each program its own. So read a program's record with that program's dump and those below it.
+
 ## The number of a path
 
 Each path of a function has a number, which is its place in `listed`, from 0. A function with more paths than the limit has the same numbers, though the dump doesn't list its paths. Only one whose count stopped has none: its `starts` is `null`, and its decisions have no `weights`.
@@ -98,7 +123,7 @@ Nothing of that depends on what runs the code or where the counts go. Whatever a
 
 To name the path that a call is on before its end, as a record's `cut` does, takes the number and the last decision that the path has passed, which is none again at each start. That path begins as the one that has the number does, up to and with that decision. Before any decision, only its start is known. Another path may have the same number at that point, so the number isn't enough by itself.
 
-To read a number back, take the last start whose number is not over it, and what is left after that. Then, at each decision that the path comes to, take the last arm whose weight is not over what is left, and subtract it. A decision that has no arm left to take ends the path. At any other, this chooses no arm that a path can't take, though such an arm has a weight too. Which decision comes next is in the MIR and not in the dump, so for a function that the dump doesn't list, this takes `Plan::route` or a larger limit.
+To read a number back, take the last start whose number is not over it, and what is left after that. Then, at each decision that the path comes to, take the last arm whose weight is not over what is left, and subtract it. A decision that has no arm left to take ends the path. At any other, this chooses no arm that a path can't take, though such an arm has a weight too. Which decision comes next, `graph` says.
 
 ## Where a decision is written
 
@@ -153,7 +178,7 @@ Each function has these.
 
 | Field | Meaning |
 |---|---|
-| `name`, `id` | As in the dump |
+| `name`, `id`, `mir_hash` | As in the dump |
 | `calls` | How many times the run called it. Each `poll` of a coroutine is a call, and so is one of a coroutine that has finished, which aborts before it reaches a label. |
 | `arms` | For each decision, how many times the run took each of its arms |
 | `taken` | Each path that the run took to its end, in the order that it first did: the path's `start`, `choices` and `end` as in the dump, and the `count` of the times |
@@ -173,7 +198,7 @@ To read the two together:
 
 ## What a compiled program took
 
-`rattle bodies --record-paths` writes a crate's bodies with calls in them that say which path the run is on. The calls name the functions of [`library/record`](../../../library/record), which counts the paths and writes a file with the same `id`, `start`, `choices`, `end` and `count` as the interpreter's. Its README says how to compile such a program, and what its record has and leaves out. Without the option, the bodies are the same as ever and no code is there for it.
+`rattle bodies --record-paths` writes a crate's bodies with calls in them that say which path the run is on. The calls name the functions of [`library/record`](../../../library/record), which counts the paths and writes a file with the same `id`, `mir_hash`, `start`, `choices`, `end` and `count` as the interpreter's. Its README says how to compile such a program, and what its record has and leaves out. Without the option, the bodies are the same as ever and no code is there for it.
 
 The two records agree on any program that does the same both ways. The compiled program's has no `cut`, since it is written when `main` returns.
 
@@ -189,6 +214,8 @@ The two records agree on any program that does the same both ways. The compiled 
 `src/run.rt` goes through a body once, in written order, and keeps how many paths reach the next statement. A decision gives that number to each arm that a path can take, and adds up what comes out of them. An exit adds its number to its block's end, or ends its paths at its loop's top. This is enough because every jump but the one to a loop's top goes forward. A loop starts paths only if a path reaches its next round, and those may reach the next round of another loop, so the count repeats until it finds no more such loops. That is one pass for a function with no loop that comes round, and two for most others.
 
 `src/plan.rt` numbers the paths. The pass also lists what the paths meet: blocks, exits, arms, labels and ends. Read backwards, that says at each point how many ways lead on from it, since every jump but the one to a loop's top goes forward. An arm's weight is how many ways the arms before it have together. So the numbers have no gaps, and are in the order of the choices, first by the first decision's arm. The dump lists a function's paths by reading back each number in turn, so there is one place that decides what a number means. The two counts, one forwards and one backwards, have to agree, and the step fails if they don't.
+
+`src/graph.rt` writes the graph, which is the plan's own table of what follows each point, with the points that are no decision passed over. The weights can stop at a limit and that table can't. `src/hash.rt` has the SHA-256.
 
 The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 

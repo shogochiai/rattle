@@ -4,6 +4,7 @@
 //! of the dump. `library/record` has the functions that they call, and the README says what each
 //! one tells it.
 
+use crate::hash::MirHash;
 use crate::never::Nevers;
 use base::ItemId;
 use mir::{
@@ -20,6 +21,7 @@ pub const RECORDER: &str = "path_record";
 /// There is none if a call's result has no place. That is so for a function with variables in a
 /// `WithWitness` and no `()` outside, but lowering gives each variable there the place of a `()`.
 pub fn with_calls(id: ItemId, function: &PackedFunction, is_main: bool) -> Option<PackedFunction> {
+    let hash = MirHash::of(id, function).to_words();
     let function = function.get();
     let mut variables: Vec<Ty> = function.variables.clone().collect();
     let parameters = function.parameters.len();
@@ -37,6 +39,7 @@ pub fn with_calls(id: ItemId, function: &PackedFunction, is_main: bool) -> Optio
 
     let mut pass = Pass {
         id,
+        hash,
         is_main,
         is_coroutine,
         result,
@@ -54,7 +57,7 @@ pub fn with_calls(id: ItemId, function: &PackedFunction, is_main: bool) -> Optio
         loops: 0,
     };
     if !is_coroutine {
-        pass.call("enter", &[id.to_bits()]);
+        pass.start("enter", &[]);
     }
     'statements: loop {
         if let Some(statement) = pass.walk.next() {
@@ -106,6 +109,8 @@ enum Around {
 #[derive(Drop)]
 struct Pass<'a> {
     id: ItemId,
+    /// The function's hash, without the calls.
+    hash: [u64; 4],
     is_main: bool,
     is_coroutine: bool,
     /// The local that gets each call's result, a `()`, and whether it is a new one.
@@ -234,7 +239,7 @@ impl<'a> Pass<'a> {
                 if self.is_coroutine && self.scopes == 0 && !self.labels.contains(&label) {
                     self.labels.push(label);
                     self.is_reached = true;
-                    self.call("resume", &[self.id.to_bits(), label as u64]);
+                    self.start("resume", &[label as u64]);
                 }
             }
             Statement::Abort(kind) => {
@@ -375,6 +380,15 @@ impl<'a> Pass<'a> {
                 self.out.push_switch(arms.test, &mut before, &mut written);
             }
         }
+    }
+
+    /// Writes the call that a path's start makes. It says which function this is and what its MIR was.
+    fn start(&mut self, name: &str, rest: &[u64]) {
+        let mut arguments = Vec::new();
+        arguments.push(self.id.to_bits());
+        arguments.extend_from_slice(&self.hash);
+        arguments.extend_from_slice(rest);
+        self.call(name, &arguments);
     }
 
     /// Writes a call of one of the recorder's functions, which take numbers and give `()`.

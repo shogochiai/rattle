@@ -2,14 +2,17 @@
 
 //! The record as JSON.
 
-use crate::{ABORT, DIVERGES, ENTRY, LABEL, NO_ROOT, REPEAT, RETURN};
+use crate::{ABORT, DIVERGES, ENTRY, LABEL, MirHash, NO_ROOT, REPEAT, RETURN};
+use std::collections::HashMap;
+
+type Hashes = HashMap<u64, Option<MirHash>>;
 
 /// A reader checks this. The interpreter's record, which has no roots, is version 1.
 const VERSION: u64 = 2;
 
 /// The text for these paths, which are in order. Each has its root, its function, its start, its
 /// choices and its end.
-pub(crate) fn of(paths: &[(Vec<u64>, u64)]) -> String {
+pub(crate) fn of(paths: &[(Vec<u64>, u64)], hashes: &Hashes) -> String {
     let mut text = format!("{{\"version\":{VERSION},\"roots\":[");
     let mut rest = paths;
     let mut is_first = true;
@@ -25,7 +28,7 @@ pub(crate) fn of(paths: &[(Vec<u64>, u64)]) -> String {
             text.push_str(&format!("{{\"root\":\"{root:016x}\""));
         }
         text.push_str(",\"functions\":[");
-        push_functions(&mut text, own);
+        push_functions(&mut text, own, hashes);
         text.push_str("\n]}");
     }
     text.push_str("\n]}\n");
@@ -48,7 +51,7 @@ fn split(paths: &[(Vec<u64>, u64)], place: usize) -> (&[(Vec<u64>, u64)], &[(Vec
     paths.split_at_checked(count).unwrap_or((paths, &[]))
 }
 
-fn push_functions(text: &mut String, paths: &[(Vec<u64>, u64)]) {
+fn push_functions(text: &mut String, paths: &[(Vec<u64>, u64)], hashes: &Hashes) {
     let mut rest = paths;
     let mut is_first = true;
     while let Some((way, _)) = rest.first() {
@@ -65,7 +68,12 @@ fn push_functions(text: &mut String, paths: &[(Vec<u64>, u64)]) {
                 calls = calls.saturating_add(*count);
             }
         }
-        text.push_str(&format!("{{\"id\":\"{function:016x}\",\"calls\":{calls},\"taken\":["));
+        text.push_str(&format!("{{\"id\":\"{function:016x}\",\"mir_hash\":"));
+        match hashes.get(&function).copied().flatten() {
+            Some([a, b, c, d]) => text.push_str(&format!("\"{a:016x}{b:016x}{c:016x}{d:016x}\"")),
+            None => text.push_str("null"),
+        }
+        text.push_str(&format!(",\"calls\":{calls},\"taken\":["));
         for (place, (way, count)) in own.iter().enumerate() {
             if place != 0 {
                 text.push(',');

@@ -129,6 +129,11 @@ impl Program {
         Ok((found.name.as_str(), found.function.get()))
     }
 
+    /// The same function as `function` gives, in the bytes that it is kept in.
+    pub(crate) fn packed(&self, id: ItemId) -> Option<&PackedFunction> {
+        Some(&self.functions.get(&id)?.function)
+    }
+
     pub(crate) fn any_trait(&self) -> Option<ItemId> {
         self.any_trait
     }

@@ -59,7 +59,7 @@ formed() {
         }
         want == "first" && /^\],"totals":/ { want = "none"; next }
         want == "first" || want == "function" {
-            if (!match($0, /^\{"name":"[^"]+","id":"[0-9a-f]+","calls":[0-9]+,"arms":\[(\[[0-9]+(,[0-9]+)*\](,\[[0-9]+(,[0-9]+)*\])*)?\],"taken":\[/))
+            if (!match($0, /^\{"name":"[^"]+","id":"[0-9a-f]+","mir_hash":"[0-9a-f]+","calls":[0-9]+,"arms":\[(\[[0-9]+(,[0-9]+)*\](,\[[0-9]+(,[0-9]+)*\])*)?\],"taken":\[/))
                 fail("not a function")
             rest = substr($0, RLENGTH + 1)
             name = $0
@@ -68,6 +68,8 @@ formed() {
             match($0, /"id":"[0-9a-f]+"/)
             id = substr($0, RSTART + 6, RLENGTH - 7)
             if (length(id) != 16) fail("an id that is not 16 digits")
+            match($0, /"mir_hash":"[0-9a-f]+"/)
+            if (RLENGTH != 77) fail("a hash that is not 64 digits")
             if ((name in names) || (id in ids)) fail("a function that is here twice")
             names[name] = 1
             ids[id] = 1
@@ -103,8 +105,8 @@ formed() {
         }' "$1"
 }
 
-# agrees RECORD DUMP...: each function that the record has is one that the dumps have, with the same name and as many
-# arms in each decision. Where the dumps list its paths, each path that the record says it took to its end is one of
+# agrees RECORD DUMP...: each function that the record has is one that the dumps have, with the same name, the same hash
+# of its MIR and as many arms in each decision. Where the dumps list its paths, each path that the record says it took to its end is one of
 # them, and each one that was cut short starts as one of them does. Where the record lists each path that a function
 # took, its counts add up: each call is on one path from the entry or a label, but for a coroutine's call that aborts
 # before a label, and each time that it took an arm, it was on a path that takes that arm.
@@ -123,6 +125,8 @@ agrees() {
             id = substr($0, RSTART, RLENGTH)
             match($0, /^\{"name":"[^"]+"/)
             named[id] = substr($0, 10, RLENGTH - 10)
+            match($0, /"mir_hash":"[0-9a-f]+"/)
+            hashes[id] = substr($0, RSTART, RLENGTH)
             # The arms of each decision, as the dump lists the decisions.
             match($0, /"decisions":\[.*\],"loops":/)
             decisions = substr($0, RSTART, RLENGTH)
@@ -159,6 +163,8 @@ agrees() {
             if (!(id in named)) fail("a function that no dump has")
             match($0, /^\{"name":"[^"]+"/)
             if (substr($0, 10, RLENGTH - 10) != named[id]) fail("a function that the dump names otherwise")
+            match($0, /"mir_hash":"[0-9a-f]+"/)
+            if (substr($0, RSTART, RLENGTH) != hashes[id]) fail("a function whose MIR is not the dump'\''s")
             # How many arms each decision has, as the record counts the times that it took each one.
             match($0, /"arms":\[.*\],"taken":/)
             times = substr($0, RSTART + 8, RLENGTH - 18)
@@ -299,18 +305,23 @@ framed spins.json spins 256
 formed spins.json
 agrees spins.json core.paths.json spins.paths.json
 
+# hash_of ID: the hash that the dump has for a function of `spins`.
+hash_of() {
+    sed -nE "s/.*\"id\":\"$1\",\"mir_hash\":\"([0-9a-f]{64})\".*/\1/p" spins.paths.json
+}
+
 # How many times the loop in `spins` came round before the steps ran out. That is up to the library's functions, so
 # it is the one number of `spins`'s own functions that the expected records take from the run.
 rounds=$(sed -nE 's/^ \{"start":\["loop",0\],"choices":\[\],"end":\["repeat",0\],"count":([0-9]+)\}\],"cut":\[$/\1/p' spins.json)
 [[ $rounds -gt 0 ]]
 diff - <(own spins spins.json) << END
-{"name":"spins::main","id":"b3f19ec0414a5de7","calls":1,"arms":[],"taken":[],"cut":[
+{"name":"spins::main","id":"b3f19ec0414a5de7","mir_hash":"$(hash_of b3f19ec0414a5de7)","calls":1,"arms":[],"taken":[],"cut":[
  {"start":["entry"],"choices":[],"count":1}],"unlisted":0}
-{"name":"spins::descends","id":"3da63eac2bf61595","calls":5,"arms":[[1,4],[2,2]],"taken":[],"cut":[
+{"name":"spins::descends","id":"3da63eac2bf61595","mir_hash":"$(hash_of 3da63eac2bf61595)","calls":5,"arms":[[1,4],[2,2]],"taken":[],"cut":[
  {"start":["entry"],"choices":[[0,1],[1,1]],"count":2},
  {"start":["entry"],"choices":[[0,1],[1,0]],"count":2},
  {"start":["entry"],"choices":[[0,0]],"count":1}],"unlisted":0}
-{"name":"spins::spins","id":"3b138a3612e1a7f1","calls":1,"arms":[],"taken":[
+{"name":"spins::spins","id":"3b138a3612e1a7f1","mir_hash":"$(hash_of 3b138a3612e1a7f1)","calls":1,"arms":[],"taken":[
  {"start":["entry"],"choices":[],"end":["repeat",0],"count":1},
  {"start":["loop",0],"choices":[],"end":["repeat",0],"count":$rounds}],"cut":[
  {"start":["loop",0],"choices":[],"count":1}],"unlisted":0}
@@ -327,11 +338,11 @@ agrees one.json core.paths.json spins.paths.json
 diff <(counts spins.json) <(counts one.json)
 diff <(sums spins.json) <(sums one.json)
 diff - <(own spins one.json) << END
-{"name":"spins::main","id":"b3f19ec0414a5de7","calls":1,"arms":[],"taken":[],"cut":[
+{"name":"spins::main","id":"b3f19ec0414a5de7","mir_hash":"$(hash_of b3f19ec0414a5de7)","calls":1,"arms":[],"taken":[],"cut":[
  {"start":["entry"],"choices":[],"count":1}],"unlisted":0}
-{"name":"spins::descends","id":"3da63eac2bf61595","calls":5,"arms":[[1,4],[2,2]],"taken":[],"cut":[
+{"name":"spins::descends","id":"3da63eac2bf61595","mir_hash":"$(hash_of 3da63eac2bf61595)","calls":5,"arms":[[1,4],[2,2]],"taken":[],"cut":[
  {"start":["entry"],"choices":[[0,1],[1,1]],"count":2}],"unlisted":3}
-{"name":"spins::spins","id":"3b138a3612e1a7f1","calls":1,"arms":[],"taken":[
+{"name":"spins::spins","id":"3b138a3612e1a7f1","mir_hash":"$(hash_of 3b138a3612e1a7f1)","calls":1,"arms":[],"taken":[
  {"start":["entry"],"choices":[],"end":["repeat",0],"count":1}],"cut":[
  {"start":["loop",0],"choices":[],"count":1}],"unlisted":$rounds}
 END

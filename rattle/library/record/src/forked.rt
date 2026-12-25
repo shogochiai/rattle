@@ -8,7 +8,7 @@
 //! uses no heap while it has room.
 
 use crate::roots::number_in;
-use crate::{absolute, complain};
+use crate::{MirHash, absolute, complain};
 use std::ffi::CString;
 use std::fmt::Write;
 use std::os::linux;
@@ -89,7 +89,7 @@ impl Forked {
 
     /// The paths that children have written, each as often as they have. It removes the file.
     #[unconfined]
-    pub(crate) fn take(&self) -> Vec<Vec<u64>> {
+    pub(crate) fn take(&self) -> Vec<(MirHash, Vec<u64>)> {
         let text = fs::read_to_string(&self.path);
         let _unused = fs::remove_file(&self.path);
         let text = match text {
@@ -132,25 +132,32 @@ fn open(path: &CString) -> Option<u32> {
     }
 }
 
-/// Puts a path into a line: how many numbers it has, and those. The line starts with its break, so
+/// Puts a path into a line: how many numbers it has, the hash of its function, and the numbers. The line starts with its break, so
 /// one that is cut off takes no other with it.
-pub(crate) fn write_way(line: &mut String, way: &[u64]) {
+pub(crate) fn write_way(line: &mut String, hash: MirHash, way: &[u64]) {
     line.clear();
     let _unused = write!(line, "\n{:016x}", way.len());
+    for number in hash {
+        let _unused = write!(line, " {number:016x}");
+    }
     for number in way {
         let _unused = write!(line, " {number:016x}");
     }
 }
 
-fn way_in(line: &str) -> Option<Vec<u64>> {
+fn way_in(line: &str) -> Option<(MirHash, Vec<u64>)> {
     let mut numbers = line.split(' ');
     let len = number_in(numbers.next()?)?;
+    let mut hash = [0u64; 4];
+    for word in hash.iter_mut() {
+        *word = number_in(numbers.next()?)?;
+    }
     let mut way = Vec::new();
     for number in numbers {
         way.push(number_in(number)?);
     }
     if usize::try_from(len).is_ok_and(|it| it == way.len()) {
-        Some(way)
+        Some((hash, way))
     } else {
         None
     }

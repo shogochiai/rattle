@@ -4,11 +4,12 @@
 //! each call, each arm that a path takes, and where each path ends. The README gives the format.
 
 use crate::chart::{Chart, Mark};
+use crate::hash::{MirHash, push_hash};
 use crate::json::{push_count, push_index, push_string};
 use crate::plan::Route;
 use crate::run::{End, Start};
 use base::ItemId;
-use mir::Function;
+use mir::PackedFunction;
 use std::collections::HashMap;
 use std::mem::replace;
 
@@ -135,6 +136,7 @@ impl Paths {
 #[derive(Drop)]
 struct Tally {
     id: ItemId,
+    hash: MirHash,
     name: String,
     chart: Chart,
     calls: u64,
@@ -219,7 +221,7 @@ impl Taken {
     }
 
     /// Counts the first call of a function, whose name is only for a reader.
-    pub fn enter_new(&mut self, id: ItemId, name: &str, function: &Function<'_>) -> Trail {
+    pub fn enter_new(&mut self, id: ItemId, name: &str, function: &PackedFunction) -> Trail {
         Trail::new(self.add_tally(id, name, function, 1))
     }
 
@@ -228,10 +230,10 @@ impl Taken {
         &mut self,
         id: ItemId,
         name: &str,
-        function: &Function<'_>,
+        function: &PackedFunction,
         calls: u64,
     ) -> usize {
-        let chart = Chart::new(function);
+        let chart = Chart::new(&function.get());
         let mut counts = Vec::new();
         for _ in 0..chart.all_arms() {
             counts.push(0);
@@ -240,6 +242,7 @@ impl Taken {
         self.numbers.insert(id, number);
         self.tallies.push(Tally {
             id,
+            hash: MirHash::of(id, function),
             name: String::from(name),
             chart,
             calls,
@@ -261,7 +264,7 @@ impl Taken {
         &mut self,
         id: ItemId,
         name: &str,
-        function: &Function<'_>,
+        function: &PackedFunction,
         route: &Route,
         cut: Option<Option<usize>>,
         times: u64,
@@ -461,6 +464,8 @@ fn push_tally(out: &mut String, tally: &Tally, totals: &mut Totals) {
     out.push_str("\n{\"name\":");
     push_string(out, tally.name.as_str());
     out.push_str(&format!(",\"id\":\"{:016x}\"", tally.id.to_bits()));
+    out.push_str(",\"mir_hash\":");
+    push_hash(out, &tally.hash);
     out.push_str(",\"calls\":");
     push_count(out, tally.calls);
     totals.calls = totals.calls.saturating_add(tally.calls);

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A function's paths as a graph, which has them all however many there are. The README says how to
+//! read it.
+
+use crate::json::push_index;
+use crate::plan::{Next, Plan};
+use crate::run::Decision;
+use crate::{push_end, push_start};
+
+/// Adds where each start and each arm leads. An arm that no path takes leads nowhere.
+pub(crate) fn push_graph(out: &mut String, plan: &Plan, decisions: &[Decision]) {
+    out.push_str("{\"starts\":[");
+    for (place, (start, next)) in plan.first_steps().iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        out.push('[');
+        push_start(out, *start);
+        out.push(',');
+        push_next(out, *next);
+        out.push(']');
+    }
+    out.push_str("],\"next\":[");
+    for (place, decision) in decisions.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for (arm, next) in plan.steps(place).iter().enumerate() {
+            if arm != 0 {
+                out.push(',');
+            }
+            match next {
+                Some(next) if !decision.is_dead => push_next(out, *next),
+                _ => out.push_str("null"),
+            }
+        }
+        out.push(']');
+    }
+    out.push_str("]}");
+}
+
+/// Adds a decision's number, or an end.
+fn push_next(out: &mut String, next: Next) {
+    match next {
+        Next::Decision(decision) => push_index(out, decision),
+        Next::End(end) => push_end(out, end),
+    }
+}

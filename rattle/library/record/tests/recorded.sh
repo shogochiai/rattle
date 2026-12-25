@@ -32,16 +32,17 @@ fails() {
 }
 
 # The library's crates, each over the ones before it, and then the recorder.
-options=() mirs=() bodies=() objects=()
+options=() mirs=() bodies=() objects=() dumps=()
 for crate in core os access heap global alloc std path_record; do
     source=$library/$crate/src/lib.rt
     [ $crate != path_record ] || source=$library/record/src/lib.rt
-    for kind in interface codegen-interface mir bodies; do
+    for kind in interface codegen-interface bodies; do
         step $kind $crate "${options[@]}" "$source"
     done
+    step mir $crate --dump-paths $crate.json "${options[@]}" "$source"
     object $crate "${bodies[@]}"
     options+=(--interface $crate.interface --codegen-interface $crate.codegen-interface)
-    mirs+=($crate.mir) bodies+=($crate.bodies) objects+=($crate.object)
+    dumps+=($crate.json) mirs+=($crate.mir) bodies+=($crate.bodies) objects+=($crate.object)
 done
 
 # compiled PROGRAM: as an executable with the calls in it.
@@ -68,6 +69,11 @@ paths_of() {
         }' "$1" | LC_ALL=C sort
 }
 
+# hashes_of FILE...: each function's id and hash, from dumps or records.
+hashes_of() {
+    cat "$@" | grep -oE '"id":"[0-9a-f]{16}","mir_hash":"[0-9a-f]{64}"' | LC_ALL=C sort -u
+}
+
 # id FUNCTION: from the dump of the program that the function is in.
 id() {
     grep "^{\"name\":\"$1\"," "${1%%::*}.json" | sed -E 's/.*"id":"([0-9a-f]+)".*/\1/'
@@ -75,7 +81,7 @@ id() {
 
 for program in loops matches calls threads tasks; do
     compiled $program
-    step mir $program "${options[@]}" "$here/$program.rt"
+    step mir $program --dump-paths $program.json "${options[@]}" "$here/$program.rt"
     status=0
     RATTLE_PATHS=$program.record ./$program.link > $program.printed || status=$?
     step interpret $program --record-paths $program.taken.json --record-paths-limit 4096 \
@@ -86,6 +92,15 @@ for program in loops matches calls threads tasks; do
     paths_of $program.record > recorded.paths
     [ -s recorded.paths ] || fails "$program recorded nothing"
     diff interpreted.paths recorded.paths
+
+    # Every function of either record has the hash that the dumps have for it.
+    hashes_of "${dumps[@]}" $program.json > dumped.hashes
+    for record in $program.taken.json $program.record; do
+        hashes_of $record > recorded.hashes
+        [ -s recorded.hashes ] || fails "$record has no hashes"
+        [ "$(grep -c '"id":"' $record)" = "$(wc -l < recorded.hashes)" ] || fails "a function of $record has no hash"
+        [ -z "$(LC_ALL=C comm -23 recorded.hashes dumped.hashes)" ] || fails "$record has a hash that no dump has"
+    done
 
     # Without the variable there is no record, and the program does the same.
     rm $program.record
@@ -127,6 +142,17 @@ unrecorded "can't read none" RATTLE_PATHS=old.record RATTLE_PATHS_ROOTS=none
 rm -f old.record
 env RATTLE_PATHS=none/record ./roots.link 2> errors > /dev/null
 grep -qF "no paths are recorded: can't write none/record" errors || { cat errors; fails "it should say that it can't write"; }
+
+# Two bodies with one id are no one function, so its hash is none, whether or not they take the same path.
+step bodies twice "${options[@]}" "$here/twice.rt"
+object twice "${bodies[@]}"
+step link twice --unproved "${objects[@]}" twice.object
+RATTLE_PATHS=twice.record ./twice.link
+diff <(sed -nE 's/^\{"id":"0*([1-9])","mir_hash":([^,]*),"calls":([0-9]+).*/\1 \2 \3/p' twice.record) - << END
+1 null 2
+2 null 2
+3 "000000000000000100000000000000020000000000000003000000000000ffff" 2
+END
 
 # A forked child adds its paths, however it ends. The program calls C's functions, so it needs an image.
 if cc=$(command -v "${CC:-cc}"); then
