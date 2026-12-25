@@ -12,6 +12,7 @@
 
 mod classes;
 mod code;
+mod linux;
 mod plan;
 mod pointers;
 
@@ -20,6 +21,7 @@ pub use code::{RED_ZONE_BYTES, bound_floats};
 use foreign::{Crossing, Role};
 use layout::{ItemMap, Types};
 use limits::CompilationConfig;
+pub use linux::system_calls;
 use mir::PackedDeclaration;
 use object::{Contents, Declaration, Definition, Object, Symbol, foreign_id};
 use plan::Plan;
@@ -68,10 +70,10 @@ pub fn thread_end(objects: &[Object]) -> Option<ItemId> {
     None
 }
 
-/// Names a function that calls foreign code, if there is one.
+/// Names a function that calls foreign code, if there is one. A system call isn't, as the link makes it.
 pub fn needs_image(objects: &[Object]) -> Option<Name> {
     for crossing in &crossings(objects) {
-        if !matches!(crossing.role(), Role::Entry | Role::ThreadEnd) {
+        if !matches!(crossing.role(), Role::Entry | Role::ThreadEnd) && !is_system_call(crossing) {
             return Some(crossing.symbol().unwrap_or(crossing.name()).clone());
         }
     }
@@ -81,11 +83,35 @@ pub fn needs_image(objects: &[Object]) -> Option<Name> {
 /// Adds an object of adapters, and makes each `extern "C" fn` pointer point to code.
 #[partial]
 pub fn add(objects: Vec<Object>, limits: CompilationConfig) -> Result<Vec<Object>, Error> {
-    let (all, items) = (crossings(&objects), declared_items(&objects, limits));
-    let mut types = Types::new(&items);
+    let all = crossings(&objects);
+    add_all(objects, &all, vec![enter()], limits)
+}
 
-    let (mut adapters, mut imports) = (Vec::new(), vec![enter()]);
-    for crossing in &all {
+/// The same for a program with no image, whose only imports are system calls. It adds those too. No
+/// foreign code calls such a program, so an `extern "C" fn` gets no adapter.
+#[partial]
+pub fn add_standalone(
+    objects: Vec<Object>,
+    limits: CompilationConfig,
+) -> Result<Vec<Object>, Error> {
+    let (mut calls, imports) = (crossings(&objects), imported_names(&objects));
+    calls.retain(|it| is_system_call(it));
+    let mut linked = add_all(objects, &calls, Vec::new(), limits)?;
+    linked.push(Object::new(linux::system_calls(&imports), Vec::new()));
+    Ok(linked)
+}
+
+/// `imports` are those of the adapters' object, but for foreign functions and what the adapters enter.
+#[partial]
+fn add_all(
+    objects: Vec<Object>,
+    all: &[Crossing],
+    mut imports: Vec<Declaration>,
+    limits: CompilationConfig,
+) -> Result<Vec<Object>, Error> {
+    let items = declared_items(&objects, limits);
+    let (mut types, mut adapters) = (Types::new(&items), Vec::new());
+    for crossing in all {
         adapters.push(define(&mut types, crossing)?);
         if let Some(name) = imported_name(crossing) {
             imports.push(Declaration::foreign(name.as_str()));
@@ -97,9 +123,9 @@ pub fn add(objects: Vec<Object>, limits: CompilationConfig) -> Result<Vec<Object
     for definition in &adapters {
         shared.push(definition.declaration().clone());
     }
-    let mut linked = pointers::redirect(&objects, &all, &shared);
+    let mut linked = pointers::redirect(&objects, all, &shared);
 
-    imports.append(&mut declare_functions(&objects, &all));
+    imports.append(&mut declare_functions(&objects, all));
     linked.push(Object::new(adapters, imports));
     Ok(linked)
 }
@@ -148,6 +174,10 @@ fn imported_name(crossing: &Crossing) -> Option<&Name> {
         Role::Import | Role::ShimImport => crossing.symbol(),
         Role::CallOfPointer | Role::Entry | Role::ThreadEnd => None,
     }
+}
+
+fn is_system_call(crossing: &Crossing) -> bool {
+    imported_name(crossing).is_some_and(|it| foreign::system_call(it.as_str()).is_some())
 }
 
 fn crossings(objects: &[Object]) -> Vec<Crossing> {

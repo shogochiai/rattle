@@ -12,6 +12,7 @@
 
 mod c;
 mod crossing;
+mod linux;
 mod rust;
 mod shims;
 
@@ -26,6 +27,7 @@ ghost { from RattleLemmas.Text use codes };
 use base::Name;
 pub use crossing::{Crossing, Role};
 use limits::Limit;
+pub use linux::{LINUX, system_call};
 pub use shims::{are_shims, write_shims};
 use types::{Implementation, Item, ItemKind, Items};
 

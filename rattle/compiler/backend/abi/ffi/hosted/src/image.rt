@@ -72,14 +72,15 @@ impl Image {
     }
 
     /// Returns an object with a jump into the image for each import, and one for the image to reach
-    /// each export by. `objects` have their adapters. The largest alignment of an item in them
-    /// fixes where [`Image::join`] puts the program.
+    /// each export by. An imported system call is there itself. `objects` have their adapters. The
+    /// largest alignment of an item in them fixes where [`Image::join`] puts the program.
     pub fn stubs(&mut self, boundary: &Boundary, objects: &[Object]) -> Result<Object, Error> {
         self.check_imports(boundary)?;
         self.check_exports(boundary)?;
         self.align = largest_alignment(objects);
 
         let mut definitions = self.all_stubs().ok_or(Error::Malformed)?;
+        definitions.append(&mut adapters::system_calls(&boundary.imports));
         for (name, entry) in &boundary.exports {
             definitions.push(routines::export(name.as_str(), *entry));
         }
@@ -97,7 +98,7 @@ impl Image {
             defined.insert(entry.name.as_str());
         }
         for name in &boundary.imports {
-            if !defined.contains(&name.as_str()) {
+            if !defined.contains(&name.as_str()) && foreign::system_call(name.as_str()).is_none() {
                 return Err(Error::Lacks(name.clone()));
             }
         }

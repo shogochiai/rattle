@@ -70,6 +70,35 @@ extern "Rust" {
 
 `rattle shims` writes a Rust function for each import, so rustc refuses a wrong name, type, marker or lifetime.
 
+## System calls
+
+An import can name one of Linux's own calls, and then the link makes it, with no foreign code:
+
+```rattle
+unsafe extern "C" {
+    #[link_name = "linux.fork"]
+    #[unconfined]
+    safe fn fork() -> isize;
+
+    #[link_name = "linux.execve"]
+    #[unconfined]
+    fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize
+        requires { .. };
+
+    #[link_name = "linux.exit_group"]
+    #[unconfined]
+    safe fn exit_group(status: i32) -> !;
+}
+```
+
+A program that imports nothing else needs no image, so it names no `cc_deps` and has no libc. One with an image can import them too. [The table](foreign/src/linux.rt) has every call but those that would break what the runtime relies on, such as `mmap` and `clone`. [This test](../../../../tests/ffi/processes) starts programs, and gives one a terminal.
+
+- The result is Linux's, so an error is a negative number, and nothing sets `errno`. A struct is Linux's too, which may not be C's, as for `rt_sigaction`.
+- The contract is an axiom, as for any import.
+- Between a `fork` and an `execve`, the child can make any of these calls, with arguments that were ready before the `fork`. It has to end by `linux.exit_group`, since `process::exit` would also write out the text that standard output had buffered. With an image, libc doesn't know of the `fork`, so the child mustn't call it.
+- `rt_sigaction` can only ignore a signal or give it back its default, since no signal may have a handler.
+- An incremental build, `rattle build -O3` and a verdict with no image refuse these imports. To optimize such a program, link what `rattle object -O3` writes.
+
 ## Building
 
 Under Bazel, a crate that has an `extern` block or calls through a C pointer names its libraries in `cc_deps` or `rust_deps`, and so does a binary above one. An empty list is enough for libc and Rust's std. The image is linked with Rust's toolchain and std even if there are only `cc_deps`, which can add a few megabytes of trusted code.

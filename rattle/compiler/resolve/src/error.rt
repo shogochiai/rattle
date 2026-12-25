@@ -186,6 +186,7 @@ pub enum ForeignError {
     AssumedOutsideUnsafe,
     InvalidMarker,
     CannotCross,
+    UnknownCall,
 }
 
 /// In an impl's header or name.
@@ -518,6 +519,8 @@ impl ForeignError {
             ForeignError::InvalidMarker =>
                 "a foreign type can only be declared `Drop`, `Send` and `Sync`, once each",
             ForeignError::CannotCross => "foreign code can't take or return this type",
+            ForeignError::UnknownCall =>
+                "this `link_name` isn't a system call, or is one that would break what the runtime relies on",
         }
     }
 }

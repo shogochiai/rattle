@@ -19,7 +19,7 @@ mod specialized;
 mod stamp;
 mod whole;
 
-use crate::{bodies, config};
+use crate::{bodies, config, foreign};
 use backend::Generator;
 use base::ItemId;
 use cli::arguments::Arguments;
@@ -112,7 +112,8 @@ fn specialize(
 ) -> Result<Object, String> {
     let (name, limits) = (arguments.crate_name, arguments.limits);
     let (own, below) = build.shelve_and_read(pool)?;
-    let (imported, afterward) = (stored::imported_items(&build.objects), Afterward::Exits);
+    let (mut imported, afterward) = (stored::imported_items(&build.objects), Afterward::Exits);
+    imported.extend(foreign::types_of_imports(&build.bodies));
     match objects::compile_shelved(name, imported, own, &below, policy, limits, afterward, pool) {
         Ok(compiled) => bodies::noted(compiled, arguments.wants_notes()),
         Err(error) => Err(format!("error: {}", messages::build_error(&error, "main"))),

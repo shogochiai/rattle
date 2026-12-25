@@ -1,11 +1,14 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Foreign functions, for the steps that can't call them.
+//! Foreign functions, for the steps that can't call them, and the types of system calls.
 
-use base::Name;
+use base::{ItemId, Name};
 use cli::messages;
-use codegen::{BuildError, Unit};
+use codegen::{BuildError, Unit, pointed};
+use foreign::{Crossing, Role};
+use mir::{Constant, Declaration};
+use mir_library::{Bodies, Declared};
 use std::collections::HashSet;
 
 /// Refuses an item that has a foreign function's id, since a call of that function would run it.
@@ -33,4 +36,35 @@ pub fn check_ids(unit: &Unit, foreign: &[Name]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The types that the link needs for the imports' adapters, though perhaps no code does.
+#[never_panics]
+pub fn types_of_imports(crates: &[Bodies]) -> Vec<ItemId> {
+    let mut types = Vec::new();
+    'crates: for bodies in crates {
+        if bodies.foreign().is_empty() {
+            continue;
+        }
+        'declarations: for declared in bodies.declarations() {
+            if let Some(crossing) = crossing_in(declared)
+                && let Role::Import = crossing.role()
+            {
+                pointed::add_heads(crossing.header().get().generics.terms, &mut types);
+            }
+        }
+    }
+    types
+}
+
+#[never_panics]
+fn crossing_in(declared: &Declared) -> Option<Crossing> {
+    if let Declaration::Static(it) = declared.declaration.get()
+        && let Constant::Aggregate(_, _, fields) = &it.initial
+        && let Some(bytes) = fields.as_bytes()
+        && Crossing::is_in(declared.id, bytes)
+    {
+        return Crossing::from_bytes(bytes);
+    }
+    None
 }

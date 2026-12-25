@@ -295,10 +295,13 @@ pub(crate) fn check_marks(attributes: Attributes<'_>) -> Outcome<()> {
 fn link_name<'s>(attributes: Attributes<'s>, name: Ident<'s>) -> Outcome<Name> {
     check_only(attributes, Some("link_name"), Kind::Function)?;
     let symbol = string(attributes, "link_name")?.unwrap_or(name.bare());
-    if !is_identifier(symbol) {
-        return Err((name.span(), Error::MalformedAttribute));
+    if is_identifier(symbol) || foreign::system_call(symbol).is_some() {
+        Ok(Name::new(symbol))
+    } else if symbol.starts_with(foreign::LINUX) {
+        Err((name.span(), Error::Foreign(ForeignError::UnknownCall)))
+    } else {
+        Err((name.span(), Error::MalformedAttribute))
     }
-    Ok(Name::new(symbol))
 }
 
 fn path_below<'s>(

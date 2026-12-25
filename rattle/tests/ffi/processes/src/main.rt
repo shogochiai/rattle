@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Starts programs by the system calls that the link makes. It exits with the number of the first check
+//! that fails.
+
+#![dialect(Rust)]
+
+use std::ffi::c_int;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+const NULL: *const u8 = 0 as *const u8;
+
+const O_RDWR: c_int = 2;
+const O_NOCTTY: c_int = 0x100;
+
+const SIGKILL: c_int = 9;
+const SIGPIPE: c_int = 13;
+
+/// The kernel's `struct sigaction`, which isn't C's: a handler, flags, a restorer and a mask. This one gives
+/// a signal back its default.
+const DEFAULT: [u64; 4] = [0; 4];
+
+const TIOCSCTTY: u32 = 0x540e;
+const TIOCSWINSZ: u32 = 0x5414;
+const TIOCGPTN: u32 = 0x8004_5430;
+const TIOCSPTLCK: u32 = 0x4004_5431;
+
+unsafe extern "C" {
+    #[link_name = "linux.fork"]
+    safe fn fork() -> isize;
+
+    #[link_name = "linux.setsid"]
+    safe fn setsid() -> isize;
+
+    #[link_name = "linux.open"]
+    fn open(path: *const u8, flags: c_int, mode: u32) -> isize;
+
+    #[link_name = "linux.dup2"]
+    fn dup2(from: c_int, to: c_int) -> isize;
+
+    #[link_name = "linux.rt_sigaction"]
+    fn set_action(signal: c_int, new: &[u64; 4], old: *mut u8, set_size: usize) -> isize;
+
+    #[link_name = "linux.execve"]
+    fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize;
+
+    #[link_name = "linux.exit_group"]
+    safe fn exit_group(status: c_int) -> !;
+
+    #[link_name = "linux.wait4"]
+    fn wait4(child: c_int, status: &mut c_int, options: c_int, usage: *mut u8) -> isize;
+
+    #[link_name = "linux.kill"]
+    fn kill(process: c_int, signal: c_int) -> isize;
+
+    #[link_name = "linux.ioctl"]
+    fn control(terminal: c_int, request: u32, argument: usize) -> isize;
+
+    #[link_name = "linux.ioctl"]
+    fn control_number(terminal: c_int, request: u32, number: &mut c_int) -> isize;
+
+    #[link_name = "linux.ioctl"]
+    fn control_size(terminal: c_int, request: u32, size: &[u16; 4]) -> isize;
+}
+
+/// Where a new process reads and writes.
+enum Streams<'a> {
+    Pipe(&'a io::PipeWriter),
+    Terminal(&'a str),
+}
+
+/// Runs this command in a session of its own. All that it needs is made before the `fork`. After that the
+/// child only makes system calls, since another thread may have held a lock or been in the allocator.
+fn start(command: &[&str], streams: &Streams<'_>) -> c_int {
+    let words: Vec<String> = command.iter().map(|it| format!("{it}\0")).collect();
+    let mut pointers: Vec<*const u8> = words.iter().map(|it| it.as_ptr()).collect();
+    pointers.push(NULL);
+    let (pipe, terminal) = match streams {
+        Streams::Pipe(writer) => (writer.as_raw_fd(), String::new()),
+        Streams::Terminal(path) => (-1, format!("{path}\0")),
+    };
+
+    let child = fork() as c_int;
+    if child == 0 {
+        setsid();
+        unsafe {
+            let mut stream = pipe;
+            if stream < 0 {
+                stream = open(terminal.as_ptr(), O_RDWR | O_NOCTTY, 0) as c_int;
+                control(stream, TIOCSCTTY, 0);
+                dup2(stream, 0);
+            }
+            dup2(stream, 1);
+            dup2(stream, 2);
+            set_action(SIGPIPE, &DEFAULT, 0 as *mut u8, 8);
+            execve(pointers[0], pointers.as_ptr(), &NULL);
+        }
+        exit_group(127);
+    }
+    child
+}
+
+/// Waits for this child to end. The answer is C's status: the exit code times 256, or a signal.
+fn wait(child: c_int) -> c_int {
+    let mut status = -1;
+    let ended = unsafe { wait4(child, &mut status, 0, 0 as *mut u8) };
+    if ended == child as isize { status } else { -1 }
+}
+
+/// Reads until nothing can write any more. A terminal then gives an error.
+fn read_all(mut from: impl Read) -> String {
+    let (mut all, mut part) = (Vec::new(), [0; 100]);
+    while let Ok(count) = from.read(&mut part)
+        && count > 0
+    {
+        all.extend_from_slice(&part[..count]);
+    }
+    String::from_utf8(all).unwrap()
+}
+
+/// Runs this command to its end, and returns what it wrote and its status.
+fn run(command: &[&str]) -> io::Result<(String, c_int)> {
+    let (reader, writer) = io::pipe()?;
+    let child = start(command, &Streams::Pipe(&writer));
+    drop(writer);
+    Ok((read_all(reader), wait(child)))
+}
+
+fn has_output_and_status() -> io::Result<bool> {
+    let (output, status) = run(&["/bin/sh", "-c", "echo hi; echo there >&2; exit 7"])?;
+    Ok(output == "hi\nthere\n" && status == 7 << 8)
+}
+
+fn may_not_exist() -> io::Result<bool> {
+    let (output, status) = run(&["/no/such/program"])?;
+    Ok(output == "" && status == 127 << 8)
+}
+
+fn has_default_signals() -> io::Result<bool> {
+    let (output, _) = run(&["/bin/sh", "-c", "grep SigIgn /proc/self/status"])?;
+    Ok(output == "SigIgn:\t0000000000000000\n")
+}
+
+/// The shell and what it started are in one group, and only the end of both closes the pipe.
+fn dies_with_its_group() -> io::Result<bool> {
+    let (mut reader, writer) = io::pipe()?;
+    let child = start(
+        &["/bin/sh", "-c", "sleep 1000 & echo up; wait"],
+        &Streams::Pipe(&writer),
+    );
+    drop(writer);
+    let mut first = [0; 3];
+    reader.read_exact(&mut first)?;
+
+    let answer = unsafe { kill(-child, SIGKILL) };
+    Ok(first == *b"up\n" && answer == 0 && read_all(reader) == "" && wait(child) == SIGKILL)
+}
+
+fn has_a_terminal() -> io::Result<bool> {
+    let master: File = OpenOptions::new().read(true).write(true).open("/dev/ptmx")?;
+    let (mut number, mut lock) = (-1, 0);
+    let is_ready = unsafe {
+        let descriptor = master.as_raw_fd();
+        control_number(descriptor, TIOCSPTLCK, &mut lock) == 0
+            && control_number(descriptor, TIOCGPTN, &mut number) == 0
+            && control_size(descriptor, TIOCSWINSZ, &[33, 101, 0, 0]) == 0
+    };
+
+    let path = format!("/dev/pts/{number}");
+    let command = ["/bin/sh", "-c", "tty; stty size; echo mine > /dev/tty"];
+    let child = start(&command, &Streams::Terminal(&path));
+    let output = read_all(&master);
+    Ok(is_ready && output == format!("{path}\r\n33 101\r\nmine\r\n") && wait(child) == 0)
+}
+
+/// Threads that allocate, lock and wait for each other while this one starts processes.
+fn starts_beside_threads() -> io::Result<bool> {
+    let (is_done, shared) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let threads: Vec<_> = (0..3)
+        .map(|id| {
+            let (is_done, shared) = (is_done.clone(), shared.clone());
+            thread::spawn(move || {
+                while !is_done.load(Ordering::Relaxed) {
+                    let text = format!("{id}").repeat(1000);
+                    let mut shared = shared.lock().unwrap();
+                    if shared.len() == 100 {
+                        shared.clear();
+                    }
+                    shared.push(text);
+                }
+            })
+        })
+        .collect();
+
+    let mut are_right = true;
+    for round in 0..1000 {
+        if round % 10 == 0 {
+            are_right &= run(&["/bin/sh", "-c", "exit 5"])? == (String::new(), 5 << 8);
+            continue;
+        }
+        let child = fork() as c_int;
+        if child == 0 {
+            exit_group(round % 100);
+        }
+        are_right &= wait(child) == (round % 100) << 8;
+    }
+
+    is_done.store(true, Ordering::Relaxed);
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    Ok(are_right)
+}
+
+fn main() -> io::Result<()> {
+    let checks = [
+        has_output_and_status()?,
+        may_not_exist()?,
+        has_default_signals()?,
+        dies_with_its_group()?,
+        has_a_terminal()?,
+        starts_beside_threads()?,
+    ];
+    if let Some(first) = checks.iter().position(|it| !it) {
+        exit_group(first as c_int + 1);
+    }
+    Ok(())
+}

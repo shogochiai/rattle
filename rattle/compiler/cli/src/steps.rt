@@ -238,7 +238,7 @@ pub fn check_versions(objects: &[Versions]) -> Result<(), String> {
     )
 }
 
-/// Loads only the code that stays, unless the program has an image.
+/// Loads only the code that stays, unless the program has an image or imports system calls.
 #[unconfined]
 pub fn link_inputs(
     arguments: &Arguments<'_>,
@@ -248,11 +248,19 @@ pub fn link_inputs(
     if let Some(path) = arguments.image {
         return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
     }
-    check_needs_no_image(&stored::load_crossings(&inputs, pool)?)?;
+    let crossings = stored::load_crossings(&inputs, pool)?;
+    check_needs_no_image(&crossings)?;
 
     let main = ItemId::root(arguments.crate_name).child("main");
-    let needed = stored::load_reached(&inputs, main, pool)?;
-    parallel::leave(pool, inputs);
+    let needed = if adapters::imported_names(&crossings).is_empty() {
+        let needed = stored::load_reached(&inputs, main, pool)?;
+        parallel::leave(pool, inputs);
+        needed
+    } else {
+        let objects = stored::load_whole(inputs, pool)?;
+        let adapted = adapters::add_standalone(objects, arguments.limits);
+        pruned(check_adapted(adapted)?, vec![main], pool)
+    };
 
     let (limits, config) = (arguments.limits, arguments.runtime());
     let program = codegen::link_program(needed, arguments.crate_name, limits, config, pool).map_err(
@@ -271,6 +279,19 @@ pub fn check_needs_no_image(objects: &[Object]) -> Result<(), String> {
     }
 }
 
+/// An incremental build links no adapters, and even a system call needs one.
+pub fn check_imports_nothing(objects: &[Object]) -> Result<(), String> {
+    check_needs_no_image(objects)?;
+    match adapters::imported_names(objects).first() {
+        Some(it) => Err(format!("error: {}", messages::needs_whole_link(it.as_str()))),
+        None => Ok(()),
+    }
+}
+
+fn check_adapted(outcome: Result<Vec<Object>, adapters::Error>) -> Result<Vec<Object>, String> {
+    outcome.map_err(|error| format!("error: {}", messages::adapter_error(&error)))
+}
+
 #[unconfined]
 fn link_hosted(
     arguments: &Arguments<'_>,
@@ -280,9 +301,7 @@ fn link_hosted(
 ) -> Result<(), String> {
     let mut image = Image::new(disk::read(path)?).map_err(|error| image_error(path, &error))?;
     let boundary = boundary_of(arguments, &objects)?;
-    let objects = adapters::add(objects, arguments.limits).map_err(
-        |error| format!("error: {}", messages::adapter_error(&error)),
-    )?;
+    let objects = check_adapted(adapters::add(objects, arguments.limits))?;
     let mut needed = pruned(objects, boundary.roots(), pool);
     let stubs = image
         .stubs(&boundary, &needed)

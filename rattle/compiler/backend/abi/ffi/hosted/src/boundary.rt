@@ -29,6 +29,7 @@ pub enum ExportError {
 /// What some objects import and export.
 #[derive(Drop)]
 pub struct Boundary {
+    /// The image has to supply these, but for the system calls among them.
     pub(crate) imports: Vec<Name>,
     /// Each comes with the function that C enters it by.
     pub(crate) exports: Vec<(Name, ItemId)>,
