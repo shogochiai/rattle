@@ -45,7 +45,7 @@ def taken(path):
         key = lambda p: json.dumps([p["start"], p["choices"], p.get("end")])  # noqa: E731
         paths = [{key(p): p["count"] for p in it[kind]} for kind in ("taken", "cut")]
         assert [len(p) for p in paths] == [len(it["taken"]), len(it["cut"])], "a path that is listed twice"
-        functions[it["id"]] = (it["name"], it["calls"], it["arms"], *paths, it["unlisted"])
+        functions[it["id"]] = (it["name"], it["calls"], it["arms"], *paths, it["unlisted"], it["mir_hash"])
     return functions
 
 
@@ -73,6 +73,9 @@ def compare(own):
     for it in sorted((set(ours) - runtime) ^ set(theirs)):
         bad.append(f"only one record has {(ours.get(it) or theirs.get(it))[0]}")
     for it in sorted(set(ours) & set(theirs)):
+        # 通ったパスが違ってよい関数でも、コードは同じはず。
+        if ours[it][6] != theirs[it][6]:
+            bad.append(f"{ours[it][0]}: mir_hash: {ours[it][6]} in wasmtime, {theirs[it][6]} in the interpreter")
         for what, a, b in zip(("name", "calls", "arms", "taken", "cut", "unlisted"), ours[it], theirs[it]):
             if a != b and ours[it][0] in allowed:
                 differ.add(ours[it][0])
