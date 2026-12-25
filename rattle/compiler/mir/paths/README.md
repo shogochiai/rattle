@@ -1,6 +1,6 @@
 # The paths through a crate's MIR
 
-`rattle mir --dump-paths FILE.json` also writes what a test of every path would have to cover: each function's decisions, how many paths it has, the paths themselves if they are few, and where in the source each decision is written. The decisions and the paths are read from the MIR that the step writes anyway, and nothing else that the step writes changes. `rattle interpret --record-paths FILE.json` writes which of those paths a run took, in the same numbers, so the two files together say what the run covered.
+`rattle mir --dump-paths FILE.json` also writes what a test of every path would have to cover: each function's decisions, how many paths it has, the paths themselves if they are few, and where in the source each decision is written. The decisions and the paths are read from the MIR that the step writes anyway, and nothing else that the step writes changes. `rattle interpret --record-paths FILE.json` writes which of those paths a run took, in the same numbers, so the two files together say what the run covered. [A compiled program can write that too](#what-a-compiled-program-took), if its bodies were made for it.
 
 ```sh
 rattle mir --crate-name app --interface core.interface --output app.mir --dump-paths app.json app.rt
@@ -138,7 +138,7 @@ To find the places, the step checks an item again and lowers nothing, as the `th
 rattle interpret --crate-name app --output app.outcome --record-paths app.taken.json core.mir app.mir
 ```
 
-The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. The interpreter records only when it is asked to, and the run is the same with the record as without it. `rattle`'s own object code has nothing for it. A WebAssembly module can count its paths, and gives the same record (`tools/wasm/PATHS.md`).
+The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. The interpreter records only when it is asked to, and the run is the same with the record as without it. A WebAssembly module can count its paths, and gives the same record (`tools/wasm/PATHS.md`).
 
 `--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
 
@@ -171,12 +171,17 @@ To read the two together:
 - **The counts add up.** Where nothing is `cut` or `unlisted`, a function's `calls` are the counts of its paths that start at the entry or at a label, and an arm's count is that of the paths that take it. The one call that starts no path is a `poll` of a coroutine that has finished: it aborts before it reaches a label, so such a function's `calls` are that many more.
 - **A taken path is one that the dump lists**, if the dump lists the function's paths. The dump leaves out the paths that the MIR shows no run to take, and those that take an arm that starts with `Unreachable`. Such an arm is for the values that an exhaustive `match` leaves out, which are none of its type's, and the step faults where a program reads a value that is none of its type's, before any switch on it. So even a program that isn't proved doesn't take one: its call's path is cut where it read the value.
 
+## What a compiled program took
+
+`rattle bodies --record-paths` writes a crate's bodies with calls in them that say which path the run is on. The calls name the functions of [`library/record`](../../../library/record), which counts the paths and writes a file with the same `id`, `start`, `choices`, `end` and `count` as the interpreter's. Its README says how to compile such a program, and what its record has and leaves out. Without the option, the bodies are the same as ever and no code is there for it.
+
+The two records agree on any program that does the same both ways. The compiled program's has no `cut`, since it is written when `main` returns.
+
 ## What is missing
 
 - **The places of loops and ends.** Only a function and its decisions have a place. A path's start at a loop and its end are numbers and words, with no place of their own.
 - **Contracts.** The dump doesn't know which functions may panic, or what a `requires` rules out. It marks only what the MIR itself shows to be unreachable.
-- **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So a record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
-- **The paths that a native program takes.** Only the interpreter and the WebAssembly modules of `tools/wasm` record. The dump gives what a pass that adds such code needs, but the native backend has no such pass, and `tools/profile` says why the compiler has no counting mode.
+- **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So the interpreter's record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
 - **Paths across calls.** Each function's paths are its own.
 
 ## How it works
@@ -188,3 +193,5 @@ To read the two together:
 The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 
 `src/chart.rt` numbers a function's bodies in that same order for the record, and says of each statement which decision, loop or inner body it is. `src/taken.rt` keeps, for each call, the body that it is in and the path that it is on, and counts the paths as they end. The interpreter's `Frame` tells it what each step did: it went into a body, took an arm, went round a loop, or reached an end. A program that carries its own counters has no such steps: `Taken::add` takes the route that a path's number stands for, with how many times it was taken, so that its record has the same form. `mir_to_wasm` uses it (`tools/wasm/PATHS.md`).
+
+`src/calls.rt` writes a function's body again, with the calls in it. It goes through the statements in the same order and counts decisions and loops as it meets them, so its numbers are those of `src/run.rt`, and it asks `src/never.rt` which calls never return, as that does. The calls give `()`, and put it in a variable that has that type. If the function has none, it gets one more, after its others. Only a `WithWitness` numbers its variables after those of the function, and lowering gives a function with any of these a `()` of its own, so no number changes.

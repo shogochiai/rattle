@@ -22,6 +22,7 @@ mod interpret;
 mod notes;
 mod proofs;
 mod proved;
+mod recorded;
 mod sources;
 mod testing;
 
