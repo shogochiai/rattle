@@ -11,7 +11,7 @@ rattle link --unproved --crate-name app --output app core.object .. std.object p
 RATTLE_PATHS=app.taken.json ./app
 ```
 
-- **Each crate whose paths you want needs the option,** and so does the one with `main`, which writes the record. The other steps are as ever, but `object` and `link` need this crate's files too. It depends only on `std`, and `object` can do without its bodies, but then inlines none of it.
+- **Each crate whose paths you want needs the option,** and so does the one with `main`, which writes the record. The `bodies` step needs no file of this crate. After it, `object` needs this crate's bodies and `link` its object, beside those of the library. This crate is compiled as any other is, and depends only on `std`.
 - **The program can't be a proved one,** since a proof is of the code without the calls. So it is linked with `--unproved`.
 - **The crates of the library can't have it,** and neither can this one, since the recorder uses them.
 
