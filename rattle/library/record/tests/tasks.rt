@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Coroutines: one that awaits another, with loops and `?` around the pauses, a pause in one arm of
+//! a `match`, and one that is dropped before it ends.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+/// Is pending this many times.
+struct Pause(u32);
+
+impl Future for Pause {
+    type Output = u32;
+
+    fn poll(mut self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<u32> {
+        if self.0 == 0 {
+            return Poll::Ready(7);
+        }
+        self.0 -= 1;
+        Poll::Pending
+    }
+}
+
+async fn next(queue: &RefCell<VecDeque<u32>>) -> Result<u32, String> {
+    let mut tries = 0;
+    loop {
+        if let Some(it) = queue.borrow_mut().pop_front() {
+            return Ok(it);
+        }
+        tries += 1;
+        if tries > 3 {
+            return Err(format!("nothing after {tries} tries"));
+        }
+        Pause(1).await;
+    }
+}
+
+async fn sum(queue: &RefCell<VecDeque<u32>>, most: u32) -> Result<u32, String> {
+    let mut total = 0;
+    while total < most {
+        total += match next(queue).await? {
+            0 => Pause(2).await,
+            it if it % 2 == 1 => {
+                Pause(0).await;
+                it
+            }
+            it => it * 2,
+        };
+    }
+    Ok(total)
+}
+
+fn run<T>(future: impl Future<Output = T>, most: u32) -> Option<T> {
+    let mut future = Box::pin(future);
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..most {
+        if let Poll::Ready(it) = future.as_mut().poll(&mut context) {
+            return Some(it);
+        }
+    }
+    None
+}
+
+fn main() {
+    let queue = RefCell::new((0..9).collect());
+    println!("{:?}", run(sum(&queue, 20), 100));
+    println!("{:?}", run(sum(&queue, 100), 100));
+    println!("{:?}", run(sum(&queue, 100), 2));
+    let count = Cell::new(0);
+    let block = async {
+        for n in 0..3 {
+            if n == 1 {
+                Pause(1).await;
+            }
+            count.set(count.get() + n);
+        }
+    };
+    println!("{:?}", run(block, 9));
+    println!("{}", count.get());
+}

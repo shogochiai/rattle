@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Adds to a function the calls that record its paths when it is compiled and run, in the numbers
+//! of the dump. `library/record` has the functions that they call, and its README says where each
+//! call goes and what it does.
+
+use crate::hash::MirHash;
+use crate::never::Nevers;
+use base::ItemId;
+use mir::{
+    Arm, ArmBuf, Body, BodyBuf, Entry, Function, FunctionRef, Generics, IntTy, List, Local,
+    Operand, PackedFunction, Place, Statement, Term, Ty, Walk,
+};
+use std::mem::replace;
+
+/// The crate that the calls name.
+pub const RECORDER: &str = "path_record";
+
+/// The function with the calls in it. A program's `main` also has the one that writes the record.
+///
+/// There is none if a call's result has no place. That is so for a function with variables in a
+/// `WithWitness` and no `()` outside, but lowering gives each variable there the place of a `()`.
+pub fn with_calls(id: ItemId, function: &PackedFunction, is_main: bool) -> Option<PackedFunction> {
+    let hash = MirHash::of(id, function).to_words();
+    let function = function.get();
+    let mut variables: Vec<Ty> = function.variables.clone().collect();
+    let parameters = function.parameters.len();
+    let place = variables.iter().position(|it| *it == Ty::Unit);
+    let is_added = place.is_none();
+    if is_added {
+        variables.push(Ty::Unit);
+    }
+    let place = place.unwrap_or(variables.len().saturating_sub(1));
+    let result = Local::try_from(parameters.saturating_add(place)).ok()?;
+    let is_coroutine = matches!(&function.entry, Entry::Resume(..));
+
+    let mut nevers = Nevers::new();
+    nevers.begin(&function);
+
+    let mut pass = Pass {
+        id,
+        hash,
+        is_main,
+        is_coroutine,
+        result,
+        is_added,
+        is_broken: false,
+        nevers,
+        walk: Walk::new(function.body.clone()),
+        out: BodyBuf::new(),
+        // A coroutine starts at its labels.
+        is_reached: !is_coroutine,
+        around: Vec::new(),
+        scopes: 0,
+        labels: Vec::new(),
+        decisions: 0,
+        loops: 0,
+    };
+    if !is_coroutine {
+        pass.start("enter", &[]);
+    }
+    'statements: loop {
+        if let Some(statement) = pass.walk.next() {
+            pass.statement(statement);
+        } else if let Some(frame) = pass.walk.leave() {
+            pass.close(frame);
+        } else {
+            break;
+        }
+    }
+    if pass.is_broken {
+        return None;
+    }
+
+    Some(PackedFunction::new(&Function {
+        generics: Generics {
+            parameter_count: function.generics.parameter_count,
+            terms: function.generics.terms.clone(),
+        },
+        parameters: function.parameters.clone(),
+        result: function.result,
+        variables: List::new(&variables),
+        entry: match &function.entry {
+            Entry::Start => Entry::Start,
+            Entry::Resume(place, tag, count) => Entry::Resume(
+                Place {
+                    pointer: place.pointer,
+                    ty: place.ty,
+                    projections: place.projections.clone(),
+                },
+                *tag,
+                *count,
+            ),
+        },
+        body: pass.out.as_body(),
+    }))
+}
+
+/// A block or a loop around the next statement.
+#[derive(Clone, Copy)]
+enum Around {
+    /// It has whether a run can leave it by an exit.
+    Block(bool),
+    /// It has the loop's number.
+    Loop(u64),
+}
+
+/// The pass that copies a function's body.
+#[derive(Drop)]
+struct Pass<'a> {
+    id: ItemId,
+    /// The function's hash, without the calls.
+    hash: [u64; 4],
+    is_main: bool,
+    is_coroutine: bool,
+    /// The local that gets each call's result, a `()`, and whether it is a new one.
+    result: Local,
+    is_added: bool,
+    /// Whether the new local's number is taken inside a `WithWitness`.
+    is_broken: bool,
+    nevers: Nevers,
+    walk: Walk<'a, Open<'a>>,
+    /// What is written of the innermost body.
+    out: BodyBuf,
+    /// Whether a run can get to where that ends.
+    is_reached: bool,
+    around: Vec<Around>,
+    /// How many `WithStorage` and `WithWitness` are around it. A coroutine goes on from no label there.
+    scopes: usize,
+    /// The labels so far.
+    labels: Vec<u32>,
+    decisions: u64,
+    loops: u64,
+}
+
+/// A statement that is being copied, and the body around it.
+#[derive(Drop)]
+struct Open<'a> {
+    inner: Inner<'a>,
+    outer: BodyBuf,
+}
+
+/// Which body of the statement is being copied.
+#[derive(Drop)]
+enum Inner<'a> {
+    Storage(Local, Ty),
+    /// The last two are how many terms and locals there were outside.
+    Witness(
+        Operand,
+        ItemId,
+        List<'a, Term<'a>>,
+        List<'a, Ty>,
+        usize,
+        usize,
+    ),
+    Block,
+    Loop(u64),
+    Arm(Arms, Which<'a>),
+}
+
+/// A decision whose arms are being copied.
+#[derive(Drop)]
+struct Arms {
+    decision: u64,
+    /// How many arms are before the one that is being copied.
+    before: u64,
+    test: Operand,
+    /// Whether a run can get to the decision, and to what follows it by an arm that is copied.
+    was_reached: bool,
+    is_left: bool,
+}
+
+/// The arm that is being copied, with what is copied already and what is left.
+#[derive(Drop)]
+enum Which<'a> {
+    OnTrue(Body<'a>),
+    OnFalse(BodyBuf),
+    Keyed(List<'a, u128>, ArmBuf, List<'a, Arm<'a>>, Body<'a>),
+    Otherwise(ArmBuf),
+}
+
+impl<'a> Pass<'a> {
+    fn statement(&mut self, statement: Statement<'a>) {
+        match statement {
+            Statement::Call(result, callee, arguments) => {
+                let returns = !self.nevers.has(result);
+                if !returns {
+                    self.call("diverge", &[]);
+                }
+                self.out.push(&Statement::Call(result, callee, arguments));
+                self.is_reached &= returns;
+            }
+            Statement::WithStorage(pointer, ty, body) => {
+                self.scopes = self.scopes.saturating_add(1);
+                self.open(body, Inner::Storage(pointer, ty));
+            }
+            Statement::WithWitness(table, id, terms, variables, body) => {
+                self.scopes = self.scopes.saturating_add(1);
+                self.is_broken |= self.is_added && variables.len() != 0;
+                let outside = self.nevers.open(terms.clone(), variables.clone());
+                let inner = Inner::Witness(table, id, terms, variables, outside.0, outside.1);
+                self.open(body, inner);
+            }
+            Statement::Cond(test, on_true, on_false) => {
+                let arms = self.decide(test);
+                self.open_arm(on_true, arms, Which::OnTrue(on_false));
+            }
+            Statement::Switch(test, left, otherwise) => {
+                let arms = self.decide(test);
+                self.open_next(arms, ArmBuf::new(), left, otherwise);
+            }
+            Statement::Block(body) => {
+                self.around.push(Around::Block(false));
+                self.open(body, Inner::Block);
+            }
+            Statement::Loop(body) => {
+                let index = self.loops;
+                self.loops = index.saturating_add(1);
+                self.around.push(Around::Loop(index));
+                self.open(body, Inner::Loop(index));
+            }
+            Statement::Exit(levels) => {
+                if self.is_reached {
+                    self.exit(levels);
+                }
+                self.out.push(&Statement::Exit(levels));
+                self.is_reached = false;
+            }
+            Statement::Return(value) => {
+                self.call("leave", &[]);
+                if self.is_main {
+                    self.call("finish", &[]);
+                }
+                self.out.push(&Statement::Return(value));
+                self.is_reached = false;
+            }
+            Statement::Label(label) => {
+                self.out.push(&Statement::Label(label));
+                if self.is_coroutine && self.scopes == 0 && !self.labels.contains(&label) {
+                    self.labels.push(label);
+                    self.is_reached = true;
+                    self.start("resume", &[label as u64]);
+                }
+            }
+            Statement::Abort(kind) => {
+                self.call("abort", &[]);
+                self.out.push(&Statement::Abort(kind));
+                self.is_reached = false;
+            }
+            Statement::Unreachable => {
+                self.out.push(&Statement::Unreachable);
+                self.is_reached = false;
+            }
+            plain => self.out.push(&plain),
+        }
+    }
+
+    /// Notes where an exit goes. One to the top of a loop ends the path.
+    fn exit(&mut self, levels: u32) {
+        let Some(place) = self
+            .around
+            .len()
+            .checked_sub(levels as usize)
+            .and_then(|it| it.checked_sub(1))
+        else {
+            return;
+        };
+        match self.around.get_mut(place) {
+            Some(Around::Block(is_left)) => *is_left = true,
+            Some(Around::Loop(index)) => {
+                let index = *index;
+                self.call("repeat", &[index]);
+            }
+            None => {}
+        }
+    }
+
+    /// Numbers a decision.
+    fn decide(&mut self, test: Operand) -> Arms {
+        let decision = self.decisions;
+        self.decisions = decision.saturating_add(1);
+        Arms {
+            decision,
+            before: 0,
+            test,
+            was_reached: self.is_reached,
+            is_left: false,
+        }
+    }
+
+    /// Starts to copy a body of a statement.
+    fn open(&mut self, body: Body<'a>, inner: Inner<'a>) {
+        let outer = replace(&mut self.out, BodyBuf::new());
+        self.walk.enter(body, Open { inner, outer });
+    }
+
+    fn open_arm(&mut self, body: Body<'a>, arms: Arms, which: Which<'a>) {
+        self.is_reached = arms.was_reached;
+        let choice = arms.decision << 32 | arms.before;
+        self.open(body, Inner::Arm(arms, which));
+        self.call("choose", &[choice]);
+    }
+
+    /// Starts to copy the first of a `Switch`'s arms that are left.
+    fn open_next(
+        &mut self,
+        arms: Arms,
+        written: ArmBuf,
+        mut left: List<'a, Arm<'a>>,
+        otherwise: Body<'a>,
+    ) {
+        match left.next() {
+            Some(arm) => {
+                self.open_arm(
+                    arm.body,
+                    arms,
+                    Which::Keyed(arm.keys, written, left, otherwise),
+                );
+            }
+            None => self.open_arm(otherwise, arms, Which::Otherwise(written)),
+        }
+    }
+
+    /// Writes the statement whose body has ended, or starts on its next arm.
+    fn close(&mut self, frame: Open<'a>) {
+        let Open { inner, outer } = frame;
+        if let Inner::Loop(index) = &inner
+            && self.is_reached
+        {
+            let index = *index;
+            self.call("repeat", &[index]);
+        }
+        let mut written = replace(&mut self.out, outer);
+        match inner {
+            Inner::Storage(pointer, ty) => {
+                self.scopes = self.scopes.saturating_sub(1);
+                self.out.push_storage(pointer, ty, &mut written);
+            }
+            Inner::Witness(table, id, terms, variables, outer_terms, outer_locals) => {
+                self.scopes = self.scopes.saturating_sub(1);
+                self.nevers.close(outer_terms, outer_locals);
+                self.out
+                    .push_witness(table, id, &terms, &variables, &mut written);
+            }
+            Inner::Block => {
+                if let Some(Around::Block(true)) = self.around.pop() {
+                    self.is_reached = true;
+                }
+                self.out.push_block(&mut written);
+            }
+            Inner::Loop(_) => {
+                let _unused = self.around.pop();
+                // Only an exit leaves it.
+                self.is_reached = false;
+                self.out.push_loop(&mut written);
+            }
+            Inner::Arm(mut arms, which) => {
+                arms.is_left |= self.is_reached;
+                arms.before = arms.before.saturating_add(1);
+                self.close_arm(arms, which, written);
+            }
+        }
+    }
+
+    fn close_arm(&mut self, arms: Arms, which: Which<'a>, mut written: BodyBuf) {
+        match which {
+            Which::OnTrue(on_false) => {
+                self.open_arm(on_false, arms, Which::OnFalse(written));
+            }
+            Which::OnFalse(mut on_true) => {
+                self.is_reached = arms.is_left;
+                self.out.push_cond(arms.test, &mut on_true, &mut written);
+            }
+            Which::Keyed(keys, mut before, left, otherwise) => {
+                before.push_arm(keys, &mut written);
+                self.open_next(arms, before, left, otherwise);
+            }
+            Which::Otherwise(mut before) => {
+                self.is_reached = arms.is_left;
+                self.out.push_switch(arms.test, &mut before, &mut written);
+            }
+        }
+    }
+
+    /// Writes the call that a path's start makes. It says which function this is and what its MIR was.
+    fn start(&mut self, name: &str, rest: &[u64]) {
+        let mut arguments = Vec::new();
+        arguments.push(self.id.to_bits());
+        arguments.extend_from_slice(&self.hash);
+        arguments.extend_from_slice(rest);
+        self.call(name, &arguments);
+    }
+
+    /// Writes a call of one of the recorder's functions, which take numbers and give `()`.
+    fn call(&mut self, name: &str, arguments: &[u64]) {
+        let mut operands = Vec::new();
+        for argument in arguments {
+            operands.push(Operand::Constant(Ty::Int(IntTy::U64), *argument));
+        }
+        let callee = FunctionRef::Function(ItemId::root(RECORDER).child(name), List::empty());
+        self.out.push(&Statement::Call(self.result, callee, List::new(&operands)));
+    }
+}

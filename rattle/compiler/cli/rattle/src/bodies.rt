@@ -5,7 +5,7 @@
 //! object, so it gets no verdict.
 
 use crate::proved::worded;
-use crate::{config, notes};
+use crate::{config, notes, recorded};
 use base::ItemId;
 use cli::arguments::{Arguments, Level};
 use cli::exports::{self, Export};
@@ -37,6 +37,11 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let (bodies, interface, layouts) = match outcome {
         Ok(all) => all,
         Err(errors) => return Err(render::errors(&session, &errors)),
+    };
+    let bodies = if arguments.instruments_paths {
+        recorded::with_calls(bodies, arguments)?
+    } else {
+        bodies
     };
     add_own_versions(&mut versions, &interface, &layouts);
     let parts = mir_library::to_parts(&bodies, false);

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Threads that take the same paths at once, a thread's local whose destructor has paths, and a
+//! thread that never ends.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, RwLock};
+use std::thread;
+
+static DROPPED: AtomicU32 = AtomicU32::new(0);
+static TABLE: OnceLock<Vec<u32>> = OnceLock::new();
+
+/// Its destructor runs as the thread ends.
+struct Notes(Vec<u32>);
+
+impl Drop for Notes {
+    fn drop(&mut self) {
+        for it in &self.0 {
+            if it % 2 == 0 {
+                DROPPED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static NOTES: RefCell<Notes> = RefCell::new(Notes(Vec::new()));
+}
+
+fn note(n: u32) {
+    NOTES.with(|it| it.borrow_mut().0.push(n));
+}
+
+fn work(id: u32, sums: &Mutex<Vec<u64>>) {
+    let mut sum = 0u64;
+    for n in 0..id * 500 + 5 {
+        if n % 3 == 0 {
+            sum += n as u64;
+        } else {
+            sum ^= n as u64;
+        }
+    }
+    note(id);
+    note(id + 1);
+    note(id + 2);
+    let table = TABLE.get_or_init(|| (0..10).map(|n| if n < 5 { n * n } else { n }).collect());
+    sum += table[id as usize] as u64;
+    sums.lock().unwrap().push(sum);
+}
+
+fn sum_of(parts: &[u32]) -> u32 {
+    let total = RwLock::new(0);
+    thread::scope(|scope| {
+        for part in parts {
+            let total = &total;
+            scope.spawn(move || {
+                if *part > 2 {
+                    *total.write().unwrap() += part;
+                }
+            });
+        }
+    });
+    let sum = *total.read().unwrap();
+    sum
+}
+
+/// Meets the first thread, and then waits for ever. The path that calls this has ended by then.
+fn stay(meeting: &Barrier) -> ! {
+    meeting.wait();
+    loop {
+        meeting.wait();
+    }
+}
+
+fn main() {
+    let sums = Arc::new(Mutex::new(Vec::new()));
+    let mut threads = Vec::new();
+    for id in 0..8 {
+        let sums = Arc::clone(&sums);
+        threads.push(thread::spawn(move || {
+            work(id, &sums);
+            id * 2
+        }));
+    }
+    let mut doubled = 0;
+    for it in threads {
+        doubled += it.join().unwrap();
+    }
+    let meeting = Arc::new(Barrier::new(2));
+    let met = Arc::clone(&meeting);
+    thread::spawn(move || {
+        if doubled > 0 {
+            stay(&met);
+        }
+    });
+    meeting.wait();
+    let mut all = sums.lock().unwrap().clone();
+    all.sort();
+    println!("{all:?} {doubled} {} {}", sum_of(&[1, 2, 3, 4, 5]), DROPPED.load(Ordering::SeqCst));
+}
