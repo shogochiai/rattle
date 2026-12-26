@@ -1,6 +1,6 @@
 # The files of paths
 
-This is the reference for the files that `rattle mir --dump-paths` and `rattle interpret --record-paths` write, and for what every record of a run says of [what it lacks](#what-a-record-lacks). [The README](README.md) says what they are for, and has an example.
+This is the reference for the files that `rattle mir --dump-paths`, `rattle interpret --record-paths` and `rattle bodies --instrumented-output` write, and for what every record of a run says of [what it lacks](#what-a-record-lacks). [The README](README.md) says what they are for, and has an example.
 
 ## What counts
 
@@ -208,7 +208,7 @@ A path that a record doesn't have was not taken, or the record lacks it. So ever
 | Key | The interpreter | A compiled program | A WebAssembly module |
 |---|---|---|---|
 | `capacity` | The sum of `unlisted`, which `--record-paths-limit` decides | 0, as it has no limit | What its tables had no room for |
-| `uninstrumented` | `[]` | `null` | The functions with too many paths to number, and others that it doesn't count |
+| `uninstrumented` | `[]` | `null`: [the lists of the `bodies` steps](#which-functions-record) say it | The functions with too many paths to number, and others that it doesn't count |
 | `threads` | Yes | Yes | `[]` |
 | `forks` | 0, as it runs no child | Yes | 0 |
 | `skipped` | `[]` | Yes | `[]` |
@@ -222,6 +222,19 @@ In a compiled program's record, a `null` in `threads` can also be a thread that 
 No key says that a record has a function which no dump has, or a function with another `mir_hash`. The writer doesn't have the dumps, so only a reader can tell. It has to refuse such a record too, as `tests/agrees.awk` does.
 
 A thread that the program has joined can still be there, if `join` returns before the thread has run its last steps. In the interpreter the schedule decides that, and so `--seed`.
+
+## Which functions record
+
+A function that doesn't record its paths looks in a compiled program's record as one that the run never called. So `rattle bodies --instrument-paths --instrumented-output FILE.json` also writes which functions of the crate got the calls that record. The file's name is checked as the dump's is, and the bodies are the same with the option as without it.
+
+The file is one JSON object. It has a `version`, which is 1 and changes when a field's meaning does, the name of the `crate`, and its `functions`. Those are the functions of the crate's dump in the dump's order, with each on a line of its own:
+
+| Field | Meaning |
+|---|---|
+| `name`, `id`, `mir_hash` | As in the dump, so the hash is of the MIR before it gets the calls |
+| `is_instrumented` | Whether the function got the calls. In a program, those that a library writes beside its `main`, such as the allocator's, didn't, since the recorder allocates too. |
+
+So a program's record can be trusted for the functions that these lists have with `true`, if the lists are those of the bodies that it was compiled from.
 
 ## What a compiled program took
 
