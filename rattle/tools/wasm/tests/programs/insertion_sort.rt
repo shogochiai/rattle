@@ -1,0 +1,23 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn sort<T: Ord + Copy>(xs: &mut [T]) {
+    let n = xs.len();
+    let mut i = 1;
+    while i < n {
+        let mut j = i;
+        while j > 0 && xs[j - 1] > xs[j] {
+            xs.swap(j - 1, j);
+            j -= 1;
+        }
+        i += 1;
+    }
+}
+
+fn main() -> u8 {
+    let mut a = [5u8, 1, 4, 2, 3];
+    sort(&mut a);
+    let mut b = [30u64, 10, 20];
+    sort(&mut b);
+    (a[0] as u64 * 100 + a[4] as u64 * 10 + b[0] / 10 + b[2] / 10) as u8
+}

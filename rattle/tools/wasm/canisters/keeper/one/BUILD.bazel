@@ -1,0 +1,34 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# Version one of the canister `keeper`, as a kept module (`../one/keeper.rt`). The three versions are one crate, by
+# its name, in three folders: an upgrade is a new version of the same crate.
+
+load("//bazel:rules.bzl", "rattle_library")
+load("//tools/wasm:defs.bzl", "canister_module")
+
+rattle_library(
+    name = "keeper",
+    srcs = ["keeper.rt"],
+    const_eval = True,
+    proved = False,
+    root = "keeper.rt",
+    deps = [
+        "//library/alloc",
+        "//library/heap",
+        "//tools/wasm/canisters:ic0",
+    ],
+)
+
+canister_module(
+    name = "keeper_wasm",
+    canister = ":keeper",
+    kept = True,
+)
+
+canister_module(
+    name = "keeper_plain_wasm",
+    canister = ":keeper",
+    kept = True,
+    optimized = False,
+)

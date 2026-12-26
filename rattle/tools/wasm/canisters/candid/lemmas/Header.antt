@@ -1,0 +1,360 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A message's header: one step of each of its parts, the table's entries and fields and the arguments' codes, and of
+-- the arguments' bytes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], length, refl, ℕ, ◌+◌, ◌++◌, ◌≡◌, ◌∷◌, ◌≤◌, ◌-◌, ◌<◌, ◌⊎◌, inl, inr
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases, length-sleb-last, length-sleb-more, small
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use drop, drop-drop, drop_left, get_elem?, get_or, length-append, length-drop, take
+from std.List use append-nil, append_assoc
+from Rattle.candid.specs use args_from, cat, code_bytes, codes_from, enc, entries_from, entry_bytes, fields_from, header_parts, join, magic,
+    sleb, type_code, uleb, counts, fits64, header_tail, width, Grows
+from Rattle.candid.types use Entry, Field, Types, Values, «Type»
+from Rattle.candid.specs.Lemmas.Tables use enc-grows, get-append, join-some, uleb-nonempty
+
+pub some-inj : {A : Type 0} (a b : A) → Some a ≡ Some b → a ≡ b
+some-inj a b h = ap (λ o. elim o [ None ↦ a | Some z ↦ z ]) h
+
+pub cat-some : (a b : Option (List ℕ)) (x : List ℕ) → cat a b ≡ Some x
+  → (p : List ℕ) × (q : List ℕ) × (a ≡ Some p) × (b ≡ Some q) × (x ≡ p ++ q)
+cat-some None b x h = absurd (cc h)
+cat-some (Some p) None x h = absurd (cc h)
+cat-some (Some p) (Some q) x h = (p, q, refl, refl, sym (some-inj (p ++ q) x h))
+
+pub code-some : (types : Types) (t : «Type») (p : List ℕ) → code_bytes types t ≡ Some p
+  → (z : ℤ) × (type_code types t ≡ Some z) × (p ≡ sleb z)
+code-some types t p h = go (type_code types t) refl
+  where
+    go : (o : Option ℤ) → type_code types t ≡ o → (z : ℤ) × (type_code types t ≡ Some z) × (p ≡ sleb z)
+    go None e = absurd (cc (rw e at h))
+    go (Some z) e = (z, e, sym (some-inj (sleb z) p (rw e at h)))
+
+pub codes-step : (types : Types) (args : List «Type») (k left : ℕ) (q : List ℕ)
+  → codes_from types args k (suc left) ≡ Some q
+  → (t : «Type») × (z : ℤ) × (r : List ℕ) × (get_elem? args k ≡ Some t) × (type_code types t ≡ Some z)
+    × (codes_from types args (suc k) left ≡ Some r) × (q ≡ sleb z ++ r)
+codes-step types args k left q h = go (get_elem? args k) refl
+  where
+    go : (o : Option «Type») → get_elem? args k ≡ o
+      → (t : «Type») × (z : ℤ) × (r : List ℕ) × (get_elem? args k ≡ Some t) × (type_code types t ≡ Some z)
+        × (codes_from types args (suc k) left ≡ Some r) × (q ≡ sleb z ++ r)
+    go None e = absurd (cc (rw e at h))
+    go (Some t) e =
+      let c = cat-some (code_bytes types t) (codes_from types args (suc k) left) q (rw e at h) in
+      let cs = code-some types t c.0 c.2 in
+      (t, cs.0, c.1, e, cs.1, c.3, c.4 ∙ ap (λ l. l ++ c.1) cs.2)
+
+pub args-step : (types : Types) (args : List «Type») (values : Values) (nodes : List ℕ) (k left : ℕ) (q : List ℕ) (c : ℕ)
+  → args_from types args values nodes k (suc left) ≡ Some (q, c)
+  → (t : «Type») × (n : ℕ) × (b : List ℕ) × (r : List ℕ) × (c1 : ℕ) × (c2 : ℕ) × (get_elem? args k ≡ Some t)
+    × (get_elem? nodes k ≡ Some n) × (enc 65 types t values n ≡ Some (b, c1))
+    × (args_from types args values nodes (suc k) left ≡ Some (r, c2)) × (q ≡ b ++ r)
+args-step types args values nodes k left q c h = go (get_elem? args k) refl
+  where
+    go : (o : Option «Type») → get_elem? args k ≡ o
+      → (t : «Type») × (n : ℕ) × (b : List ℕ) × (r : List ℕ) × (c1 : ℕ) × (c2 : ℕ) × (get_elem? args k ≡ Some t)
+        × (get_elem? nodes k ≡ Some n) × (enc 65 types t values n ≡ Some (b, c1))
+        × (args_from types args values nodes (suc k) left ≡ Some (r, c2)) × (q ≡ b ++ r)
+    go None e = absurd (cc (rw e at h))
+    go (Some t) e = go2 (get_elem? nodes k) refl
+      where
+        go2 : (o : Option ℕ) → get_elem? nodes k ≡ o
+          → (t' : «Type») × (n : ℕ) × (b : List ℕ) × (r : List ℕ) × (c1 : ℕ) × (c2 : ℕ) × (get_elem? args k ≡ Some t')
+            × (get_elem? nodes k ≡ Some n) × (enc 65 types t' values n ≡ Some (b, c1))
+            × (args_from types args values nodes (suc k) left ≡ Some (r, c2)) × (q ≡ b ++ r)
+        go2 None e2 = absurd (cc (rw (e, e2) at h))
+        go2 (Some n) e2 =
+          let j = join-some (enc 65 types t values n) (args_from types args values nodes (suc k) left) q c
+            (rw (e, e2) at h) in
+          (t, n, j.0, j.2, j.1, j.3, e, e2, j.4, j.5, j.6)
+
+pub fields-step : (types : Types) (first k left : ℕ) (q : List ℕ) → fields_from types first k (suc left) ≡ Some q
+  → (f : Field) × (z : ℤ) × (r : List ℕ) × (get_elem? types.fields (first + k) ≡ Some f) × (type_code types f.ty ≡ Some z)
+    × (fields_from types first (suc k) left ≡ Some r) × (q ≡ (uleb f.id ++ sleb z) ++ r)
+fields-step types first k left q h = go (get_elem? types.fields (first + k)) refl
+  where
+    go : (o : Option Field) → get_elem? types.fields (first + k) ≡ o
+      → (f : Field) × (z : ℤ) × (r : List ℕ) × (get_elem? types.fields (first + k) ≡ Some f)
+        × (type_code types f.ty ≡ Some z) × (fields_from types first (suc k) left ≡ Some r) × (q ≡ (uleb f.id ++ sleb z) ++ r)
+    go None e = absurd (cc (rw e at h))
+    go (Some f) e =
+      let c = cat-some (cat (Some (uleb f.id)) (code_bytes types f.ty)) (fields_from types first (suc k) left) q (rw e at h) in
+      let c2 = cat-some (Some (uleb f.id)) (code_bytes types f.ty) c.0 c.2 in
+      let cs = code-some types f.ty c2.1 c2.3 in
+      let u : c2.0 ≡ uleb f.id = sym (some-inj (uleb f.id) c2.0 c2.2) in
+      (f, cs.0, c.1, e, cs.1, c.3, c.4 ∙ ap (λ l. l ++ c.1) (c2.4 ∙ ap (λ a. a ++ c2.1) u ∙ ap (λ b. uleb f.id ++ b) cs.2))
+
+pub entries-step : (types : Types) (k left : ℕ) (q : List ℕ) → entries_from types k (suc left) ≡ Some q
+  → (e : Entry) × (p : List ℕ) × (r : List ℕ) × (get_elem? types.entries k ≡ Some e) × (entry_bytes types e ≡ Some p)
+    × (entries_from types (suc k) left ≡ Some r) × (q ≡ p ++ r)
+entries-step types k left q h = go (get_elem? types.entries k) refl
+  where
+    go : (o : Option Entry) → get_elem? types.entries k ≡ o
+      → (e : Entry) × (p : List ℕ) × (r : List ℕ) × (get_elem? types.entries k ≡ Some e) × (entry_bytes types e ≡ Some p)
+        × (entries_from types (suc k) left ≡ Some r) × (q ≡ p ++ r)
+    go None e = absurd (cc (rw e at h))
+    go (Some x) e =
+      let c = cat-some (entry_bytes types x) (entries_from types (suc k) left) q (rw e at h) in
+      (x, c.0, c.1, e, c.2, c.3, c.4)
+
+-- An option or a vector: its opcode, then its inner type's code.
+pub entry-inner : (types : Types) (op : ℤ) (inner : «Type») (p : List ℕ)
+  → cat (Some (sleb op)) (code_bytes types inner) ≡ Some p → (z : ℤ) × (type_code types inner ≡ Some z) × (p ≡ sleb op ++ sleb z)
+entry-inner types op inner p h =
+    let c = cat-some (Some (sleb op)) (code_bytes types inner) p h in
+    let cs = code-some types inner c.1 c.3 in
+    let u : c.0 ≡ sleb op = sym (some-inj (sleb op) c.0 c.2) in
+    (cs.0, cs.1, c.4 ∙ ap (λ a. a ++ c.1) u ∙ ap (λ b. sleb op ++ b) cs.2)
+
+-- A record or a variant: its opcode and count, then its fields.
+pub entry-fields : (types : Types) (op : ℤ) (first count : ℕ) (p : List ℕ)
+  → cat (Some (sleb op ++ uleb count)) (fields_from types first 0 count) ≡ Some p
+  → (fb : List ℕ) × (fields_from types first 0 count ≡ Some fb) × (p ≡ (sleb op ++ uleb count) ++ fb)
+entry-fields types op first count p h =
+    let c = cat-some (Some (sleb op ++ uleb count)) (fields_from types first 0 count) p h in
+    let u : c.0 ≡ sleb op ++ uleb count = sym (some-inj (sleb op ++ uleb count) c.0 c.2) in
+    (c.1, c.3, c.4 ∙ ap (λ a. a ++ c.1) u)
+
+pub reassoc3 : (o a b r : List ℕ) → ((o ++ a) ++ b) ++ r ≡ o ++ ((a ++ b) ++ r)
+reassoc3 o a b r = append_assoc (o ++ a) b r ∙ append_assoc o a (b ++ r) ∙ ap (λ l. o ++ l) (sym (append_assoc a b r))
+
+-- The header's table.
+pub header-entries : (types : Types) (args : List «Type») (hb : List ℕ) → header_parts types args ≡ Some hb
+  → (eb : List ℕ) × (entries_from types 0 (length types.entries) ≡ Some eb)
+header-entries types args hb h =
+    let c = cat-some (Some (magic ++ uleb (length types.entries)))
+      (cat (entries_from types 0 (length types.entries))
+        (cat (Some (uleb (length args))) (codes_from types args 0 (length args)))) hb h in
+    let c2 = cat-some (entries_from types 0 (length types.entries))
+      (cat (Some (uleb (length args))) (codes_from types args 0 (length args))) c.1 c.3 in
+    (c2.0, c2.2)
+
+-- Each field takes at least one byte.
+pub fields-length : (types : Types) (first k left : ℕ) (q : List ℕ) → fields_from types first k left ≡ Some q
+  → left ≤ length q
+fields-length types first k zero q h = omega
+fields-length types first k (suc left) q h =
+    let st = fields-step types first k left q h in
+    let r = fields-length types first (suc k) left st.2 st.5 in
+    omega (r, uleb-nonempty st.0.id, ap length st.6, length-append (uleb st.0.id ++ sleb st.1) st.2,
+      length-append (uleb st.0.id) (sleb st.1))
+
+pub drop-length : (l x : List ℕ) (at : ℕ) → drop at l ≡ x → length x ≤ length l
+drop-length l x at h = omega (ap length h, length-drop at l)
+
+-- Past the bytes `p` at `at`.
+pub drop-past : (l p r : List ℕ) (at : ℕ) → drop at l ≡ p ++ r → drop (at + length p) l ≡ r
+drop-past l p r at h = sym (drop-drop (length p) at l) ∙ ap (drop (length p)) h ∙ drop_left p r
+
+pub take-get : {A : Type 0} (l : List A) (j : ℕ) (x : A) → get_elem? l j ≡ Some x
+  → take (suc j) l ≡ take j l ++ (x ∷ [])
+take-get [] j x h = absurd (cc h)
+take-get (y ∷ ys) zero x h = ap (λ v. v ∷ []) (some-inj y x h)
+take-get (y ∷ ys) (suc j) x h = ap (λ t. y ∷ t) (take-get ys j x h)
+
+pub get-some : {A : Type 0} (l : List A) (i : ℕ) → i < length l → (x : A) × (get_elem? l i ≡ Some x)
+get-some [] i h = absurd (omega (h))
+get-some (y ∷ ys) zero h = (y, refl)
+get-some (y ∷ ys) (suc i) h = get-some ys i (omega (h))
+
+-- ---- Reading the header back
+
+abbrev pub nat-of : ℤ → ℕ
+nat-of (pos m) = m
+nat-of (negsuc m) = m
+
+-- An entry's opcode.
+abbrev pub opcode_of : Entry → ℤ
+opcode_of (Entry.Opt _) = negsuc 17
+opcode_of (Entry.Vec _) = negsuc 18
+opcode_of (Entry.Record _ _) = negsuc 19
+opcode_of (Entry.Variant _ _) = negsuc 20
+opcode_of (Entry.Foreign _) = negsuc 21
+
+pub opcode-fits : (e : Entry) → fits64 (opcode_of e)
+opcode-fits (Entry.Opt _) = omega
+opcode-fits (Entry.Vec _) = omega
+opcode-fits (Entry.Record _ _) = omega
+opcode-fits (Entry.Variant _ _) = omega
+opcode-fits (Entry.Foreign _) = omega
+
+pub entry-opcode : (types : Types) (e : Entry) (p : List ℕ) → entry_bytes types e ≡ Some p
+  → (x : List ℕ) × (p ≡ sleb (opcode_of e) ++ x)
+entry-opcode types (Entry.Opt i) p h = let r = entry-inner types (negsuc 17) i p h in (sleb r.0, r.2)
+entry-opcode types (Entry.Vec i) p h = let r = entry-inner types (negsuc 18) i p h in (sleb r.0, r.2)
+entry-opcode types (Entry.Record f c) p h =
+    let r = entry-fields types (negsuc 19) f c p h in (uleb c ++ r.0, r.2 ∙ append_assoc (sleb (negsuc 19)) (uleb c) r.0)
+entry-opcode types (Entry.Foreign k) p h = absurd (grind (h))
+entry-opcode types (Entry.Variant f c) p h =
+    let r = entry-fields types (negsuc 20) f c p h in (uleb c ++ r.0, r.2 ∙ append_assoc (sleb (negsuc 20)) (uleb c) r.0)
+
+pub opcode-opt : (e : Entry) → opcode_of e ≡ negsuc 17 → (i : «Type») × (e ≡ Entry.Opt i)
+opcode-opt (Entry.Opt i) h = (i, refl)
+opcode-opt (Entry.Vec i) h = absurd (omega (ap nat-of h))
+opcode-opt (Entry.Record f c) h = absurd (omega (ap nat-of h))
+opcode-opt (Entry.Variant f c) h = absurd (omega (ap nat-of h))
+opcode-opt (Entry.Foreign k) h = absurd (omega (ap nat-of h))
+
+pub opcode-vec : (e : Entry) → opcode_of e ≡ negsuc 18 → (i : «Type») × (e ≡ Entry.Vec i)
+opcode-vec (Entry.Opt i) h = absurd (omega (ap nat-of h))
+opcode-vec (Entry.Vec i) h = (i, refl)
+opcode-vec (Entry.Record f c) h = absurd (omega (ap nat-of h))
+opcode-vec (Entry.Variant f c) h = absurd (omega (ap nat-of h))
+opcode-vec (Entry.Foreign k) h = absurd (omega (ap nat-of h))
+
+pub opcode-record : (e : Entry) → opcode_of e ≡ negsuc 19 → (f : ℕ) × (c : ℕ) × (e ≡ Entry.Record f c)
+opcode-record (Entry.Opt i) h = absurd (omega (ap nat-of h))
+opcode-record (Entry.Vec i) h = absurd (omega (ap nat-of h))
+opcode-record (Entry.Record f c) h = (f, c, refl)
+opcode-record (Entry.Variant f c) h = absurd (omega (ap nat-of h))
+opcode-record (Entry.Foreign k) h = absurd (omega (ap nat-of h))
+
+pub opcode-variant : (e : Entry) → opcode_of e ≡ negsuc 20 → (f : ℕ) × (c : ℕ) × (e ≡ Entry.Variant f c)
+opcode-variant (Entry.Opt i) h = absurd (omega (ap nat-of h))
+opcode-variant (Entry.Vec i) h = absurd (omega (ap nat-of h))
+opcode-variant (Entry.Record f c) h = absurd (omega (ap nat-of h))
+opcode-variant (Entry.Variant f c) h = (f, c, refl)
+opcode-variant (Entry.Foreign k) h = absurd (omega (ap nat-of h))
+
+-- Every opcode is one of the four.
+pub opcode-cases : (types : Types) (e : Entry) (p : List ℕ) → entry_bytes types e ≡ Some p
+  → (opcode_of e ≡ negsuc 17) ⊎ ((opcode_of e ≡ negsuc 18) ⊎ ((opcode_of e ≡ negsuc 19) ⊎ (opcode_of e ≡ negsuc 20)))
+opcode-cases types (Entry.Opt _) p h = inl refl
+opcode-cases types (Entry.Vec _) p h = inr (inl refl)
+opcode-cases types (Entry.Record _ _) p h = inr (inr (inl refl))
+opcode-cases types (Entry.Variant _ _) p h = inr (inr (inr refl))
+opcode-cases types (Entry.Foreign k) p h = absurd (grind (h))
+
+pub counts-append : (a b : List Entry) → counts (a ++ b) ≡ counts a + counts b
+counts-append [] b = omega
+counts-append (e ∷ es) b = omega (counts-append es b)
+
+pub counts-take-suc : (es : List Entry) (k : ℕ) (e : Entry) → get_elem? es k ≡ Some e
+  → counts (take (suc k) es) ≡ counts (take k es) + width e
+counts-take-suc es k e h = ap counts (take-get es k e h) ∙ counts-append (take k es) (e ∷ []) ∙ omega
+
+pub counts-take-le : (k : ℕ) (es : List Entry) → counts (take k es) ≤ counts es
+counts-take-le zero es = omega
+counts-take-le (suc k) [] = omega
+counts-take-le (suc k) (e ∷ es) = omega (counts-take-le k es)
+
+pub sleb-nonempty : (z : ℤ) → 0 < length (sleb z)
+sleb-nonempty z = elim (bool-cases (small z)) [
+    inl one ↦ omega (length-sleb-last z one)
+  | inr more ↦ omega (length-sleb-more z more)
+  ]
+
+-- Each entry and each code takes at least one byte.
+pub entries-length : (types : Types) (k left : ℕ) (q : List ℕ) → entries_from types k left ≡ Some q → left ≤ length q
+entries-length types k zero q h = omega
+entries-length types k (suc left) q h =
+    let st = entries-step types k left q h in
+    let r = entries-length types (suc k) left st.2 st.5 in
+    let eo = entry-opcode types st.0 st.1 st.4 in
+    omega (r, sleb-nonempty (opcode_of st.0), ap length st.6, length-append st.1 st.2, ap length eo.1,
+      length-append (sleb (opcode_of st.0)) eo.0)
+
+pub codes-length : (types : Types) (args : List «Type») (k left : ℕ) (q : List ℕ)
+  → codes_from types args k left ≡ Some q → left ≤ length q
+codes-length types args k zero q h = omega
+codes-length types args k (suc left) q h =
+    let st = codes-step types args k left q h in
+    let r = codes-length types args (suc k) left st.2 st.5 in
+    omega (r, sleb-nonempty st.1, ap length st.6, length-append (sleb st.1) st.2)
+
+-- A header: the magic bytes and the table's size, the table, then the arguments' types.
+pub header-split : (types : Types) (args : List «Type») (hb : List ℕ) → header_parts types args ≡ Some hb
+  → (eb : List ℕ) × (t : List ℕ) × (entries_from types 0 (length types.entries) ≡ Some eb)
+    × (header_tail types args ≡ Some t) × (hb ≡ (magic ++ uleb (length types.entries)) ++ (eb ++ t))
+header-split types args hb h =
+    let c = cat-some (Some (magic ++ uleb (length types.entries)))
+      (cat (entries_from types 0 (length types.entries)) (header_tail types args)) hb h in
+    let c2 = cat-some (entries_from types 0 (length types.entries)) (header_tail types args) c.1 c.3 in
+    let u : c.0 ≡ magic ++ uleb (length types.entries) = sym (some-inj (magic ++ uleb (length types.entries)) c.0 c.2) in
+    (c2.0, c2.1, c2.2, c2.3, c.4 ∙ ap (λ a. a ++ c.1) u ∙ ap (λ b. (magic ++ uleb (length types.entries)) ++ b) c2.4)
+
+pub tail-split : (types : Types) (args : List «Type») (t : List ℕ) → header_tail types args ≡ Some t
+  → (cb : List ℕ) × (codes_from types args 0 (length args) ≡ Some cb) × (t ≡ uleb (length args) ++ cb)
+tail-split types args t h =
+    let c = cat-some (Some (uleb (length args))) (codes_from types args 0 (length args)) t h in
+    let u : c.0 ≡ uleb (length args) = sym (some-inj (uleb (length args)) c.0 c.2) in
+    (c.1, c.3, c.4 ∙ ap (λ a. a ++ c.1) u)
+
+pub reassoc5 : (s x r t rest : List ℕ) → (((s ++ x) ++ r) ++ t) ++ rest ≡ s ++ ((x ++ r) ++ (t ++ rest))
+reassoc5 s x r t rest =
+    append_assoc ((s ++ x) ++ r) t rest ∙ append_assoc (s ++ x) r (t ++ rest) ∙ append_assoc s x (r ++ (t ++ rest))
+      ∙ ap (λ l. s ++ l) (sym (append_assoc x r (t ++ rest)))
+
+-- The byte `i` of what is at `a`.
+pub get_or-drop : (a i : ℕ) (l : List ℕ) (d : ℕ) → get_or (drop a l) i d ≡ get_or l (a + i) d
+get_or-drop zero i l d = let e : i ≡ 0 + i = omega in ap (λ j. get_or l j d) e
+get_or-drop (suc a) i [] d = refl
+get_or-drop (suc a) i (y ∷ ys) d =
+    let e : suc (a + i) ≡ suc a + i = omega in get_or-drop a i ys d ∙ ap (λ j. get_or (y ∷ ys) j d) e
+
+pub four : (i : ℕ) → i < 4 → (i ≡ 0) ⊎ ((i ≡ 1) ⊎ ((i ≡ 2) ⊎ (i ≡ 3)))
+four zero h = inl refl
+four (suc zero) h = inr (inl refl)
+four (suc (suc zero)) h = inr (inr (inl refl))
+four (suc (suc (suc zero))) h = inr (inr (inr refl))
+four (suc (suc (suc (suc i)))) h = absurd (omega (h))
+
+-- Two tables with the same entries and fields are the same.
+pub types-ext : (a b : Types) → a.entries ≡ b.entries → a.fields ≡ b.fields → a ≡ b
+types-ext a b h1 h2 =
+    subst (λ e. a ≡ record { entries = e; fields = b.fields }) h1
+      (subst (λ f. a ≡ record { entries = a.entries; fields = f }) h2 refl)
+
+-- ---- The arguments
+
+-- The arguments from `j` on, when the `j`-th is there.
+pub args-unfold : (T : Types) (A : List «Type») (V : Values) (N : List ℕ) (j m : ℕ) (t : «Type») (n : ℕ)
+  → get_elem? A j ≡ Some t → get_elem? N j ≡ Some n
+  → args_from T A V N j (suc m) ≡ join (enc 65 T t V n) (args_from T A V N (suc j) m)
+args-unfold T A V N j m t n ha hn = rw (ha, hn) refl
+
+-- One argument more, at the end.
+pub args-snoc : (T : Types) (A : List «Type») (V : Values) (N : List ℕ) (m j : ℕ) (p : List ℕ) (c : ℕ) (t : «Type»)
+    (n : ℕ) (b : List ℕ) (d : ℕ)
+  → args_from T A V N j m ≡ Some (p, c) → get_elem? A (j + m) ≡ Some t → get_elem? N (j + m) ≡ Some n
+  → enc 65 T t V n ≡ Some (b, d) → args_from T A V N j (suc m) ≡ Some (p ++ b, c + d)
+args-snoc T A V N zero j p c t n b d h ha hn he =
+    let pe : p ≡ [] = ap (λ o. elim o [ None ↦ p | Some z ↦ z.0 ]) (sym h) in
+    let ce : c ≡ 0 = ap (λ o. elim o [ None ↦ c | Some z ↦ z.1 ]) (sym h) in
+    let z0 : d + 0 ≡ 0 + d = omega in
+    let j0 : j + 0 ≡ j = omega in
+    args-unfold T A V N j zero t n (subst (λ i. get_elem? A i ≡ Some t) j0 ha) (subst (λ i. get_elem? N i ≡ Some n) j0 hn)
+      ∙ rw (he, pe, ce, append-nil b, z0) refl
+args-snoc T A V N (suc m) j p c t n b d h ha hn he =
+    let s = args-step T A V N j m p c h in
+    let h1 = sym (args-unfold T A V N j m s.0 s.1 s.6 s.7) ∙ h in
+    let h2 = rw (s.8, s.9) at h1 in
+    let pe : p ≡ s.2 ++ s.3 = ap (λ o. elim o [ None ↦ p | Some z ↦ z.0 ]) (sym h2) in
+    let ce : c ≡ s.4 + s.5 = ap (λ o. elim o [ None ↦ c | Some z ↦ z.1 ]) (sym h2) in
+    let js : j + suc m ≡ suc j + m = omega in
+    let ha' = subst (λ i. get_elem? A i ≡ Some t) js ha in
+    let hn' = subst (λ i. get_elem? N i ≡ Some n) js hn in
+    let ih = args-snoc T A V N m (suc j) s.3 s.5 t n b d s.9 ha' hn' he in
+    let e1 : join (enc 65 T s.0 V s.1) (args_from T A V N (suc j) (suc m)) ≡ Some (s.2 ++ (s.3 ++ b), s.4 + (s.5 + d)) =
+      rw (s.8, ih) refl in
+    let z : (s.4 + s.5) + d ≡ s.4 + (s.5 + d) = omega in
+    args-unfold T A V N j (suc m) s.0 s.1 s.6 s.7 ∙ e1 ∙ rw (pe, ce, append_assoc s.2 s.3 b, z) refl
+
+-- The arguments stay as they are when values and nodes are added.
+pub args-extend : (T : Types) (A : List «Type») (V W : Values) (N R : List ℕ) (m j : ℕ) (q : List ℕ) (c : ℕ)
+  → Grows V W → j + m ≤ length N → args_from T A V N j m ≡ Some (q, c) → args_from T A W (N ++ R) j m ≡ Some (q, c)
+args-extend T A V W N R zero j q c g le h = h
+args-extend T A V W N R (suc m) j q c g le h =
+    let s = args-step T A V N j m q c h in
+    let h1 = sym (args-unfold T A V N j m s.0 s.1 s.6 s.7) ∙ h in
+    let h2 = rw (s.8, s.9) at h1 in
+    let gN = get-append N R j s.1 s.7 in
+    let ge = enc-grows 65 T s.0 V W s.1 s.2 s.4 g s.8 in
+    let ih = args-extend T A V W N R m (suc j) s.3 s.5 g (omega (le)) s.9 in
+    let e : join (enc 65 T s.0 W s.1) (args_from T A W (N ++ R) (suc j) m) ≡ Some (s.2 ++ s.3, s.4 + s.5) =
+      rw (ge, ih) refl in
+    args-unfold T A W (N ++ R) j m s.0 s.1 s.6 gN ∙ e ∙ h2

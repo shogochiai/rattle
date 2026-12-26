@@ -1,0 +1,598 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a message means, whoever wrote it: its bytes read at the types of its own table (`read_message`), the values
+-- fitted to the types that the receiver expects (`fit_args`), and when nodes of a `Values` hold the outcome
+-- (`HoldsAll`). `received` is the first two together. The rules are those of Candid's specification, "Binary Format"
+-- and "Coercion", and of its formal model.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ⊤, Bool, true, false, Err, None, Ok, Option, Result, Some, List, cond, eqb, leb, ltb,
+    ◌&&◌, ◌++◌, ◌≡◌, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌∷◌, [], ◌^◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.List use drop, get_elem?, length, take
+from Rattle.candid.types use Foreign-Type, Entry, Error, Field, Func as KindFunc, Service as KindService, Future as KindFuture, Shape, Types, Value, Values, «Type»
+from Rattle.candid.specs.Basics use bytes_of, count_of, field_at, item_of, node_at, primitive_of, shape, size_of, utf8
+
+-- ---- Values as trees
+
+-- A value as it was sent, or as the receiver gets it. The numbers of all sizes are `Nat` and `Int`, as in `Values`. A
+-- record's or a variant's fields go by their places in its type, not by their ids. `Blob` is a list of `nat8` as a receiver
+-- of a `vec nat8` gets it, also an empty one; as it was sent it is a `Vec`. `Float` keeps the bytes; `Func` and `Future` are
+-- values that no receiver can expect, so what they hold is left out.
+mutual
+  pub data Tree : Type 0 where
+    Null : Tree
+    Reserved : Tree
+    Boolean : Bool → Tree
+    Nat : ℕ → Tree
+    Int : ℤ → Tree
+    Float : List ℕ → Tree
+    Text : List ℕ → Tree
+    Principal : List ℕ → Tree
+    Absent : Tree
+    Present : Tree → Tree
+    Vec : Trees → Tree
+    Blob : List ℕ → Tree
+    Record : Trees → Tree
+    Variant : ℕ → Tree → Tree
+    Service : List ℕ → Tree
+    Func : Tree
+    Future : Tree
+
+  pub data Trees : Type 0 where
+    End : Trees
+    More : Tree → Trees → Trees
+
+-- The tree at this place.
+abbrev pub tree_at : Trees → ℕ → Option Tree
+tree_at Trees.End k = None
+tree_at (Trees.More v vs) zero = Some v
+tree_at (Trees.More v vs) (suc k) = tree_at vs k
+
+-- ---- Reading bytes
+
+-- What was read, and the bytes after it.
+abbrev pub Read : Type 0 → Type 0
+Read A = Option (A × List ℕ)
+
+abbrev pub and_then : {A B : Type 0} → Option A → (A → Option B) → Option B
+and_then None f = None
+and_then (Some a) f = f a
+
+-- Goes on only if a test holds.
+abbrev pub provided : {A : Type 0} → Bool → Option A → Option A
+provided test o = cond test o None
+
+abbrev pub read_byte : List ℕ → Read ℕ
+read_byte [] = None
+read_byte (b ∷ bs) = Some (b, bs)
+
+abbrev pub read_bytes : ℕ → List ℕ → Read (List ℕ)
+read_bytes count bs = provided (leb count (length bs)) (Some (take count bs, drop count bs))
+
+-- Unsigned LEB128 of any length: a longer form than the shortest is the same number.
+abbrev pub read_uleb : List ℕ → Read ℕ
+read_uleb [] = None
+read_uleb (b ∷ bs) =
+    cond (ltb b 128) (Some (b, bs)) (and_then (read_uleb bs) (λ r. Some (b % 128 + 128 * r.0, r.1)))
+
+-- 128 times a number, and seven bits more.
+abbrev pub shifted : ℕ → ℤ → ℤ
+shifted low (pos n) = pos (low + 128 * n)
+shifted low (negsuc n) = negsuc (128 * n + (127 - low))
+
+-- Signed LEB128 of any length: bit 6 of the last byte is the sign.
+abbrev pub read_sleb : List ℕ → Read ℤ
+read_sleb [] = None
+read_sleb (b ∷ bs) =
+    cond (ltb b 64) (Some (pos b, bs))
+      (cond (ltb b 128) (Some (negsuc (127 - b), bs))
+        (and_then (read_sleb bs) (λ r. Some (shifted (b % 128) r.0, r.1))))
+
+-- A number of the bytes, the least significant first.
+abbrev pub of_le : List ℕ → ℕ
+of_le [] = 0
+of_le (b ∷ bs) = b + 256 * of_le bs
+
+-- The number whose two's complement in `size` bytes is `n`.
+abbrev pub signed_of : ℕ → ℕ → ℤ
+signed_of size n = cond (ltb n (2 ^ (8 * size - 1))) (pos n) (negsuc (2 ^ (8 * size) - 1 - n))
+
+-- A length, and that many bytes.
+abbrev pub read_blob : List ℕ → Read (List ℕ)
+read_blob bs = and_then (read_uleb bs) (λ n. read_bytes n.0 n.1)
+
+abbrev pub read_text : List ℕ → Read (List ℕ)
+read_text bs = and_then (read_blob bs) (λ r. provided (utf8 r.0) (Some r))
+
+-- A principal: a byte 1, a length of at most 29, and the bytes. A byte 0 is a reference that isn't in the message.
+abbrev pub read_principal : List ℕ → Read (List ℕ)
+read_principal bs =
+    and_then (read_byte bs) (λ flag. provided (eqb flag.0 1)
+      (and_then (read_uleb flag.1) (λ n. provided (leb n.0 29) (read_bytes n.0 n.1))))
+
+-- A value of a primitive type. `empty` has none.
+abbrev pub read_primitive : «Type» → List ℕ → Read Tree
+read_primitive «Type».Null bs = Some (Tree.Null, bs)
+read_primitive «Type».Reserved bs = Some (Tree.Reserved, bs)
+read_primitive «Type».Bool bs =
+    and_then (read_byte bs) (λ r. provided (leb r.0 1) (Some (Tree.Boolean (eqb r.0 1), r.1)))
+read_primitive «Type».Nat bs = and_then (read_uleb bs) (λ r. Some (Tree.Nat r.0, r.1))
+read_primitive «Type».Int bs = and_then (read_sleb bs) (λ r. Some (Tree.Int r.0, r.1))
+read_primitive «Type».Text bs = and_then (read_text bs) (λ r. Some (Tree.Text r.0, r.1))
+read_primitive «Type».Principal bs = and_then (read_principal bs) (λ r. Some (Tree.Principal r.0, r.1))
+read_primitive «Type».Nat8 bs = and_then (read_bytes 1 bs) (λ r. Some (Tree.Nat (of_le r.0), r.1))
+read_primitive «Type».Nat16 bs = and_then (read_bytes 2 bs) (λ r. Some (Tree.Nat (of_le r.0), r.1))
+read_primitive «Type».Nat32 bs = and_then (read_bytes 4 bs) (λ r. Some (Tree.Nat (of_le r.0), r.1))
+read_primitive «Type».Nat64 bs = and_then (read_bytes 8 bs) (λ r. Some (Tree.Nat (of_le r.0), r.1))
+read_primitive «Type».Int8 bs = and_then (read_bytes 1 bs) (λ r. Some (Tree.Int (signed_of 1 (of_le r.0)), r.1))
+read_primitive «Type».Int16 bs = and_then (read_bytes 2 bs) (λ r. Some (Tree.Int (signed_of 2 (of_le r.0)), r.1))
+read_primitive «Type».Int32 bs = and_then (read_bytes 4 bs) (λ r. Some (Tree.Int (signed_of 4 (of_le r.0)), r.1))
+read_primitive «Type».Int64 bs = and_then (read_bytes 8 bs) (λ r. Some (Tree.Int (signed_of 8 (of_le r.0)), r.1))
+read_primitive «Type».Float32 bs = and_then (read_bytes 4 bs) (λ r. Some (Tree.Float r.0, r.1))
+read_primitive «Type».Float64 bs = and_then (read_bytes 8 bs) (λ r. Some (Tree.Float r.0, r.1))
+read_primitive «Type».Empty bs = None
+read_primitive («Type».At index) bs = None
+
+-- A value of a type that no receiver can expect. A function is a service's principal and a method's name, after a byte
+-- 1; a value of a later type a count of bytes, a count of references, which are not in the message, and the bytes.
+abbrev pub read_service : List ℕ → Read Tree
+read_service bs = and_then (read_principal bs) (λ r. Some (Tree.Service r.0, r.1))
+
+abbrev pub read_function : List ℕ → Read Tree
+read_function bs =
+    and_then (read_byte bs) (λ flag. provided (eqb flag.0 1)
+      (and_then (read_principal flag.1) (λ p. and_then (read_text p.1) (λ name. Some (Tree.Func, name.1)))))
+
+abbrev pub read_future : List ℕ → Read Tree
+read_future bs =
+    and_then (read_uleb bs) (λ m. and_then (read_uleb m.1) (λ n. and_then (read_bytes m.0 n.1) (λ r. Some (Tree.Future, r.1))))
+
+-- ---- Values at the types of the message's table
+
+-- `count` values of one type, each read by `r`.
+abbrev pub read_items : (List ℕ → Read Tree) → ℕ → List ℕ → Read Trees
+read_items r zero bs = Some (Trees.End, bs)
+read_items r (suc count) bs =
+    and_then (r bs) (λ v. and_then (read_items r count v.1) (λ vs. Some (Trees.More v.0 vs.0, vs.1)))
+
+-- The `left` fields from `first + k` on, each read by `r` at its type.
+abbrev pub read_fields : («Type» → List ℕ → Read Tree) → Types → (first k left : ℕ) → List ℕ → Read Trees
+read_fields r types first k zero bs = Some (Trees.End, bs)
+read_fields r types first k (suc left) bs = elim (field_at types first k) [
+    Err _ ↦ None
+  | Ok f ↦ and_then (r f.ty bs) (λ v. and_then (read_fields r types first (suc k) left v.1) (λ vs.
+      Some (Trees.More v.0 vs.0, vs.1)))
+  ]
+
+-- One level of `read_value`, with `r` for the levels below.
+abbrev pub read_shape : («Type» → List ℕ → Read Tree) → Types → Result Shape Error → List ℕ → Read Tree
+read_shape r types (Err e) bs = None
+read_shape r types (Ok (Shape.Primitive t)) bs = read_primitive t bs
+read_shape r types (Ok (Shape.Foreign KindService)) bs = read_service bs
+read_shape r types (Ok (Shape.Foreign KindFunc)) bs = read_function bs
+read_shape r types (Ok (Shape.Foreign KindFuture)) bs = read_future bs
+read_shape r types (Ok (Shape.Opt inner)) bs =
+    and_then (read_byte bs) (λ flag.
+      cond (eqb flag.0 0) (Some (Tree.Absent, flag.1))
+        (provided (eqb flag.0 1) (and_then (r inner flag.1) (λ v. Some (Tree.Present v.0, v.1)))))
+read_shape r types (Ok (Shape.Vec inner)) bs =
+    and_then (read_uleb bs) (λ n. and_then (read_items (r inner) n.0 n.1) (λ vs. Some (Tree.Vec vs.0, vs.1)))
+read_shape r types (Ok (Shape.Record first count)) bs =
+    and_then (read_fields r types first 0 count bs) (λ vs. Some (Tree.Record vs.0, vs.1))
+read_shape r types (Ok (Shape.Variant first count)) bs =
+    and_then (read_uleb bs) (λ case. provided (ltb case.0 count) (elim (field_at types first case.0) [
+        Err _ ↦ None
+      | Ok f ↦ and_then (r f.ty case.1) (λ v. Some (Tree.Variant case.0 v.0, v.1))
+      ]))
+
+-- A value of the type `ty` of `types`, at most `fuel` levels deep. A value has the same tree with any fuel that is
+-- enough for it; none is for a record that holds itself without an end, which has no value.
+abbrev pub read_value : ℕ → Types → «Type» → List ℕ → Read Tree
+read_value zero types ty bs = None
+read_value (suc fuel) types ty bs = read_shape (λ t. read_value fuel types t) types (shape types ty) bs
+
+-- ---- The header
+
+-- A type: a primitive's negative code, or the index of one of the table's `count` entries.
+abbrev pub read_type : ℕ → List ℕ → Read «Type»
+read_type count bs = and_then (read_sleb bs) (λ code. elim code.0 [
+    pos index ↦ provided (ltb index count) (Some («Type».At index, code.1))
+  | negsuc n ↦ elim (primitive_of (negsuc n)) [ Err _ ↦ None | Ok t ↦ Some (t, code.1) ]
+  ])
+
+abbrev pub read_types : (count left : ℕ) → List ℕ → Read (List «Type»)
+read_types count zero bs = Some ([], bs)
+read_types count (suc left) bs =
+    and_then (read_type count bs) (λ t. and_then (read_types count left t.1) (λ ts. Some (t.0 ∷ ts.0, ts.1)))
+
+abbrev pub read_type_list : ℕ → List ℕ → Read (List «Type»)
+read_type_list count bs = and_then (read_uleb bs) (λ n. read_types count n.0 n.1)
+
+-- `left` fields, whose ids rise from `low` on, each in 32 bits.
+abbrev pub read_ids : (count low left : ℕ) → List ℕ → Read (List Field)
+read_ids count low zero bs = Some ([], bs)
+read_ids count low (suc left) bs =
+    and_then (read_uleb bs) (λ id. provided (leb low id.0 && ltb id.0 4294967296)
+      (and_then (read_type count id.1) (λ t. and_then (read_ids count (suc id.0) left t.1) (λ fs.
+        Some (record { id = id.0; ty = t.0 } ∷ fs.0, fs.1)))))
+
+-- Whether bytes come before others, as the names of a service's methods must.
+abbrev pub before : List ℕ → List ℕ → Bool
+before xs [] = false
+before [] (y ∷ ys) = true
+before (x ∷ xs) (y ∷ ys) = cond (eqb x y) (before xs ys) (ltb x y)
+
+-- `left` methods, whose names are UTF-8 and rise from `last` on, if there is one; the index of each one's type.
+abbrev pub read_methods : ℕ → Option (List ℕ) → ℕ → List ℕ → Read (List ℕ)
+read_methods count last zero bs = Some ([], bs)
+read_methods count last (suc left) bs =
+    and_then (read_text bs) (λ name. provided (elim last [ None ↦ true | Some l ↦ before l name.0 ])
+      (and_then (read_type count name.1) (λ t. elim t.0 [
+          «Type».At index ↦ and_then (read_methods count (Some name.0) left t.1) (λ ms. Some (index ∷ ms.0, ms.1))
+        | _ ↦ None
+        ])))
+
+-- At most one annotation: 1, `query`; 2, `oneway`, if there are no results; or 3, `composite_query`.
+abbrev pub read_annotation : List «Type» → List ℕ → Read ⊤
+read_annotation results bs =
+    and_then (read_uleb bs) (λ n.
+      cond (eqb n.0 0) (Some (_, n.1))
+        (provided (eqb n.0 1) (and_then (read_byte n.1) (λ mode.
+          provided (cond (eqb mode.0 2) (eqb (length results) 0) (cond (eqb mode.0 1) true (eqb mode.0 3)))
+            (Some (_, mode.1))))))
+
+-- What an entry adds to the table that is read so far: itself, its fields, and the types of its methods.
+abbrev pub Added : Type 0
+Added = Entry × List Field × List ℕ
+
+abbrev pub read_members : (ℕ → ℕ → Entry) → (count next : ℕ) → List ℕ → Read Added
+read_members make count next bs =
+    and_then (read_uleb bs) (λ n. and_then (read_ids count 0 n.0 n.1) (λ fs. Some ((make next n.0, fs.0, []), fs.1)))
+
+-- An entry whose code is `-1 - n`: `next` is the number of the fields before it.
+abbrev pub read_entry_of : (n count next : ℕ) → List ℕ → Read Added
+read_entry_of n count next bs =
+    cond (eqb n 17) (and_then (read_type count bs) (λ t. Some ((Entry.Opt t.0, [], []), t.1)))
+      (cond (eqb n 18) (and_then (read_type count bs) (λ t. Some ((Entry.Vec t.0, [], []), t.1)))
+        (cond (eqb n 19) (read_members (λ first c. Entry.Record first c) count next bs)
+          (cond (eqb n 20) (read_members (λ first c. Entry.Variant first c) count next bs)
+            (cond (eqb n 21)
+              (and_then (read_type_list count bs) (λ ps. and_then (read_type_list count ps.1) (λ rs.
+                and_then (read_annotation rs.0 rs.1) (λ a. Some ((Entry.Foreign KindFunc, [], []), a.1)))))
+              (cond (eqb n 22)
+                (and_then (read_uleb bs) (λ c. and_then (read_methods count None c.0 c.1) (λ ms.
+                  Some ((Entry.Foreign KindService, [], ms.0), ms.1))))
+                (provided (ltb 23 n) (and_then (read_blob bs) (λ r. Some ((Entry.Foreign KindFuture, [], []), r.1)))))))))
+
+abbrev pub read_code : ℤ → (count next : ℕ) → List ℕ → Read Added
+read_code (pos n) count next bs = None
+read_code (negsuc n) count next bs = read_entry_of n count next bs
+
+abbrev pub read_entry : (count next : ℕ) → List ℕ → Read Added
+read_entry count next bs = and_then (read_sleb bs) (λ code. read_code code.0 count next code.1)
+
+-- `left` entries: the entries, all their fields, and the types of all their methods.
+abbrev pub read_entries : (count next left : ℕ) → List ℕ → Read (List Entry × List Field × List ℕ)
+read_entries count next zero bs = Some (([], [], []), bs)
+read_entries count next (suc left) bs =
+    and_then (read_entry count next bs) (λ e.
+      and_then (read_entries count (next + length e.0.1) left e.1) (λ es.
+        Some ((e.0.0 ∷ es.0.0, e.0.1 ++ es.0.1, e.0.2 ++ es.0.2), es.1)))
+
+-- Whether each of these entries is a function.
+abbrev pub functions : List Entry → List ℕ → Bool
+functions entries [] = true
+functions entries (index ∷ rest) = elim (get_elem? entries index) [
+    None ↦ false
+  | Some e ↦ elim e [
+        Entry.Foreign kind ↦ elim kind [ KindFunc ↦ functions entries rest | _ ↦ false ]
+      | _ ↦ false
+      ]
+  ]
+
+-- The codes of the four entries that `foreign` doesn't read: `opt`, `vec`, `record` and `variant`.
+abbrev pub own_code : ℤ → Bool
+own_code (pos n) = false
+own_code (negsuc n) = leb 17 n && leb n 20
+
+abbrev pub foreign_entry : Foreign-Type → Entry
+foreign_entry kind = Entry.Foreign kind
+
+-- The bytes after `DIDL`.
+abbrev pub read_magic : List ℕ → Option (List ℕ)
+read_magic (a ∷ b ∷ c ∷ d ∷ bs) = provided (eqb a 68 && eqb b 73 && eqb c 68 && eqb d 76) (Some bs)
+read_magic _ = None
+
+-- The table and the arguments' types.
+abbrev pub read_header : List ℕ → Read (Types × List «Type»)
+read_header bs =
+    and_then (read_magic bs) (λ b0. and_then (read_uleb b0) (λ n. and_then (read_entries n.0 0 n.0 n.1) (λ t.
+      provided (functions t.0.0 t.0.2) (and_then (read_type_list n.0 t.1) (λ args.
+        Some ((record { entries = t.0.0; fields = t.0.1 }, args.0), args.1))))))
+
+-- One value for each type.
+abbrev pub read_args : ℕ → Types → List «Type» → List ℕ → Read Trees
+read_args fuel types [] bs = Some (Trees.End, bs)
+read_args fuel types (t ∷ ts) bs =
+    and_then (read_value fuel types t bs) (λ v. and_then (read_args fuel types ts v.1) (λ vs.
+      Some (Trees.More v.0 vs.0, vs.1)))
+
+-- A whole message: its table, its arguments' types and its values, with no byte left over.
+abbrev pub read_message : ℕ → List ℕ → Option (Types × List «Type» × Trees)
+read_message fuel bs =
+    and_then (read_header bs) (λ h. and_then (read_args fuel h.0.0 h.0.1 h.1) (λ vs.
+      provided (eqb (length vs.1) 0) (Some (h.0.0, h.0.1, vs.0))))
+
+-- ---- Fitting a value to the type that the receiver expects
+
+-- The outcome: the value as the receiver gets it; `Misfit`, which an `opt` around it turns into `null`; or `Undefined`,
+-- which nothing does, so that the message is refused. That is the outcome at an option without an end, `type T = opt T`,
+-- of a value that isn't `null`, `reserved` or an option: no fuel is enough for it.
+pub data Fit (A : Type 0) : Type 0 where
+  Fits : A → Fit A
+  Misfit : Fit A
+  Undefined : Fit A
+
+abbrev pub fit_then : {A B : Type 0} → Fit A → (A → Fit B) → Fit B
+fit_then (Fit.Fits a) f = f a
+fit_then Fit.Misfit f = Fit.Misfit
+fit_then Fit.Undefined f = Fit.Undefined
+
+-- What an `opt` makes of the outcome for what it holds.
+abbrev pub optional : Fit Tree → Fit Tree
+optional (Fit.Fits v) = Fit.Fits (Tree.Present v)
+optional Fit.Misfit = Fit.Fits Tree.Absent
+optional Fit.Undefined = Fit.Undefined
+
+-- A number for each primitive type, to compare them.
+abbrev pub rank : «Type» → ℕ
+rank «Type».Null = 0
+rank «Type».Bool = 1
+rank «Type».Nat = 2
+rank «Type».Int = 3
+rank «Type».Nat8 = 4
+rank «Type».Nat16 = 5
+rank «Type».Nat32 = 6
+rank «Type».Nat64 = 7
+rank «Type».Int8 = 8
+rank «Type».Int16 = 9
+rank «Type».Int32 = 10
+rank «Type».Int64 = 11
+rank «Type».Float32 = 12
+rank «Type».Float64 = 13
+rank «Type».Text = 14
+rank «Type».Reserved = 15
+rank «Type».Empty = 16
+rank «Type».Principal = 17
+rank («Type».At index) = 18 + index
+
+-- A value of the primitive type `have` at the primitive type `want`: they are the same, or a `nat` is an `int`.
+abbrev pub fit_primitive : (have want : «Type») → Tree → Fit Tree
+fit_primitive «Type».Nat «Type».Int (Tree.Nat n) = Fit.Fits (Tree.Int (pos n))
+fit_primitive have want v = cond (eqb (rank have) (rank want)) (Fit.Fits v) Fit.Misfit
+
+-- What a missing field or argument of this shape is, if it may be missing.
+abbrev pub missing : Result Shape Error → Fit Tree
+missing (Ok (Shape.Opt inner)) = Fit.Fits Tree.Absent
+missing (Ok (Shape.Primitive «Type».Null)) = Fit.Fits Tree.Null
+missing (Ok (Shape.Primitive «Type».Reserved)) = Fit.Fits Tree.Reserved
+missing (Ok s) = Fit.Misfit
+missing (Err e) = Fit.Undefined
+
+-- The place, from `k` on, of the first field with this id among the `left` fields from `first + k` on.
+abbrev pub find_id : Types → (first k left id : ℕ) → Option ℕ
+find_id types first k zero id = None
+find_id types first k (suc left) id = elim (field_at types first k) [
+    Err _ ↦ None
+  | Ok f ↦ cond (eqb f.id id) (Some k) (find_id types first (suc k) left id)
+  ]
+
+-- Each value of a vector, fitted by `c`.
+abbrev pub fit_items : (Tree → Fit Tree) → Trees → Fit Trees
+fit_items c Trees.End = Fit.Fits Trees.End
+fit_items c (Trees.More v vs) =
+    fit_then (c v) (λ w. fit_then (fit_items c vs) (λ ws. Fit.Fits (Trees.More w ws)))
+
+-- The bytes that a list of `nat8` holds.
+abbrev pub byte_items : Trees → Option (List ℕ)
+byte_items Trees.End = Some []
+byte_items (Trees.More (Tree.Nat b) vs) = and_then (byte_items vs) (λ bs. Some (b ∷ bs))
+byte_items (Trees.More v vs) = None
+
+-- A list whose items fit, as a receiver of a `vec` of `want` gets it. Items that fit `nat8` are all bytes.
+abbrev pub as_blob : Option (List ℕ) → Fit Tree
+as_blob (Some p) = Fit.Fits (Tree.Blob p)
+as_blob None = Fit.Misfit
+
+abbrev pub as_list : «Type» → Trees → Fit Tree
+as_list want ws = cond (eqb (rank want) (rank «Type».Nat8)) (as_blob (byte_items ws)) (Fit.Fits (Tree.Vec ws))
+
+-- One expected field: the value sent for it, at its type there, or what stands for a missing one.
+abbrev pub fit_field : («Type» → «Type» → Tree → Fit Tree) → (sent types : Types) → (have have_count : ℕ) → Trees → Field → Fit Tree
+fit_field c sent types have have_count vs f = elim (find_id sent have 0 have_count f.id) [
+    None ↦ missing (shape types f.ty)
+  | Some j ↦ elim (field_at sent have j) [
+        Err _ ↦ Fit.Undefined
+      | Ok g ↦ elim (tree_at vs j) [ None ↦ Fit.Undefined | Some v ↦ c g.ty f.ty v ]
+      ]
+  ]
+
+-- The `left` expected fields from `first + k` on. The first that doesn't fit decides, as the ids rise; a field that was
+-- sent and isn't expected is dropped.
+abbrev pub fit_fields : («Type» → «Type» → Tree → Fit Tree) → (sent types : Types) → (have have_count : ℕ) → Trees
+    → (first k left : ℕ) → Fit Trees
+fit_fields c sent types have have_count vs first k zero = Fit.Fits Trees.End
+fit_fields c sent types have have_count vs first k (suc left) = elim (field_at types first k) [
+    Err _ ↦ Fit.Undefined
+  | Ok f ↦ fit_then (fit_field c sent types have have_count vs f) (λ w.
+      fit_then (fit_fields c sent types have have_count vs first (suc k) left) (λ ws. Fit.Fits (Trees.More w ws)))
+  ]
+
+-- The case `case` of the `have_count` from `have` on, as the one with its id among the expected ones.
+abbrev pub fit_case : («Type» → «Type» → Tree → Fit Tree) → (sent types : Types) → (have first count case : ℕ) → Tree → Fit Tree
+fit_case c sent types have first count case v = elim (field_at sent have case) [
+    Err _ ↦ Fit.Undefined
+  | Ok g ↦ elim (find_id types first 0 count g.id) [
+        None ↦ Fit.Misfit
+      | Some k ↦ elim (field_at types first k) [
+            Err _ ↦ Fit.Undefined
+          | Ok f ↦ fit_then (c g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w))
+          ]
+      ]
+  ]
+
+-- A value sent as `t` at an expected `opt inner`. One that isn't `null`, `reserved` or an option is read as an `inner`.
+abbrev pub fit_opt : («Type» → «Type» → Tree → Fit Tree) → Result Shape Error → (t inner : «Type») → Tree → Fit Tree
+fit_opt c (Ok (Shape.Opt have)) t inner (Tree.Present v) = optional (c have inner v)
+fit_opt c (Ok (Shape.Opt have)) t inner v = Fit.Fits Tree.Absent
+fit_opt c (Ok (Shape.Primitive «Type».Null)) t inner v = Fit.Fits Tree.Absent
+fit_opt c (Ok (Shape.Primitive «Type».Reserved)) t inner v = Fit.Fits Tree.Absent
+fit_opt c s t inner v = optional (c t inner v)
+
+-- One level of `fit`, with `c` for the levels below: a value sent as the type `t`, of the shape `s`, at an expected type of
+-- the shape after it.
+abbrev pub fit_shape : («Type» → «Type» → Tree → Fit Tree) → (sent types : Types) → Result Shape Error → «Type»
+    → Result Shape Error → Tree → Fit Tree
+fit_shape c sent types s t (Err e) v = Fit.Undefined
+fit_shape c sent types s t (Ok (Shape.Foreign kind)) v = Fit.Undefined
+fit_shape c sent types s t (Ok (Shape.Primitive «Type».Reserved)) v = Fit.Fits Tree.Reserved
+fit_shape c sent types s t (Ok (Shape.Opt inner)) v = fit_opt c s t inner v
+fit_shape c sent types (Ok (Shape.Primitive have)) t (Ok (Shape.Primitive want)) v = fit_primitive have want v
+fit_shape c sent types (Ok (Shape.Foreign KindService)) t (Ok (Shape.Primitive «Type».Principal)) (Tree.Service p) =
+    Fit.Fits (Tree.Principal p)
+fit_shape c sent types (Ok (Shape.Vec have)) t (Ok (Shape.Vec want)) (Tree.Vec vs) =
+    fit_then (fit_items (c have want) vs) (as_list want)
+fit_shape c sent types (Ok (Shape.Record have have_count)) t (Ok (Shape.Record first count)) (Tree.Record vs) =
+    fit_then (fit_fields c sent types have have_count vs first 0 count) (λ ws. Fit.Fits (Tree.Record ws))
+fit_shape c sent types (Ok (Shape.Variant have have_count)) t (Ok (Shape.Variant first count)) (Tree.Variant case v) =
+    fit_case c sent types have first count case v
+fit_shape c sent types s t (Ok w) v = Fit.Misfit
+
+-- A value sent as the type `t` of `sent`, at the type `u` of `types`, at most `fuel` levels deep. More fuel changes only
+-- `Undefined`.
+abbrev pub fit : ℕ → (sent types : Types) → (t u : «Type») → Tree → Fit Tree
+fit zero sent types t u v = Fit.Undefined
+fit (suc fuel) sent types t u v =
+    fit_shape (λ a b w. fit fuel sent types a b w) sent types (shape sent t) t (shape types u) v
+
+-- The arguments, by their places: more than expected are dropped, and one that is missing is as a missing field.
+abbrev pub fit_args : ℕ → (sent types : Types) → List «Type» → Trees → List «Type» → Fit Trees
+fit_args fuel sent types ts vs [] = Fit.Fits Trees.End
+fit_args fuel sent types (t ∷ ts) (Trees.More v vs) (u ∷ us) =
+    fit_then (fit fuel sent types t u v) (λ w. fit_then (fit_args fuel sent types ts vs us) (λ ws. Fit.Fits (Trees.More w ws)))
+fit_args fuel sent types ts vs (u ∷ us) =
+    fit_then (missing (shape types u)) (λ w. fit_then (fit_args fuel sent types [] Trees.End us) (λ ws. Fit.Fits (Trees.More w ws)))
+
+-- What a receiver of `expected` gets from a message; `None` if the message is refused.
+abbrev pub received : ℕ → List ℕ → Types → List «Type» → Option Trees
+received fuel bs types expected = and_then (read_message fuel bs) (λ m.
+    elim (fit_args fuel m.0 types m.1 m.2 expected) [ Fit.Fits ws ↦ Some ws | _ ↦ None ])
+
+abbrev pub kept : Fit Trees → Option Trees
+kept (Fit.Fits ws) = Some ws
+kept _ = None
+
+-- The same from the arguments on, for `Decoder::arguments`: `ts` are the types that they were sent as. With the header
+-- before them this is `received` (`received-taken` in `lemmas/Taking.antt`).
+abbrev pub taken : ℕ → (sent types : Types) → List «Type» → List «Type» → List ℕ → Option Trees
+taken fuel sent types ts us bs = and_then (read_args fuel sent ts bs) (λ vs.
+    provided (eqb (length vs.1) 0) (kept (fit_args fuel sent types ts vs.0 us)))
+
+-- ---- What the decoder gives
+
+-- A node of `values` holds a tree that a receiver can get. A `vec nat8` is a blob, and no other list is one.
+abbrev mutual
+  pub Holds : Values → ℕ → Tree → Type 0
+  Holds values node Tree.Null = node_at values node ≡ Some Value.Null
+  Holds values node Tree.Reserved = node_at values node ≡ Some Value.Reserved
+  Holds values node (Tree.Boolean b) = node_at values node ≡ Some (Value.Bool b)
+  Holds values node (Tree.Nat n) = node_at values node ≡ Some (Value.Nat n)
+  Holds values node (Tree.Int z) = node_at values node ≡ Some (Value.Int z)
+  Holds values node (Tree.Text p) =
+      (first : ℕ) × (count : ℕ) × (node_at values node ≡ Some (Value.Text first count))
+      × (bytes_of values (node_at values node) ≡ Some p)
+  Holds values node (Tree.Principal p) =
+      (first : ℕ) × (count : ℕ) × (node_at values node ≡ Some (Value.Principal first count))
+      × (bytes_of values (node_at values node) ≡ Some p)
+  Holds values node Tree.Absent = node_at values node ≡ Some Value.Absent
+  Holds values node (Tree.Present v) =
+      (inner : ℕ) × (node_at values node ≡ Some (Value.Present inner)) × Holds values inner v
+  Holds values node (Tree.Vec vs) =
+      (first : ℕ) × (count : ℕ) × (node_at values node ≡ Some (Value.List first count)) × HoldsItems values node 0 vs
+  Holds values node (Tree.Blob p) =
+      (first : ℕ) × (count : ℕ) × (node_at values node ≡ Some (Value.Blob first count))
+      × (bytes_of values (node_at values node) ≡ Some p)
+  Holds values node (Tree.Record vs) =
+      (first : ℕ) × (count : ℕ) × (node_at values node ≡ Some (Value.Record first count)) × HoldsItems values node 0 vs
+  Holds values node (Tree.Variant case v) =
+      (item : ℕ) × (node_at values node ≡ Some (Value.Variant case item)) × Holds values item v
+  Holds values node (Tree.Float p) = ⊥
+  Holds values node (Tree.Service p) = ⊥
+  Holds values node Tree.Func = ⊥
+  Holds values node Tree.Future = ⊥
+
+  -- The items of the list or record `node` from the `k`-th on hold these trees, and there are no more.
+  pub HoldsItems : Values → (node k : ℕ) → Trees → Type 0
+  HoldsItems values node k Trees.End = count_of (node_at values node) ≡ Some k
+  HoldsItems values node k (Trees.More v vs) =
+      (item : ℕ) × (item_of values (node_at values node) k ≡ Some item) × Holds values item v × HoldsItems values node (suc k) vs
+
+-- The nodes hold these trees, one each.
+abbrev pub HoldsAll : Values → List ℕ → Trees → Type 0
+HoldsAll values [] Trees.End = ⊤
+HoldsAll values (n ∷ ns) (Trees.More v vs) = Holds values n v × HoldsAll values ns vs
+HoldsAll values _ _ = ⊥
+
+-- ---- What the decoder's functions ensure
+
+-- The errors at a limit of the decoder: the message may be a valid one.
+abbrev pub limit : Error → Bool
+limit Error.Range = true
+limit Error.TooDeep = true
+limit Error.TooMany = true
+limit Error.Unsupported = true
+limit _ = false
+
+-- The errors that an `opt` turns into `null`: the value has another type than the expected one.
+abbrev pub soft : Error → Bool
+soft Error.Mismatch = true
+soft Error.Missing = true
+soft _ = false
+
+-- A function gives what `r` reads, with `rest` left; or an error that isn't `soft`, where `r` reads nothing or the
+-- decoder is at a limit.
+abbrev pub Means : {A : Type 0} → Result A Error → Read A → List ℕ → Type 0
+Means (Ok a) r rest = r ≡ Some (a, rest)
+Means (Err e) r rest = (soft e ≡ false) × ((r ≡ None) ⊎ (limit e ≡ true))
+
+-- The same for a function that gives something else than what `r` reads: `P` says how they go together.
+abbrev pub Reads : {A B : Type 0} → Result B Error → Read A → (B → A → Type 0) → List ℕ → Type 0
+Reads (Ok b) r P rest = (a : _) × (r ≡ Some (a, rest)) × P b a
+Reads (Err e) r P rest = (soft e ≡ false) × ((r ≡ None) ⊎ (limit e ≡ true))
+
+-- A function gives a node that holds what `r` reads, fitted by `fitted`, with `rest` left; or an error, where `r` reads
+-- nothing, or the decoder is at a limit, or the value is a misfit. The last is a `soft` error.
+abbrev pub Gives : Result ℕ Error → Read Tree → (Tree → Fit Tree) → Values → List ℕ → Type 0
+Gives (Ok n) r fitted values rest =
+    (v : Tree) × (w : Tree) × (r ≡ Some (v, rest)) × (fitted v ≡ Fit.Fits w) × Holds values n w
+Gives (Err e) r fitted values rest =
+    (r ≡ None) ⊎ ((limit e ≡ true) ⊎ ((soft e ≡ true) × (v : Tree) × (after : List ℕ) × (r ≡ Some (v, after))
+      × (fitted v ≡ Fit.Misfit)))
+
+-- A node stands for a missing field or argument; or a `soft` error, if it may not be missing.
+abbrev pub Stands : Result ℕ Error → Fit Tree → Values → Type 0
+Stands (Ok n) o values = (w : Tree) × (o ≡ Fit.Fits w) × Holds values n w
+Stands (Err e) o values = ((soft e ≡ true) × (o ≡ Fit.Misfit)) ⊎ (o ≡ Fit.Undefined)
+
+-- The nodes hold the trees of `o`; or an error, where `o` has none or the decoder is at a limit.
+abbrev pub Takes : Result (List ℕ) Error → Option Trees → Values → Type 0
+Takes (Ok ns) o values = (ws : Trees) × (o ≡ Some ws) × HoldsAll values ns ws
+Takes (Err e) o values = (o ≡ None) ⊎ (limit e ≡ true)
+
+-- A function skips what `r` reads, with `rest` left; or gives an error, where `r` reads nothing or the decoder is at a
+-- limit. The error may be `soft` where `r` reads nothing, as for a value of type `empty`.
+abbrev pub Skips : {A : Type 0} → Result ⊤ Error → Read A → List ℕ → Type 0
+Skips (Ok _) r rest = (a : _) × (r ≡ Some (a, rest))
+Skips (Err e) r rest = (r ≡ None) ⊎ (limit e ≡ true)

@@ -1,0 +1,547 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Reading a header entry by entry: what is read so far and what the rest gives is the whole, one step further each time.
+-- `done` is the part before the loop's place, and `None` anywhere makes the whole `None`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, refl, true, ℕ,
+    ⊤, ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌∷◌, ◌⊎◌, ◌&&◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use drop, length-append, length-drop, take
+from Rattle.candid.specs use primitive_of, utf8
+from Rattle.candid.specs.Lemmas.Header use some-inj
+from Rattle.candid.specs.Lemmas.Numbers use bytes-at
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from Rattle.candid.specs.Message use Added, Means, Read, Reads, and_then, before, functions, limit, own_code, provided, read_annotation,
+    read_blob, read_byte, read_bytes, read_code, read_entries, read_entry, read_entry_of, read_header,
+    read_ids, read_magic, read_members, read_methods, read_sleb, read_text, read_type, read_type_list,
+    read_types, read_uleb, shifted, soft
+from Rattle.candid.types use Entry, Error, Field, Func as KindFunc, Future as KindFuture, Service as KindService, Types, «Type»
+
+-- The name before the `k`-th method, if there is one.
+abbrev pub last_name : ℕ → List ℕ → Option (List ℕ)
+last_name zero name = None
+last_name (suc k) name = Some name
+
+abbrev pub in_order : Option (List ℕ) → List ℕ → Bool
+in_order last name = elim last [ None ↦ true | Some l ↦ before l name ]
+
+-- The least id that the `k`-th field may have.
+abbrev pub low_id : ℕ → ℕ → ℕ
+low_id zero previous = 0
+low_id (suc k) previous = suc previous
+
+-- `DIDL` byte by byte.
+abbrev pub didl : List ℕ
+didl = 68 ∷ 73 ∷ 68 ∷ 76 ∷ []
+
+abbrev pub starts : List ℕ → List ℕ → Option (List ℕ)
+starts [] bs = Some bs
+starts (x ∷ xs) [] = None
+starts (x ∷ xs) (b ∷ bs) = provided (eqb b x) (starts xs bs)
+
+-- ---- Each number, type, field, entry and method takes at least a byte
+
+pub and-some : {A B : Type 0} (o : Option A) (f : A → Option B) (y : B) → and_then o f ≡ Some y → (x : A) × (o ≡ Some x) × (f x ≡ Some y)
+and-some None f y h = absurd (cc h)
+and-some (Some x) f y h = (x, refl, h)
+
+pub if-some : {A : Type 0} (b : Bool) (o : Option A) (y : A) → provided b o ≡ Some y → o ≡ Some y
+if-some true o y h = h
+if-some false o y h = absurd (cc h)
+
+second : {A : Type 0} (a b : A) (s t : List ℕ) → ◌≡◌ {A = Read A} (Some (a, s)) (Some (b, t)) → s ≡ t
+second a b s t h = ap (λ o. elim o [ None ↦ s | Some r ↦ r.1 ]) h
+
+pub uleb-shorter : (bs : List ℕ) (r : ℕ × List ℕ) → read_uleb bs ≡ Some r → length r.1 < length bs
+uleb-shorter [] r h = absurd (cc h)
+uleb-shorter (b ∷ bs) (n, rest) h = elim (bool-cases (ltb b 128)) [
+    inl t ↦ rw (sym (second b n bs rest (rw t at h))) (omega)
+  | inr f ↦
+      let x = and-some (read_uleb bs) (λ r. Some (b % 128 + 128 * r.0, r.1)) (n, rest) (rw f at h) in
+      let less = uleb-shorter bs x.0 x.1 in
+      rw (sym (second (b % 128 + 128 * x.0.0) n x.0.1 rest x.2)) (omega (less))
+  ]
+
+pub sleb-shorter : (bs : List ℕ) (r : ℤ × List ℕ) → read_sleb bs ≡ Some r → length r.1 < length bs
+sleb-shorter [] r h = absurd (cc h)
+sleb-shorter (b ∷ bs) (n, rest) h = elim (bool-cases (ltb b 64)) [
+    inl t ↦ rw (sym (second (pos b) n bs rest (rw t at h))) (omega)
+  | inr f ↦ elim (bool-cases (ltb b 128)) [
+      inl t ↦ rw (sym (second (negsuc (127 - b)) n bs rest (rw (f, t) at h))) (omega)
+    | inr g ↦
+        let x = and-some (read_sleb bs) (λ r. Some (shifted (b % 128) r.0, r.1)) (n, rest) (rw (f, g) at h) in
+        let less = sleb-shorter bs x.0 x.1 in
+        rw (sym (second (shifted (b % 128) x.0.0) n x.0.1 rest x.2)) (omega (less))
+    ]
+  ]
+
+pub type-shorter : (count : ℕ) (bs : List ℕ) (r : «Type» × List ℕ) → read_type count bs ≡ Some r → length r.1 < length bs
+type-shorter count bs (t, rest) h = go (read_sleb bs) refl h
+  where
+    of-code : (code : ℤ) (s : List ℕ) → ◌≡◌ {A = Read «Type»} (elim code [
+          pos index ↦ provided (ltb index count) (Some («Type».At index, s))
+        | negsuc n ↦ elim (primitive_of (negsuc n)) [ Err _ ↦ None | Ok t ↦ Some (t, s) ]
+        ]) (Some (t, rest)) → s ≡ rest
+    of-code (pos index) s e = second («Type».At index) t s rest (if-some (ltb index count) (Some («Type».At index, s)) (t, rest) e)
+    of-code (negsuc n) s e = prim (primitive_of (negsuc n)) e
+      where
+        prim : (p : Result «Type» Error) → ◌≡◌ {A = Read «Type»} (elim p [ Err _ ↦ None | Ok t ↦ Some (t, s) ]) (Some (t, rest)) → s ≡ rest
+        prim (Err x) e = absurd (cc e)
+        prim (Ok x) e = second x t s rest e
+    go : (o : Read ℤ) → read_sleb bs ≡ o → ◌≡◌ {A = Read «Type»} (and_then o (λ code. elim code.0 [
+          pos index ↦ provided (ltb index count) (Some («Type».At index, code.1))
+        | negsuc n ↦ elim (primitive_of (negsuc n)) [ Err _ ↦ None | Ok t ↦ Some (t, code.1) ]
+        ])) (Some (t, rest)) → length rest < length bs
+    go None e k = absurd (cc k)
+    go (Some code) e k = rw (sym (of-code code.0 code.1 k)) (sleb-shorter bs code e)
+
+pub types-long : (count left : ℕ) (bs : List ℕ) (r : List «Type» × List ℕ) → read_types count left bs ≡ Some r → left ≤ length bs
+types-long count zero bs r h = omega
+types-long count (suc left) bs r h =
+    let x = and-some (read_type count bs) _ r h in
+    let y = and-some (read_types count left x.0.1) _ r x.2 in
+    omega (type-shorter count bs x.0 x.1, types-long count left x.0.1 y.0 y.1)
+
+pub ids-long : (count low left : ℕ) (bs : List ℕ) (r : List Field × List ℕ) → read_ids count low left bs ≡ Some r → left ≤ length bs
+ids-long count low zero bs r h = omega
+ids-long count low (suc left) bs r h =
+    let x = and-some (read_uleb bs) _ r h in
+    let y = and-some (read_type count x.0.1) _ r (if-some _ _ r x.2) in
+    let z = and-some (read_ids count (suc x.0.0) left y.0.1) _ r y.2 in
+    omega (uleb-shorter bs x.0 x.1, type-shorter count x.0.1 y.0 y.1, ids-long count (suc x.0.0) left y.0.1 z.0 z.1)
+
+-- A reader leaves no more than there was. Readers put together of such ones do the same.
+abbrev Shrinks : {A : Type 0} → (List ℕ → Read A) → Type 0
+Shrinks {A} f = (bs : List ℕ) (r : A × List ℕ) → f bs ≡ Some r → length r.1 ≤ length bs
+
+shrinks-then : {A B : Type 0} (f : List ℕ → Read A) (g : A → List ℕ → Read B) → Shrinks f → ((a : A) → Shrinks (g a))
+  → Shrinks (λ bs. and_then (f bs) (λ r. g r.0 r.1))
+shrinks-then f g p q bs r h =
+    let x = and-some (f bs) (λ r. g r.0 r.1) r h in
+    omega (p bs x.0 x.1, q x.0.0 x.0.1 r x.2)
+
+shrinks-if : {A : Type 0} (b : Bool) (f : List ℕ → Read A) → Shrinks f → Shrinks (λ bs. provided b (f bs))
+shrinks-if b f p bs r h = p bs r (if-some b (f bs) r h)
+
+shrinks-cond : {A : Type 0} (b : Bool) (f g : List ℕ → Read A) → Shrinks f → Shrinks g → Shrinks (λ bs. cond b (f bs) (g bs))
+shrinks-cond true f g p q = p
+shrinks-cond false f g p q = q
+
+shrinks-give : {A : Type 0} (a : A) → Shrinks (λ bs. Some (a, bs))
+shrinks-give a bs (b, t) h = rw (second a b bs t h) (omega)
+
+shrinks-none : {A : Type 0} → Shrinks {A = A} (λ bs. None)
+shrinks-none bs r h = absurd (cc h)
+
+shrinks-uleb : Shrinks read_uleb
+shrinks-uleb bs r h = omega (uleb-shorter bs r h)
+
+shrinks-type : (count : ℕ) → Shrinks (read_type count)
+shrinks-type count bs r h = omega (type-shorter count bs r h)
+
+shrinks-byte : Shrinks read_byte
+shrinks-byte [] r h = absurd (cc h)
+shrinks-byte (b ∷ bs) (c, t) h = rw (sym (second b c bs t h)) (omega)
+
+shrinks-bytes : (n : ℕ) → Shrinks (read_bytes n)
+shrinks-bytes n bs (p, t) h =
+    rw (sym (second (take n bs) p (drop n bs) t (if-some (leb n (length bs)) (Some (take n bs, drop n bs)) (p, t) h)))
+      (omega (length-drop n bs))
+
+shrinks-blob : Shrinks read_blob
+shrinks-blob = shrinks-then read_uleb read_bytes shrinks-uleb shrinks-bytes
+
+shrinks-text : Shrinks read_text
+shrinks-text = shrinks-then read_blob (λ p bs. provided (utf8 p) (Some (p, bs))) shrinks-blob
+    (λ p. shrinks-if (utf8 p) (λ bs. Some (p, bs)) (shrinks-give p))
+
+shrinks-types : (count left : ℕ) → Shrinks (read_types count left)
+shrinks-types count zero = shrinks-give []
+shrinks-types count (suc left) = shrinks-then (read_type count) (λ t bs. and_then (read_types count left bs) (λ ts. Some (t ∷ ts.0, ts.1)))
+    (shrinks-type count) (λ t. shrinks-then (read_types count left) (λ ts bs. Some (t ∷ ts, bs)) (shrinks-types count left) (λ ts. shrinks-give (t ∷ ts)))
+
+shrinks-list : (count : ℕ) → Shrinks (read_type_list count)
+shrinks-list count = shrinks-then read_uleb (λ n bs. read_types count n bs) shrinks-uleb (shrinks-types count)
+
+shrinks-ids : (count low left : ℕ) → Shrinks (read_ids count low left)
+shrinks-ids count low zero bs r h = shrinks-give [] bs r h
+shrinks-ids count low (suc left) bs r h =
+    let x = and-some (read_uleb bs) _ r h in
+    let y = and-some (read_type count x.0.1) _ r (if-some _ _ r x.2) in
+    let z = and-some (read_ids count (suc x.0.0) left y.0.1) _ r y.2 in
+    let e = second (record { id = x.0.0; ty = y.0.0 } ∷ z.0.0) r.0 z.0.1 r.1 z.2 in
+    rw (sym e) (omega (shrinks-uleb bs x.0 x.1, shrinks-type count x.0.1 y.0 y.1, shrinks-ids count (suc x.0.0) left y.0.1 z.0 z.1))
+
+shrinks-at : {A : Type 0} (t : «Type») (g : ℕ → List ℕ → Read A) → ((i : ℕ) → Shrinks (g i))
+  → Shrinks (λ bs. elim t [ «Type».At index ↦ g index bs | _ ↦ None ])
+shrinks-at («Type».At i) g p = p i
+shrinks-at «Type».Null g p = shrinks-none
+shrinks-at «Type».Bool g p = shrinks-none
+shrinks-at «Type».Nat g p = shrinks-none
+shrinks-at «Type».Int g p = shrinks-none
+shrinks-at «Type».Nat8 g p = shrinks-none
+shrinks-at «Type».Nat16 g p = shrinks-none
+shrinks-at «Type».Nat32 g p = shrinks-none
+shrinks-at «Type».Nat64 g p = shrinks-none
+shrinks-at «Type».Int8 g p = shrinks-none
+shrinks-at «Type».Int16 g p = shrinks-none
+shrinks-at «Type».Int32 g p = shrinks-none
+shrinks-at «Type».Int64 g p = shrinks-none
+shrinks-at «Type».Float32 g p = shrinks-none
+shrinks-at «Type».Float64 g p = shrinks-none
+shrinks-at «Type».Text g p = shrinks-none
+shrinks-at «Type».Reserved g p = shrinks-none
+shrinks-at «Type».Empty g p = shrinks-none
+shrinks-at «Type».Principal g p = shrinks-none
+
+shrinks-methods : (count : ℕ) (last : Option (List ℕ)) (left : ℕ) → Shrinks (read_methods count last left)
+shrinks-methods count last zero = shrinks-give []
+shrinks-methods count last (suc left) = shrinks-then read_text
+    (λ name bs. provided (in_order last name) (and_then (read_type count bs) (λ t. elim t.0 [
+        «Type».At index ↦ and_then (read_methods count (Some name) left t.1) (λ ms. Some (index ∷ ms.0, ms.1)) | _ ↦ None ])))
+    shrinks-text
+    (λ name. shrinks-if (in_order last name) _ (shrinks-then (read_type count) _ (shrinks-type count)
+      (λ t. shrinks-at t (λ index bs. and_then (read_methods count (Some name) left bs) (λ ms. Some (index ∷ ms.0, ms.1)))
+        (λ index. shrinks-then (read_methods count (Some name) left) (λ ms bs. Some (index ∷ ms, bs))
+          (shrinks-methods count (Some name) left) (λ ms. shrinks-give (index ∷ ms))))))
+
+shrinks-annotation : (results : List «Type») → Shrinks (read_annotation results)
+shrinks-annotation results = shrinks-then read_uleb _ shrinks-uleb (λ n. shrinks-cond (eqb n 0) _ _ (shrinks-give _)
+    (shrinks-if (eqb n 1) _ (shrinks-then read_byte _ shrinks-byte
+      (λ mode. shrinks-if (cond (eqb mode 2) (eqb (length results) 0) (cond (eqb mode 1) true (eqb mode 3))) _ (shrinks-give _)))))
+
+shrinks-members : (make : ℕ → ℕ → Entry) (count next : ℕ) → Shrinks (read_members make count next)
+shrinks-members make count next = shrinks-then read_uleb _ shrinks-uleb
+    (λ n. shrinks-then (read_ids count 0 n) _ (shrinks-ids count 0 n) (λ fs. shrinks-give (make next n, fs, [])))
+
+shrinks-entry : (n count next : ℕ) → Shrinks (read_entry_of n count next)
+shrinks-entry n count next =
+    shrinks-cond (eqb n 17) _ _ (shrinks-then (read_type count) _ (shrinks-type count) (λ t. shrinks-give (Entry.Opt t, [], [])))
+      (shrinks-cond (eqb n 18) _ _ (shrinks-then (read_type count) _ (shrinks-type count) (λ t. shrinks-give (Entry.Vec t, [], [])))
+        (shrinks-cond (eqb n 19) _ _ (shrinks-members (λ first c. Entry.Record first c) count next)
+          (shrinks-cond (eqb n 20) _ _ (shrinks-members (λ first c. Entry.Variant first c) count next)
+            (shrinks-cond (eqb n 21) _ _
+              (shrinks-then (read_type_list count) _ (shrinks-list count) (λ ps. shrinks-then (read_type_list count) _ (shrinks-list count)
+                (λ rs. shrinks-then (read_annotation rs) _ (shrinks-annotation rs) (λ a. shrinks-give (Entry.Foreign KindFunc, [], [])))))
+              (shrinks-cond (eqb n 22) _ _
+                (shrinks-then read_uleb _ shrinks-uleb (λ c. shrinks-then (read_methods count None c) _ (shrinks-methods count None c)
+                  (λ ms. shrinks-give (Entry.Foreign KindService, [], ms))))
+                (shrinks-if (ltb 23 n) _ (shrinks-then read_blob _ shrinks-blob (λ p. shrinks-give (Entry.Foreign KindFuture, [], [])))))))))
+
+entry-shorter : (count next : ℕ) (bs : List ℕ) (r : Added × List ℕ) → read_entry count next bs ≡ Some r → length r.1 < length bs
+entry-shorter count next bs r h =
+    let x = and-some (read_sleb bs) (λ code. read_code code.0 count next code.1) r h in
+    omega (sleb-shorter bs x.0 x.1, coded x.0.0 x.0.1 r x.2)
+  where
+    coded : (z : ℤ) → Shrinks (read_code z count next)
+    coded (pos n) = shrinks-none
+    coded (negsuc n) = shrinks-entry n count next
+
+pub entries-long : (count next left : ℕ) (bs : List ℕ) (r : (List Entry × List Field × List ℕ) × List ℕ) → read_entries count next left bs ≡ Some r → left ≤ length bs
+entries-long count next zero bs r h = omega
+entries-long count next (suc left) bs r h =
+    let x = and-some (read_entry count next bs) _ r h in
+    let y = and-some (read_entries count (next + length x.0.0.1) left x.0.1) _ r x.2 in
+    omega (entry-shorter count next bs x.0 x.1, entries-long count (next + length x.0.0.1) left x.0.1 y.0 y.1)
+
+-- More of them than bytes: there is nothing to read.
+pub too-many : {A : Type 0} (o : Option A) (left n : ℕ) → ((r : A) → o ≡ Some r → left ≤ n) → n < left → o ≡ None
+too-many None left n f h = refl
+too-many (Some r) left n f h = absurd (omega (f r refl, h))
+
+-- ---- One step of each loop
+
+-- At its start, a loop has read nothing.
+pub reads-start : {A : Type 0} (o : Read (List A)) → o ≡ and_then {B = List A × List ℕ} o (λ r. Some ([] ++ r.0, r.1))
+reads-start None = refl
+reads-start (Some r) = refl
+
+pub types-step : (whole : Read (List «Type»)) (count left : ℕ) (done : List «Type») (c c1 : List ℕ) (t : «Type»)
+  → whole ≡ and_then (read_types count (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_type count c ≡ Some (t, c1)
+  → whole ≡ and_then (read_types count left c1) (λ r. Some ((done ++ (t ∷ [])) ++ r.0, r.1))
+types-step whole count left done c c1 t h e = h ∙ rw e (go (read_types count left c1))
+  where
+    go : (o : Read (List «Type»)) → and_then {B = List «Type» × List ℕ} (and_then {B = List «Type» × List ℕ} o (λ ts. Some (t ∷ ts.0, ts.1))) (λ r. Some (done ++ r.0, r.1))
+      ≡ and_then {B = List «Type» × List ℕ} o (λ r. Some ((done ++ (t ∷ [])) ++ r.0, r.1))
+    go None = refl
+    go (Some x) = rw (append_assoc done (t ∷ []) x.0) refl
+
+pub types-none : (whole : Read (List «Type»)) (count left : ℕ) (done : List «Type») (c : List ℕ)
+  → whole ≡ and_then (read_types count (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_type count c ≡ None → whole ≡ None
+types-none whole count left done c h e = h ∙ rw e refl
+
+pub ids-step : (whole : Read (List Field)) (count low left id : ℕ) (done : List Field) (c c1 c2 : List ℕ) (t : «Type»)
+  → whole ≡ and_then (read_ids count low (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_uleb c ≡ Some (id, c1)
+  → low ≤ id → id < 4294967296 → read_type count c1 ≡ Some (t, c2)
+  → whole ≡ and_then (read_ids count (suc id) left c2) (λ r. Some ((done ++ (record { id = id; ty = t } ∷ [])) ++ r.0, r.1))
+ids-step whole count low left id done c c1 c2 t h u a b e =
+    let g : (leb low id && ltb id 4294967296) ≡ true = rw ((leb-eq-true_iff low id).1 a, (ltb-eq-true_iff id 4294967296).1 b) refl in
+    h ∙ rw (u, g, e) (go (read_ids count (suc id) left c2))
+  where
+    f : Field
+    f = record { id = id; ty = t }
+    go : (o : Read (List Field)) → and_then {B = List Field × List ℕ} (and_then {B = List Field × List ℕ} o (λ fs. Some (f ∷ fs.0, fs.1))) (λ r. Some (done ++ r.0, r.1))
+      ≡ and_then {B = List Field × List ℕ} o (λ r. Some ((done ++ (f ∷ [])) ++ r.0, r.1))
+    go None = refl
+    go (Some x) = rw (append_assoc done (f ∷ []) x.0) refl
+
+pub ids-none-id : (whole : Read (List Field)) (count low left : ℕ) (done : List Field) (c : List ℕ)
+  → whole ≡ and_then (read_ids count low (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_uleb c ≡ None → whole ≡ None
+ids-none-id whole count low left done c h e = h ∙ rw e refl
+
+pub ids-none-order : (whole : Read (List Field)) (count low left id : ℕ) (done : List Field) (c c1 : List ℕ)
+  → whole ≡ and_then (read_ids count low (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_uleb c ≡ Some (id, c1)
+  → (id < low) ⊎ (4294967296 ≤ id) → whole ≡ None
+ids-none-order whole count low left id done c c1 h u w =
+    let g : (leb low id && ltb id 4294967296) ≡ false = elim w [
+        inl a ↦ rw ((leb-eq-false_iff low id).1 a) refl
+      | inr b ↦ let l = (ltb-eq-false_iff id 4294967296).1 b in elim (bool-cases (leb low id)) [ inl t ↦ rw (t, l) refl | inr f ↦ rw f refl ]
+      ] in
+    h ∙ rw (u, g) refl
+
+pub ids-none-type : (whole : Read (List Field)) (count low left id : ℕ) (done : List Field) (c c1 : List ℕ)
+  → whole ≡ and_then (read_ids count low (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_uleb c ≡ Some (id, c1)
+  → read_type count c1 ≡ None → whole ≡ None
+ids-none-type whole count low left id done c c1 h u e =
+    elim (bool-cases (leb low id && ltb id 4294967296)) [ inl t ↦ h ∙ rw (u, t, e) refl | inr f ↦ h ∙ rw (u, f) refl ]
+
+pub methods-step : (whole : Read (List ℕ)) (count left index : ℕ) (last : Option (List ℕ)) (done name c c1 c2 : List ℕ)
+  → whole ≡ and_then (read_methods count last (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_text c ≡ Some (name, c1)
+  → in_order last name ≡ true → read_type count c1 ≡ Some («Type».At index, c2)
+  → whole ≡ and_then (read_methods count (Some name) left c2) (λ r. Some ((done ++ (index ∷ [])) ++ r.0, r.1))
+methods-step whole count left index last done name c c1 c2 h x o e = h ∙ rw (x, o, e) (go (read_methods count (Some name) left c2))
+  where
+    go : (o : Read (List ℕ)) → and_then {B = List ℕ × List ℕ} (and_then {B = List ℕ × List ℕ} o (λ ms. Some (index ∷ ms.0, ms.1))) (λ r. Some (done ++ r.0, r.1))
+      ≡ and_then {B = List ℕ × List ℕ} o (λ r. Some ((done ++ (index ∷ [])) ++ r.0, r.1))
+    go None = refl
+    go (Some x) = rw (append_assoc done (index ∷ []) x.0) refl
+
+pub methods-none-name : (whole : Read (List ℕ)) (count left : ℕ) (last : Option (List ℕ)) (done c : List ℕ)
+  → whole ≡ and_then (read_methods count last (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_text c ≡ None → whole ≡ None
+methods-none-name whole count left last done c h x = h ∙ rw x refl
+
+pub methods-none-order : (whole : Read (List ℕ)) (count left : ℕ) (last : Option (List ℕ)) (done name c c1 : List ℕ)
+  → whole ≡ and_then (read_methods count last (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_text c ≡ Some (name, c1)
+  → in_order last name ≡ false → whole ≡ None
+methods-none-order whole count left last done name c c1 h x o = h ∙ rw (x, o) refl
+
+not-at : (t : «Type») → ((index : ℕ) → t ≡ «Type».At index → ⊥) → (x : ℕ → Read (List ℕ))
+  → elim t [ «Type».At index ↦ x index | _ ↦ None ] ≡ None
+not-at («Type».At i) n x = absurd (n i refl)
+not-at «Type».Null n x = refl
+not-at «Type».Bool n x = refl
+not-at «Type».Nat n x = refl
+not-at «Type».Int n x = refl
+not-at «Type».Nat8 n x = refl
+not-at «Type».Nat16 n x = refl
+not-at «Type».Nat32 n x = refl
+not-at «Type».Nat64 n x = refl
+not-at «Type».Int8 n x = refl
+not-at «Type».Int16 n x = refl
+not-at «Type».Int32 n x = refl
+not-at «Type».Int64 n x = refl
+not-at «Type».Float32 n x = refl
+not-at «Type».Float64 n x = refl
+not-at «Type».Text n x = refl
+not-at «Type».Reserved n x = refl
+not-at «Type».Empty n x = refl
+not-at «Type».Principal n x = refl
+
+pub methods-none-type : (whole : Read (List ℕ)) (count left : ℕ) (last : Option (List ℕ)) (done name c c1 : List ℕ)
+  → whole ≡ and_then (read_methods count last (suc left) c) (λ r. Some (done ++ r.0, r.1)) → read_text c ≡ Some (name, c1)
+  → (read_type count c1 ≡ None) ⊎ ((t : «Type») × (c2 : List ℕ) × (read_type count c1 ≡ Some (t, c2)) × ((index : ℕ) → t ≡ «Type».At index → ⊥))
+  → whole ≡ None
+methods-none-type whole count left last done name c c1 h x w = elim (bool-cases (in_order last name)) [
+    inr f ↦ h ∙ rw (x, f) refl
+  | inl o ↦ elim w [
+      inl none ↦ h ∙ rw (x, o, none) refl
+    | inr some ↦ h ∙ rw (x, o, some.2) (ap (λ o. and_then {B = List ℕ × List ℕ} o (λ r. Some (done ++ r.0, r.1)))
+        (not-at some.0 some.3 (λ index. and_then (read_methods count (Some name) left some.1) (λ ms. Some (index ∷ ms.0, ms.1)))))
+    ]
+  ]
+
+-- What the entries add up to.
+abbrev Table : Type 0
+Table = List Entry × List Field × List ℕ
+
+pub entries-step : (whole : Read (List Entry × List Field × List ℕ)) (count left : ℕ) (es : List Entry) (fs : List Field) (ms : List ℕ)
+  (c c1 : List ℕ) (a : Added)
+  → whole ≡ and_then (read_entries count (length fs) (suc left) c) (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+  → read_entry count (length fs) c ≡ Some (a, c1)
+  → whole ≡ and_then (read_entries count (length (fs ++ a.1)) left c1)
+      (λ r. Some (((es ++ (a.0 ∷ [])) ++ r.0.0, (fs ++ a.1) ++ r.0.1, (ms ++ a.2) ++ r.0.2), r.1))
+entries-step whole count left es fs ms c c1 a h e =
+    h ∙ rw (e, length-append fs a.1) (go (read_entries count (length fs + length a.1) left c1))
+  where
+    go : (o : Read Table)
+      → and_then {B = Table × List ℕ} (and_then {B = Table × List ℕ} o (λ r. Some ((a.0 ∷ r.0.0, a.1 ++ r.0.1, a.2 ++ r.0.2), r.1)))
+          (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+        ≡ and_then {B = Table × List ℕ} o (λ r. Some (((es ++ (a.0 ∷ [])) ++ r.0.0, (fs ++ a.1) ++ r.0.1, (ms ++ a.2) ++ r.0.2), r.1))
+    go None = refl
+    go (Some r) = rw (append_assoc es (a.0 ∷ []) r.0.0, append_assoc fs a.1 r.0.1, append_assoc ms a.2 r.0.2) refl
+
+pub entries-none : (whole : Read (List Entry × List Field × List ℕ)) (count left : ℕ) (es : List Entry) (fs : List Field) (ms c : List ℕ)
+  → whole ≡ and_then (read_entries count (length fs) (suc left) c) (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+  → read_entry count (length fs) c ≡ None → whole ≡ None
+entries-none whole count left es fs ms c h e = h ∙ rw e refl
+
+-- ---- The header around them
+
+pub magic-starts : (bs : List ℕ) → read_magic bs ≡ starts didl bs
+magic-starts [] = refl
+magic-starts (a ∷ []) = go (eqb a 68)
+  where
+    go : (x : Bool) → None ≡ provided {A = List ℕ} x None
+    go true = refl
+    go false = refl
+magic-starts (a ∷ b ∷ []) = go (eqb a 68) (eqb b 73)
+  where
+    go : (x y : Bool) → None ≡ provided {A = List ℕ} x (provided y None)
+    go true true = refl
+    go true false = refl
+    go false y = refl
+magic-starts (a ∷ b ∷ c ∷ []) = go (eqb a 68) (eqb b 73) (eqb c 68)
+  where
+    go : (x y z : Bool) → None ≡ provided {A = List ℕ} x (provided y (provided z None))
+    go true true true = refl
+    go true true false = refl
+    go true false z = refl
+    go false y z = refl
+magic-starts (a ∷ b ∷ c ∷ d ∷ bs) = go (eqb a 68) (eqb b 73) (eqb c 68) (eqb d 76)
+  where
+    go : (x y z w : Bool) → provided (x && y && z && w) (Some bs) ≡ provided x (provided y (provided z (provided w (Some bs))))
+    go true true true w = refl
+    go true true false w = refl
+    go true false z w = refl
+    go false y z w = refl
+
+pub entries-start : (o : Read Table) (es : List Entry) (fs : List Field) (ms : List ℕ) → es ≡ [] → fs ≡ [] → ms ≡ []
+  → o ≡ and_then {B = Table × List ℕ} o (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+entries-start None es fs ms a b c = refl
+entries-start (Some r) es fs ms a b c = rw (a, b, c) refl
+
+pub entry-code : (count next : ℕ) (c c1 : List ℕ) (z : ℤ) → read_sleb c ≡ Some (z, c1) → read_entry count next c ≡ read_code z count next c1
+entry-code count next c c1 z h = rw h refl
+
+pub entry-none : (count next : ℕ) (c : List ℕ) → read_sleb c ≡ None → read_entry count next c ≡ None
+entry-none count next c h = rw h refl
+
+pub header-none : (bs b0 s : List ℕ) (n : ℕ) → read_magic bs ≡ Some b0 → read_uleb b0 ≡ Some (n, s) → read_entries n 0 n s ≡ None → read_header bs ≡ None
+header-none bs b0 s n m u e = rw (m, u, e) refl
+
+pub header-list : (bs b0 s c c1 : List ℕ) (n k : ℕ) (w : Types) (ms : List ℕ)
+  → read_magic bs ≡ Some b0 → read_uleb b0 ≡ Some (n, s) → read_entries n 0 n s ≡ Some ((w.entries, w.fields, ms), c)
+  → functions w.entries ms ≡ true → read_uleb c ≡ Some (k, c1)
+  → read_header bs ≡ and_then (read_types n k c1) (λ r. Some ((w, r.0), r.1))
+header-list bs b0 s c c1 n k w ms m u e f v = rw (m, u, e, f, v) refl
+
+pub header-step : (whole : Read (Types × List «Type»)) (count left : ℕ) (w : Types) (done : List «Type») (c c1 : List ℕ) (t : «Type»)
+  → whole ≡ and_then (read_types count (suc left) c) (λ r. Some ((w, done ++ r.0), r.1)) → read_type count c ≡ Some (t, c1)
+  → whole ≡ and_then (read_types count left c1) (λ r. Some ((w, (done ++ (t ∷ [])) ++ r.0), r.1))
+header-step whole count left w done c c1 t h e = h ∙ rw e (go (read_types count left c1))
+  where
+    go : (o : Read (List «Type»)) → and_then {B = (Types × List «Type») × List ℕ} (and_then {B = List «Type» × List ℕ} o (λ ts. Some (t ∷ ts.0, ts.1)))
+        (λ r. Some ((w, done ++ r.0), r.1))
+      ≡ and_then {B = (Types × List «Type») × List ℕ} o (λ r. Some ((w, (done ++ (t ∷ [])) ++ r.0), r.1))
+    go None = refl
+    go (Some x) = rw (append_assoc done (t ∷ []) x.0) refl
+
+-- The table when no entry is left.
+pub entries-done : (whole : Read Table) (count k n : ℕ) (es : List Entry) (fs : List Field) (ms c : List ℕ) → n ≤ k
+  → whole ≡ and_then (read_entries count (length fs) (n - k) c) (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+  → whole ≡ Some ((es, fs, ms), c)
+entries-done whole count k n es fs ms c h e =
+    let z : n - k ≡ 0 = omega (h) in
+    (rw z at e) ∙ rw (append-nil es, append-nil fs, append-nil ms) refl
+
+-- ---- What a function reads, from its contract
+
+pub reads-ok : {A B : Type 0} (q : Result B Error) (b : B) (r : Read A) (P : B → A → Type 0) (rest : List ℕ) → Reads q r P rest → q ≡ Ok b
+  → (a : A) × (r ≡ Some (a, rest)) × P b a
+reads-ok q b r P rest m e = subst (λ q. Reads q r P rest) e m
+
+pub reads-err : {A B : Type 0} (q : Result B Error) (e : Error) (r : Read A) (P : B → A → Type 0) (rest : List ℕ) → Reads q r P rest → q ≡ Err e
+  → (soft e ≡ false) × ((r ≡ None) ⊎ (limit e ≡ true))
+reads-err q e r P rest m h = subst (λ q. Reads q r P rest) h m
+
+-- Where nothing can be read of a part, nothing can be read of the whole.
+pub carried : {A B : Type 0} (e : Error) (r : Read A) (whole : Read B) → (r ≡ None → whole ≡ None)
+  → (soft e ≡ false) × ((r ≡ None) ⊎ (limit e ≡ true)) → (soft e ≡ false) × ((whole ≡ None) ⊎ (limit e ≡ true))
+carried e r whole f m = (m.0, elim m.1 [ inl none ↦ inl (f none) | inr far ↦ inr far ])
+
+-- ---- Entries by their codes
+
+pub not-own : (z : ℤ) → (z ≡ negsuc 17 → ⊥) → (z ≡ negsuc 18 → ⊥) → (z ≡ negsuc 19 → ⊥) → (z ≡ negsuc 20 → ⊥) → own_code z ≡ false
+not-own (pos n) a b c d = refl
+not-own (negsuc n) a b c d = elim (bool-cases (leb 17 n)) [
+    inr f ↦ rw f refl
+  | inl t ↦
+      let low = (leb-eq-true_iff 17 n).0 t in
+      let x : n ≢ 17 = λ e. a (ap (λ m. negsuc m) e) in
+      let y : n ≢ 18 = λ e. b (ap (λ m. negsuc m) e) in
+      let z : n ≢ 19 = λ e. c (ap (λ m. negsuc m) e) in
+      let w : n ≢ 20 = λ e. d (ap (λ m. negsuc m) e) in
+      rw (t, (leb-eq-false_iff n 20).1 (omega (low, x, y, z, w))) refl
+  ]
+
+pub code-opt : (count next : ℕ) (c c1 : List ℕ) (t : «Type») → read_type count c ≡ Some (t, c1)
+  → read_code (negsuc 17) count next c ≡ Some ((Entry.Opt t, [], []), c1)
+code-opt count next c c1 t h = rw h refl
+
+pub code-vec : (count next : ℕ) (c c1 : List ℕ) (t : «Type») → read_type count c ≡ Some (t, c1)
+  → read_code (negsuc 18) count next c ≡ Some ((Entry.Vec t, [], []), c1)
+code-vec count next c c1 t h = rw h refl
+
+pub service-none : (count next size : ℕ) (c s : List ℕ) → read_uleb c ≡ Some (size, s) → read_methods count None size s ≡ None
+  → read_code (negsuc 22) count next c ≡ None
+service-none count next size c s u h = rw (u, h) refl
+
+-- A name is a length, and as many bytes in UTF-8.
+pub name-read : (bs input : List ℕ) (start size : ℕ) → read_uleb bs ≡ Some (size, drop start input) → start + size ≤ length input
+  → utf8 (take size (drop start input)) ≡ true → read_text bs ≡ Some (take size (drop start input), drop (start + size) input)
+name-read bs input start size u room ok = rw (u, bytes-at input start size room, ok) refl
+
+-- An entry that can't be read: neither can the header.
+pub header-entry-none : (bs b0 s c : List ℕ) (n k : ℕ) (es : List Entry) (fs : List Field) (ms : List ℕ)
+  → read_magic bs ≡ Some b0 → read_uleb b0 ≡ Some (n, s)
+  → read_entries n 0 n s ≡ and_then (read_entries n (length fs) (n - k) c) (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+  → k < n → read_entry n (length fs) c ≡ None → read_header bs ≡ None
+header-entry-none bs b0 s c n k es fs ms m u h lt none =
+    let left : n - k ≡ suc (n - suc k) = omega (lt) in
+    header-none bs b0 s n m u (entries-none (read_entries n 0 n s) n (n - suc k) es fs ms c (rw left at h) none)
+
+pub header-count-none : (bs b0 s : List ℕ) (n k : ℕ) (w : Types) (ms c c1 : List ℕ)
+  → read_magic bs ≡ Some b0 → read_uleb b0 ≡ Some (n, s) → read_entries n 0 n s ≡ Some ((w.entries, w.fields, ms), c)
+  → functions w.entries ms ≡ true → read_uleb c ≡ Some (k, c1) → read_types n k c1 ≡ None → read_header bs ≡ None
+header-count-none bs b0 s n k w ms c c1 m u e f v none = rw (m, u, e, f, v, none) refl
+
+-- One more entry.
+pub entries-more : (whole : Read Table) (count k k' : ℕ) (es es' : List Entry) (fs fs' : List Field) (ms ms' c s c1 : List ℕ) (z : ℤ) (a : Added)
+  → whole ≡ and_then (read_entries count (length fs) (count - k) c) (λ r. Some ((es ++ r.0.0, fs ++ r.0.1, ms ++ r.0.2), r.1))
+  → k < count → k' ≡ suc k → read_sleb c ≡ Some (z, s) → read_code z count (length fs) s ≡ Some (a, c1)
+  → es' ≡ es ++ (a.0 ∷ []) → fs' ≡ fs ++ a.1 → ms' ≡ ms ++ a.2
+  → whole ≡ and_then (read_entries count (length fs') (count - k') c1) (λ r. Some ((es' ++ r.0.0, fs' ++ r.0.1, ms' ++ r.0.2), r.1))
+entries-more whole count k k' es es' fs fs' ms ms' c s c1 z a h lt kk code more e f m =
+    let left : count - k ≡ suc (count - suc k) = omega (lt) in
+    rw (kk, e, f, m) (entries-step whole count (count - suc k) es fs ms c c1 a (rw left at h) (entry-code count (length fs) c s z code ∙ more))
+
+pub low-first : (k previous id : ℕ) → k ≤ 0 → low_id k previous ≤ id
+low-first zero previous id h = omega
+low-first (suc k) previous id h = absurd (omega (h))
+
+pub low-next : (k previous id : ℕ) → previous < id → low_id k previous ≤ id
+low-next zero previous id h = omega
+low-next (suc k) previous id h = h
+
+pub order-first : (k : ℕ) (last name : List ℕ) → k ≤ 0 → in_order (last_name k last) name ≡ true
+order-first zero last name h = refl
+order-first (suc k) last name h = absurd (omega (h))
+
+pub order-next : (k : ℕ) (last name : List ℕ) (b : Bool) → 0 < k → before last name ≡ b → in_order (last_name k last) name ≡ b
+order-next zero last name b h e = absurd (omega (h))
+order-next (suc k) last name b h e = e

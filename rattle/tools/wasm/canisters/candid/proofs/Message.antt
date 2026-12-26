@@ -1,0 +1,423 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The specification of a message (`specs/Message.antt`): more fuel never changes what it says, an option without an end
+-- has no value for what isn't `null`, and examples that compute.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, inl, inr, length, refl, true, ℕ, ◌+◌,
+    ◌≡◌, ◌∷◌, ◌⊎◌, eqb, ltb
+from RattleIntegers.Integer use negsuc, pos
+from std.Path use ap, sym, ◌∙◌
+from Rattle.candid.specs use field_at, shape
+from Rattle.candid.specs.Message use Fit, Holds, Read, Tree, Trees, and_then, find_id, fit, fit_args, fit_case, fit_field, fit_fields, fit_items,
+    fit_opt, fit_shape, fit_then, missing, optional, provided, read_args, read_byte, read_fields, read_header, read_items, read_message, read_shape,
+    read_uleb, read_value, received, tree_at
+from Rattle.candid.types use Entry, Error, Field, Shape, Types, Value, Values, «Type»
+
+-- ---- More fuel
+
+-- `a` is `b`, or nothing yet.
+abbrev pub Within : {A : Type 0} → Option A → Option A → Type 0
+Within a b = (a ≡ None) ⊎ (a ≡ b)
+
+then-within : {A B : Type 0} (a a' : Option A) (f f' : A → Option B) → Within a a' → ((x : A) → Within (f x) (f' x))
+  → Within (and_then a f) (and_then a' f')
+then-within None a' f f' h g = inl refl
+then-within (Some x) a' f f' (inl q) g = absurd (cc q)
+then-within (Some x) a' f f' (inr q) g = rw (← q) (g x)
+
+provided-within : {A : Type 0} (t : Bool) (a a' : Option A) → Within a a' → Within (provided t a) (provided t a')
+provided-within true a a' h = h
+provided-within false a a' h = inl refl
+
+items-within : (r r' : List ℕ → Read Tree) → ((bs : List ℕ) → Within (r bs) (r' bs)) → (count : ℕ) (bs : List ℕ)
+  → Within (read_items r count bs) (read_items r' count bs)
+items-within r r' h zero bs = inr refl
+items-within r r' h (suc count) bs =
+    then-within (r bs) (r' bs) _ _ (h bs) (λ v.
+      then-within (read_items r count v.1) (read_items r' count v.1) _ _ (items-within r r' h count v.1) (λ vs. inr refl))
+
+fields-within : (r r' : «Type» → List ℕ → Read Tree) → ((t : «Type») (bs : List ℕ) → Within (r t bs) (r' t bs))
+  → (types : Types) (first k left : ℕ) (bs : List ℕ) → Within (read_fields r types first k left bs) (read_fields r' types first k left bs)
+fields-within r r' h types first k zero bs = inr refl
+fields-within r r' h types first k (suc left) bs = go (λ b. fields-within r r' h types first (suc k) left b) (field_at types first k)
+  where
+    go : ((b : List ℕ) → Within (read_fields r types first (suc k) left b) (read_fields r' types first (suc k) left b)) → (o : Result Field Error) → Within {A = Trees × List ℕ}
+      (elim o [ Err _ ↦ None | Ok f ↦ and_then (r f.ty bs) (λ v. and_then (read_fields r types first (suc k) left v.1) (λ vs.
+        Some (Trees.More v.0 vs.0, vs.1))) ])
+      (elim o [ Err _ ↦ None | Ok f ↦ and_then (r' f.ty bs) (λ v. and_then (read_fields r' types first (suc k) left v.1) (λ vs.
+        Some (Trees.More v.0 vs.0, vs.1))) ])
+    go ih (Err e) = inl refl
+    go ih (Ok f) =
+        then-within (r f.ty bs) (r' f.ty bs) _ _ (h f.ty bs) (λ v.
+          then-within (read_fields r types first (suc k) left v.1) (read_fields r' types first (suc k) left v.1) _ _
+            (ih v.1) (λ vs. inr refl))
+
+shape-within : (r r' : «Type» → List ℕ → Read Tree) → ((t : «Type») (bs : List ℕ) → Within (r t bs) (r' t bs))
+  → (types : Types) (s : Result Shape Error) (bs : List ℕ) → Within (read_shape r types s bs) (read_shape r' types s bs)
+shape-within r r' h types (Err e) bs = inl refl
+shape-within r r' h types (Ok (Shape.Primitive t)) bs = inr refl
+shape-within r r' h types (Ok (Shape.Foreign kind)) bs = inr refl
+shape-within r r' h types (Ok (Shape.Opt inner)) bs =
+    then-within (read_byte bs) (read_byte bs) _ _ (inr refl) (λ flag. go (eqb flag.0 0) flag)
+  where
+    go : (z : Bool) (flag : ℕ × List ℕ) → Within {A = Tree × List ℕ}
+      (cond z (Some (Tree.Absent, flag.1)) (provided (eqb flag.0 1) (and_then (r inner flag.1) (λ v. Some (Tree.Present v.0, v.1)))))
+      (cond z (Some (Tree.Absent, flag.1)) (provided (eqb flag.0 1) (and_then (r' inner flag.1) (λ v. Some (Tree.Present v.0, v.1)))))
+    go true flag = inr refl
+    go false flag = provided-within (eqb flag.0 1) _ _
+      (then-within (r inner flag.1) (r' inner flag.1) _ _ (h inner flag.1) (λ v. inr refl))
+shape-within r r' h types (Ok (Shape.Vec inner)) bs =
+    then-within (read_uleb bs) (read_uleb bs) _ _ (inr refl) (λ n.
+      then-within (read_items (r inner) n.0 n.1) (read_items (r' inner) n.0 n.1) _ _ (items-within (r inner) (r' inner) (h inner) n.0 n.1)
+        (λ vs. inr refl))
+shape-within r r' h types (Ok (Shape.Record first count)) bs =
+    then-within (read_fields r types first 0 count bs) (read_fields r' types first 0 count bs) _ _
+      (fields-within r r' h types first 0 count bs) (λ vs. inr refl)
+shape-within r r' h types (Ok (Shape.Variant first count)) bs =
+    then-within (read_uleb bs) (read_uleb bs) _ _ (inr refl) (λ case.
+      provided-within (ltb case.0 count) _ _ (go case (field_at types first case.0)))
+  where
+    go : (case : ℕ × List ℕ) (o : Result Field Error) → Within {A = Tree × List ℕ}
+      (elim o [ Err _ ↦ None | Ok f ↦ and_then (r f.ty case.1) (λ v. Some (Tree.Variant case.0 v.0, v.1)) ])
+      (elim o [ Err _ ↦ None | Ok f ↦ and_then (r' f.ty case.1) (λ v. Some (Tree.Variant case.0 v.0, v.1)) ])
+    go case (Err e) = inl refl
+    go case (Ok f) = then-within (r f.ty case.1) (r' f.ty case.1) _ _ (h f.ty case.1) (λ v. inr refl)
+
+value-within : (fuel more : ℕ) (types : Types) (t : «Type») (bs : List ℕ)
+  → Within (read_value fuel types t bs) (read_value (fuel + more) types t bs)
+value-within zero more types t bs = inl refl
+value-within (suc fuel) more types t bs =
+    let e : suc fuel + more ≡ suc (fuel + more) = omega in
+    rw e (shape-within (λ u. read_value fuel types u) (λ u. read_value (fuel + more) types u) (value-within fuel more types) types
+      (shape types t) bs)
+
+args-within : (fuel more : ℕ) (types : Types) (ts : List «Type») (bs : List ℕ)
+  → Within (read_args fuel types ts bs) (read_args (fuel + more) types ts bs)
+args-within fuel more types [] bs = inr refl
+args-within fuel more types (t ∷ ts) bs =
+    then-within (read_value fuel types t bs) (read_value (fuel + more) types t bs) _ _ (value-within fuel more types t bs) (λ v.
+      then-within (read_args fuel types ts v.1) (read_args (fuel + more) types ts v.1) _ _ (args-within fuel more types ts v.1)
+        (λ vs. inr refl))
+
+-- `a` is `b`, or not settled yet.
+abbrev pub Settles : {A : Type 0} → Fit A → Fit A → Type 0
+Settles a b = (a ≡ Fit.Undefined) ⊎ (a ≡ b)
+
+then-settles : {A B : Type 0} (a a' : Fit A) (f f' : A → Fit B) → Settles a a' → ((x : A) → Settles (f x) (f' x))
+  → Settles (fit_then a f) (fit_then a' f')
+then-settles Fit.Undefined a' f f' h g = inl refl
+then-settles Fit.Misfit a' f f' (inl q) g = absurd (cc q)
+then-settles Fit.Misfit a' f f' (inr q) g = rw (← q) (inr refl)
+then-settles (Fit.Fits x) a' f f' (inl q) g = absurd (cc q)
+then-settles (Fit.Fits x) a' f f' (inr q) g = rw (← q) (g x)
+
+optional-settles : (a a' : Fit Tree) → Settles a a' → Settles (optional a) (optional a')
+optional-settles a a' (inl q) = inl (ap optional q)
+optional-settles a a' (inr q) = inr (ap optional q)
+
+-- `c` and `c'` are the outcomes one level down.
+abbrev Below : («Type» → «Type» → Tree → Fit Tree) → («Type» → «Type» → Tree → Fit Tree) → Type 0
+Below c c' = (t u : «Type») (v : Tree) → Settles (c t u v) (c' t u v)
+
+items-settle : (c c' : Tree → Fit Tree) → ((v : Tree) → Settles (c v) (c' v)) → (vs : Trees) → Settles (fit_items c vs) (fit_items c' vs)
+items-settle c c' h Trees.End = inr refl
+items-settle c c' h (Trees.More v vs) =
+    then-settles (c v) (c' v) _ _ (h v) (λ w. then-settles (fit_items c vs) (fit_items c' vs) _ _ (items-settle c c' h vs) (λ ws. inr refl))
+
+field-settles : (c c' : «Type» → «Type» → Tree → Fit Tree) → Below c c' → (sent types : Types) (have n : ℕ) (vs : Trees) (f : Field)
+  → Settles (fit_field c sent types have n vs f) (fit_field c' sent types have n vs f)
+field-settles c c' h sent types have n vs f = go (find_id sent have 0 n f.id)
+  where
+    third : (g : Field) (o : Option Tree) → Settles
+      (elim o [ None ↦ Fit.Undefined | Some v ↦ c g.ty f.ty v ]) (elim o [ None ↦ Fit.Undefined | Some v ↦ c' g.ty f.ty v ])
+    third g None = inl refl
+    third g (Some v) = h g.ty f.ty v
+
+    second : (j : ℕ) (o : Result Field Error) → Settles
+      (elim o [ Err _ ↦ Fit.Undefined | Ok g ↦ elim (tree_at vs j) [ None ↦ Fit.Undefined | Some v ↦ c g.ty f.ty v ] ])
+      (elim o [ Err _ ↦ Fit.Undefined | Ok g ↦ elim (tree_at vs j) [ None ↦ Fit.Undefined | Some v ↦ c' g.ty f.ty v ] ])
+    second j (Err e) = inl refl
+    second j (Ok g) = third g (tree_at vs j)
+
+    go : (o : Option ℕ) → Settles
+      (elim o [ None ↦ missing (shape types f.ty) | Some j ↦ elim (field_at sent have j) [ Err _ ↦ Fit.Undefined
+        | Ok g ↦ elim (tree_at vs j) [ None ↦ Fit.Undefined | Some v ↦ c g.ty f.ty v ] ] ])
+      (elim o [ None ↦ missing (shape types f.ty) | Some j ↦ elim (field_at sent have j) [ Err _ ↦ Fit.Undefined
+        | Ok g ↦ elim (tree_at vs j) [ None ↦ Fit.Undefined | Some v ↦ c' g.ty f.ty v ] ] ])
+    go None = inr refl
+    go (Some j) = second j (field_at sent have j)
+
+fields-settle : (c c' : «Type» → «Type» → Tree → Fit Tree) → Below c c' → (sent types : Types) (have n : ℕ) (vs : Trees)
+  (first k left : ℕ) → Settles (fit_fields c sent types have n vs first k left) (fit_fields c' sent types have n vs first k left)
+fields-settle c c' h sent types have n vs first k zero = inr refl
+fields-settle c c' h sent types have n vs first k (suc left) =
+    go (fields-settle c c' h sent types have n vs first (suc k) left) (field_at types first k)
+  where
+    go : Settles (fit_fields c sent types have n vs first (suc k) left) (fit_fields c' sent types have n vs first (suc k) left) → (o : Result Field Error) → Settles
+      (elim o [ Err _ ↦ Fit.Undefined | Ok f ↦ fit_then (fit_field c sent types have n vs f) (λ w.
+        fit_then (fit_fields c sent types have n vs first (suc k) left) (λ ws. Fit.Fits (Trees.More w ws))) ])
+      (elim o [ Err _ ↦ Fit.Undefined | Ok f ↦ fit_then (fit_field c' sent types have n vs f) (λ w.
+        fit_then (fit_fields c' sent types have n vs first (suc k) left) (λ ws. Fit.Fits (Trees.More w ws))) ])
+    go ih (Err e) = inl refl
+    go ih (Ok f) =
+        then-settles (fit_field c sent types have n vs f) (fit_field c' sent types have n vs f) _ _
+          (field-settles c c' h sent types have n vs f) (λ w.
+            then-settles (fit_fields c sent types have n vs first (suc k) left) (fit_fields c' sent types have n vs first (suc k) left) _ _
+              ih (λ ws. inr refl))
+
+case-settles : (c c' : «Type» → «Type» → Tree → Fit Tree) → Below c c' → (sent types : Types) (have first count case : ℕ) (v : Tree)
+  → Settles (fit_case c sent types have first count case v) (fit_case c' sent types have first count case v)
+case-settles c c' h sent types have first count case v = go (field_at sent have case)
+  where
+    third : (g : Field) (k : ℕ) (o : Result Field Error) → Settles
+      (elim o [ Err _ ↦ Fit.Undefined | Ok f ↦ fit_then (c g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w)) ])
+      (elim o [ Err _ ↦ Fit.Undefined | Ok f ↦ fit_then (c' g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w)) ])
+    third g k (Err e) = inl refl
+    third g k (Ok f) = then-settles (c g.ty f.ty v) (c' g.ty f.ty v) _ _ (h g.ty f.ty v) (λ w. inr refl)
+
+    second : (g : Field) (o : Option ℕ) → Settles
+      (elim o [ None ↦ Fit.Misfit | Some k ↦ elim (field_at types first k) [ Err _ ↦ Fit.Undefined
+        | Ok f ↦ fit_then (c g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w)) ] ])
+      (elim o [ None ↦ Fit.Misfit | Some k ↦ elim (field_at types first k) [ Err _ ↦ Fit.Undefined
+        | Ok f ↦ fit_then (c' g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w)) ] ])
+    second g None = inr refl
+    second g (Some k) = third g k (field_at types first k)
+
+    go : (o : Result Field Error) → Settles
+      (elim o [ Err _ ↦ Fit.Undefined | Ok g ↦ elim (find_id types first 0 count g.id) [ None ↦ Fit.Misfit
+        | Some k ↦ elim (field_at types first k) [ Err _ ↦ Fit.Undefined
+          | Ok f ↦ fit_then (c g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w)) ] ] ])
+      (elim o [ Err _ ↦ Fit.Undefined | Ok g ↦ elim (find_id types first 0 count g.id) [ None ↦ Fit.Misfit
+        | Some k ↦ elim (field_at types first k) [ Err _ ↦ Fit.Undefined
+          | Ok f ↦ fit_then (c' g.ty f.ty v) (λ w. Fit.Fits (Tree.Variant k w)) ] ] ])
+    go (Err e) = inl refl
+    go (Ok g) = second g (find_id types first 0 count g.id)
+
+opt-settles : (c c' : «Type» → «Type» → Tree → Fit Tree) → Below c c' → (s : Result Shape Error) (t inner : «Type») (v : Tree)
+  → Settles (fit_opt c s t inner v) (fit_opt c' s t inner v)
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Boolean b) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Nat n) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Int z) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Float p) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Text p) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Principal p) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Variant k w) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Service p) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Vec vs) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Blob p) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Record vs) = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner (Tree.Present w) =
+    optional-settles (c have inner w) (c' have inner w) (h have inner w)
+opt-settles c c' h (Ok (Shape.Opt have)) t inner Tree.Null = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner Tree.Reserved = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner Tree.Absent = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner Tree.Func = inr refl
+opt-settles c c' h (Ok (Shape.Opt have)) t inner Tree.Future = inr refl
+opt-settles c c' h (Ok (Shape.Primitive «Type».Null)) t inner v = inr refl
+opt-settles c c' h (Ok (Shape.Primitive «Type».Bool)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Nat)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Int)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Nat8)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Nat16)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Nat32)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Nat64)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Int8)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Int16)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Int32)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Int64)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Float32)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Float64)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Text)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Reserved)) t inner v = inr refl
+opt-settles c c' h (Ok (Shape.Primitive «Type».Empty)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive «Type».Principal)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Primitive («Type».At i))) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Err e) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Vec a)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Record a n)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Variant a n)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+opt-settles c c' h (Ok (Shape.Foreign a)) t inner v = optional-settles (c t inner v) (c' t inner v) (h t inner v)
+
+one-settles : (c c' : «Type» → «Type» → Tree → Fit Tree) → Below c c' → (sent types : Types) (s : Result Shape Error) (t : «Type»)
+  (w : Result Shape Error) (v : Tree) → Settles (fit_shape c sent types s t w v) (fit_shape c' sent types s t w v)
+one-settles c c' h sent types s t (Err e) v = inr refl
+one-settles c c' h sent types s t (Ok (Shape.Foreign kind)) v = inr refl
+one-settles c c' h sent types s t (Ok (Shape.Opt inner)) v = opt-settles c c' h s t inner v
+one-settles c c' h sent types (Ok (Shape.Vec have)) t (Ok (Shape.Vec want)) (Tree.Vec vs) =
+    then-settles (fit_items (c have want) vs) (fit_items (c' have want) vs) _ _ (items-settle (c have want) (c' have want) (h have want) vs)
+      (λ ws. inr refl)
+one-settles c c' h sent types (Ok (Shape.Record have n)) t (Ok (Shape.Record first count)) (Tree.Record vs) =
+    then-settles (fit_fields c sent types have n vs first 0 count) (fit_fields c' sent types have n vs first 0 count) _ _
+      (fields-settle c c' h sent types have n vs first 0 count) (λ ws. inr refl)
+one-settles c c' h sent types (Ok (Shape.Variant have n)) t (Ok (Shape.Variant first count)) (Tree.Variant case v) =
+    case-settles c c' h sent types have first count case v
+one-settles c c' h sent types s t w v = inr refl
+
+fit-settles : (fuel more : ℕ) (sent types : Types) (t u : «Type») (v : Tree)
+  → Settles (fit fuel sent types t u v) (fit (fuel + more) sent types t u v)
+fit-settles zero more sent types t u v = inl refl
+fit-settles (suc fuel) more sent types t u v =
+    let e : suc fuel + more ≡ suc (fuel + more) = omega in
+    rw e (one-settles (λ a b w. fit fuel sent types a b w) (λ a b w. fit (fuel + more) sent types a b w) (fit-settles fuel more sent types)
+      sent types (shape sent t) t (shape types u) v)
+
+args-settle : (fuel more : ℕ) (sent types : Types) (ts : List «Type») (vs : Trees) (us : List «Type»)
+  → Settles (fit_args fuel sent types ts vs us) (fit_args (fuel + more) sent types ts vs us)
+args-settle fuel more sent types ts vs [] = inr refl
+args-settle fuel more sent types (t ∷ ts) (Trees.More v vs) (u ∷ us) =
+    then-settles (fit fuel sent types t u v) (fit (fuel + more) sent types t u v) _ _ (fit-settles fuel more sent types t u v) (λ w.
+      then-settles (fit_args fuel sent types ts vs us) (fit_args (fuel + more) sent types ts vs us) _ _
+        (args-settle fuel more sent types ts vs us) (λ ws. inr refl))
+args-settle fuel more sent types [] vs (u ∷ us) =
+    then-settles (missing (shape types u)) (missing (shape types u)) _ _ (inr refl) (λ w.
+      then-settles (fit_args fuel sent types [] Trees.End us) (fit_args (fuel + more) sent types [] Trees.End us) _ _
+        (args-settle fuel more sent types [] Trees.End us) (λ ws. inr refl))
+args-settle fuel more sent types (t ∷ ts) Trees.End (u ∷ us) =
+    then-settles (missing (shape types u)) (missing (shape types u)) _ _ (inr refl) (λ w.
+      then-settles (fit_args fuel sent types [] Trees.End us) (fit_args (fuel + more) sent types [] Trees.End us) _ _
+        (args-settle fuel more sent types [] Trees.End us) (λ ws. inr refl))
+
+message-within : (fuel more : ℕ) (bs : List ℕ) → Within (read_message fuel bs) (read_message (fuel + more) bs)
+message-within fuel more bs =
+    then-within (read_header bs) (read_header bs) _ _ (inr refl) (λ h.
+      then-within (read_args fuel h.0.0 h.0.1 h.1) (read_args (fuel + more) h.0.0 h.0.1 h.1) _ _
+        (args-within fuel more h.0.0 h.0.1 h.1) (λ vs. inr refl))
+
+settled : (a b : Fit Trees) → Settles a b
+  → Within {A = Trees} (elim a [ Fit.Fits ws ↦ Some ws | _ ↦ None ]) (elim b [ Fit.Fits ws ↦ Some ws | _ ↦ None ])
+settled a b (inl q) = inl (ap (λ o. elim o [ Fit.Fits ws ↦ Some ws | _ ↦ None ]) q)
+settled a b (inr q) = inr (ap (λ o. elim o [ Fit.Fits ws ↦ Some ws | _ ↦ None ]) q)
+
+received-within : (fuel more : ℕ) (bs : List ℕ) (types : Types) (expected : List «Type»)
+  → Within (received fuel bs types expected) (received (fuel + more) bs types expected)
+received-within fuel more bs types expected =
+    then-within (read_message fuel bs) (read_message (fuel + more) bs) _ _ (message-within fuel more bs) (λ m.
+      settled (fit_args fuel m.0 types m.1 m.2 expected) (fit_args (fuel + more) m.0 types m.1 m.2 expected)
+        (args-settle fuel more m.0 types m.1 m.2 expected))
+
+-- What a message gives, it gives with any more fuel.
+pub received-more : (fuel more : ℕ) (bs : List ℕ) (types : Types) (expected : List «Type») (ws : Trees)
+  → received fuel bs types expected ≡ Some ws → received (fuel + more) bs types expected ≡ Some ws
+received-more fuel more bs types expected ws h = elim (received-within fuel more bs types expected) [
+    inl q ↦ absurd (cc (q, h))
+  | inr q ↦ sym q ∙ h
+  ]
+
+-- An option without an end, `type T = opt T`, and a `nat` sent for it: no fuel is enough.
+abbrev endless : Types
+endless = record { entries = [ Entry.Opt («Type».At 0) ]; fields = [] }
+
+pub endless-undefined : (fuel : ℕ) (sent : Types) (n : ℕ) → fit fuel sent endless «Type».Nat («Type».At 0) (Tree.Nat n) ≡ Fit.Undefined
+endless-undefined zero sent n = refl
+endless-undefined (suc fuel) sent n = ap optional (endless-undefined fuel sent n)
+
+-- ---- Examples, each computed by the checker
+
+-- A record of a blob, an `opt text` and an `int`, as the decoder gives it: its last node holds the tree.
+-- Node 3 holds -5, and not -6.
+abbrev sample : Values
+sample = record {
+  nodes = [ Value.Blob 0 2, Value.Text 2 1, Value.Present 1, Value.Int (negsuc 4), Value.Record 0 3 ];
+  items = [ 0, 2, 3 ];
+  bytes = [ 7, 8, 97 ];
+}
+
+abbrev sample-tree : Tree
+sample-tree = Tree.Record (Trees.More (Tree.Blob [ 7, 8 ])
+  (Trees.More (Tree.Present (Tree.Text [ 97 ])) (Trees.More (Tree.Int (negsuc 4)) Trees.End)))
+
+example-holds : Holds sample 4 sample-tree
+example-holds =
+    (0, 3, refl, (0, refl, (0, 2, refl, refl), (2, refl, (1, refl, (2, 1, refl, refl)), (3, refl, refl, refl))))
+
+example-holds-not : Holds sample 3 (Tree.Int (negsuc 5)) → ⊥
+example-holds-not h = absurd (cc h)
+
+-- A text, and a `nat8` that isn't expected.
+example-extra-argument : received 8 [ 68, 73, 68, 76, 0, 2, 113, 123, 3, 65, 100, 97, 42 ]
+    (record { entries = []; fields = [] }) [ «Type».Text ] ≡ Some (Trees.More (Tree.Text [ 65, 100, 97 ]) Trees.End)
+example-extra-argument = refl
+
+-- Another table: the record comes first, a service's type is unused. Of the record's fields, 0 isn't expected, 1 is a `nat`
+-- for an `int`, and 7, an `opt`, is missing.
+example-other-table : received 8 [ 68, 73, 68, 76, 3, 108, 2, 0, 126, 1, 125, 105, 1, 1, 97, 2, 106, 0, 0, 0, 1, 0, 1, 5 ]
+    (record { entries = [ Entry.Opt «Type».Text, Entry.Record 0 2 ]; fields = [ record { id = 1; ty = «Type».Int }, record { id = 7; ty = «Type».At 0 } ] }) [ «Type».At 1 ] ≡ Some (Trees.More (Tree.Record (Trees.More (Tree.Int (pos 5)) (Trees.More Tree.Absent Trees.End))) Trees.End)
+example-other-table = refl
+
+-- An empty list of `nat` is a blob where one is expected, and a list where `vec nat` is; one of a single `nat` is no blob.
+example-empty-blob : received 8 [ 68, 73, 68, 76, 1, 109, 125, 2, 0, 0, 0, 0 ]
+    (record { entries = [ Entry.Vec «Type».Nat8, Entry.Vec «Type».Nat ]; fields = [] }) [ «Type».At 0, «Type».At 1 ]
+      ≡ Some (Trees.More (Tree.Blob []) (Trees.More (Tree.Vec Trees.End) Trees.End))
+example-empty-blob = refl
+
+example-no-blob : received 8 [ 68, 73, 68, 76, 1, 109, 125, 1, 0, 1, 5 ]
+    (record { entries = [ Entry.Vec «Type».Nat8 ]; fields = [] }) [ «Type».At 0 ] ≡ None
+example-no-blob = refl
+
+-- A blob where an `opt blob` is expected.
+example-opt-blob : received 8 [ 68, 73, 68, 76, 1, 109, 123, 1, 0, 2, 7, 8 ]
+    (record { entries = [ Entry.Vec «Type».Nat8, Entry.Opt («Type».At 0) ]; fields = [] }) [ «Type».At 1 ]
+      ≡ Some (Trees.More (Tree.Present (Tree.Blob [ 7, 8 ])) Trees.End)
+example-opt-blob = refl
+
+-- A text where an `opt text` is expected.
+example-plain-as-opt : received 8 [ 68, 73, 68, 76, 0, 1, 113, 1, 97 ]
+    (record { entries = [ Entry.Opt «Type».Text ]; fields = [] }) [ «Type».At 0 ] ≡ Some (Trees.More (Tree.Present (Tree.Text [ 97 ])) Trees.End)
+example-plain-as-opt = refl
+
+-- And a `nat`, which becomes `null`.
+example-misfit-as-null : received 8 [ 68, 73, 68, 76, 0, 1, 125, 5 ]
+    (record { entries = [ Entry.Opt «Type».Text ]; fields = [] }) [ «Type».At 0 ] ≡ Some (Trees.More Tree.Absent Trees.End)
+example-misfit-as-null = refl
+
+-- The number 5 in three bytes, and -1 in two.
+example-long-number : received 8 [ 68, 73, 68, 76, 0, 2, 125, 124, 133, 128, 0, 255, 127 ]
+    (record { entries = []; fields = [] }) [ «Type».Nat, «Type».Int ] ≡ Some (Trees.More (Tree.Nat 5) (Trees.More (Tree.Int (negsuc 0)) Trees.End))
+example-long-number = refl
+
+-- Case 0 of the message's variant is case 1 of the expected one.
+example-other-case : received 8 [ 68, 73, 68, 76, 1, 107, 1, 5, 125, 1, 0, 0, 9 ]
+    (record { entries = [ Entry.Variant 0 2 ]; fields = [ record { id = 3; ty = «Type».Null }, record { id = 5; ty = «Type».Nat } ] }) [ «Type».At 0 ] ≡ Some (Trees.More (Tree.Variant 1 (Tree.Nat 9)) Trees.End)
+example-other-case = refl
+
+-- A service where a principal is expected.
+example-service-as-principal : received 8 [ 68, 73, 68, 76, 1, 105, 0, 1, 0, 1, 2, 10, 11 ]
+    (record { entries = []; fields = [] }) [ «Type».Principal ] ≡ Some (Trees.More (Tree.Principal [ 10, 11 ]) Trees.End)
+example-service-as-principal = refl
+
+-- A service whose method isn't a function, but an `opt nat`: refused, though nothing expects it.
+example-service-method : received 8 [ 68, 73, 68, 76, 2, 105, 1, 1, 97, 1, 110, 125, 1, 113, 1, 97 ]
+    (record { entries = []; fields = [] }) [ «Type».Text ] ≡ None
+example-service-method = refl
+
+-- Nor may it be a service.
+example-service-of-service : received 8 [ 68, 73, 68, 76, 1, 105, 1, 1, 97, 0, 1, 113, 1, 97 ]
+    (record { entries = []; fields = [] }) [ «Type».Text ] ≡ None
+example-service-of-service = refl
+
+-- A record with one id twice.
+example-equal-ids : received 8 [ 68, 73, 68, 76, 1, 108, 2, 1, 125, 1, 125, 1, 113, 1, 97 ]
+    (record { entries = []; fields = [] }) [ «Type».Text ] ≡ None
+example-equal-ids = refl
+
+-- A byte after the last argument.
+example-bytes-after : received 8 [ 68, 73, 68, 76, 0, 1, 113, 1, 97, 0 ]
+    (record { entries = []; fields = [] }) [ «Type».Text ] ≡ None
+example-bytes-after = refl
+
+-- A `bool` of 2 in an argument that isn't expected.
+example-bad-extra : received 8 [ 68, 73, 68, 76, 0, 2, 113, 126, 1, 97, 2 ]
+    (record { entries = []; fields = [] }) [ «Type».Text ] ≡ None
+example-bad-extra = refl
+
+-- The least `int` of one byte.
+example-sign : received 8 [ 68, 73, 68, 76, 0, 1, 124, 64 ]
+    (record { entries = []; fields = [] }) [ «Type».Int ] ≡ Some (Trees.More (Tree.Int (negsuc 63)) Trees.End)
+example-sign = refl
+
+-- A record without fields, where a `nat` field is expected.
+example-missing-nat : received 8 [ 68, 73, 68, 76, 1, 108, 0, 1, 0 ]
+    (record { entries = [ Entry.Record 0 1 ]; fields = [ record { id = 0; ty = «Type».Nat } ] }) [ «Type».At 0 ] ≡ None
+example-missing-nat = refl

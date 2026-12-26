@@ -1,0 +1,29 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: a request for 2^50 bytes gives an error, and the vector then still
+//! works. Gives 37.
+
+use alloc::vec::Vec;
+use bump::PerThread;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+fn main() -> u8 {
+    let mut status = 37;
+    let mut v: Vec<u8> = Vec::new();
+    v.push(1);
+    if v.try_reserve(1 << 50).is_ok() {
+        status += 1;
+    }
+    let mut i = 0;
+    while i < 100 {
+        v.push(i as u8);
+        i += 1;
+    }
+    if v.len() != 101 || v[0] != 1 || v[1] != 0 || v[100] != 99 {
+        status += 2;
+    }
+    status
+}

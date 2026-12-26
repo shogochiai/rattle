@@ -1,0 +1,240 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Signed numbers of 1, 2, 4 and 8 bytes: their low bytes, and the sign extension that reads them back.
+
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, inl, inr, ltb, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, []
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleGenerated.Prelude use bit_and, bit_or
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from Rattle.candid.specs use fits, le
+from Rattle.candid.specs.Message use signed_of
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.candid.specs.Lemmas.Leb use or-add
+
+pub mod-pos : (n : ℕ) → modulo (pos n) (2 ^ 64) ≡ n % 2 ^ 64
+mod-pos n = omega
+
+pub mod-neg : (n : ℕ) → n < 2 ^ 64 → modulo (negsuc n) (2 ^ 64) ≡ 18446744073709551615 - n
+mod-neg n h = omega (h)
+
+pub signed-pos : (n : ℕ) → n < 2 ^ 63 → signed 64 n ≡ pos n
+signed-pos n h = grind (h)
+
+pub signed-neg : (n v : ℕ) → n < 2 ^ 63 → v ≡ 18446744073709551615 - n → signed 64 v ≡ negsuc n
+signed-neg n v h e = grind (h, e)
+
+-- The low bytes of a number of 64 bits are those of its remainder.
+pub le-low1 : (x : ℕ) → le 1 (x % 256) ≡ le 1 x
+le-low1 x = let a : x % 256 % 256 ≡ x % 256 = omega in rw a refl
+
+pub le-low2 : (x : ℕ) → le 2 (x % 65536) ≡ le 2 x
+le-low2 x =
+    let a : x % 65536 % 256 ≡ x % 256 = omega in
+    let b : x % 65536 / 256 % 256 ≡ x / 256 % 256 = omega in
+    rw (a, b) refl
+
+pub le-low4 : (x : ℕ) → le 4 (x % 4294967296) ≡ le 4 x
+le-low4 x =
+    let a : x % 4294967296 % 256 ≡ x % 256 = omega in
+    let b : x % 4294967296 / 256 % 256 ≡ x / 256 % 256 = omega in
+    let c : x % 4294967296 / 256 / 256 % 256 ≡ x / 256 / 256 % 256 = omega in
+    let d : x % 4294967296 / 256 / 256 / 256 % 256 ≡ x / 256 / 256 / 256 % 256 = omega in
+    rw (a, b, c, d) refl
+
+pub le-low8 : (x : ℕ) → x < 2 ^ 64 → le 8 (x % 2 ^ 64) ≡ le 8 x
+le-low8 x h = let a : x % 2 ^ 64 ≡ x = omega (h) in rw a refl
+
+-- A number of 8 bits read back: its sign bit set, the bits above it are filled in.
+pub sext8 : (z : ℤ) → fits 7 z ≡ true
+  → ((x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 8 → bit_and (x / 2 ^ 7) 1 ≡ 1
+      → signed 64 (bit_or x ((18446744073709551615 * 2 ^ 8) % 2 ^ 64)) ≡ z)
+    × ((x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 8 → (bit_and (x / 2 ^ 7) 1 ≡ 1 → ⊥) → signed 64 x ≡ z)
+sext8 (pos n) h =
+    let lt : n < 2 ^ 7 = grind (h) in
+    let m = mod-pos n in
+    ( λ x e b. let x0 : x / 2 ^ 7 ≡ 0 = omega (e, lt, m) in absurd (grind (b, x0)),
+      λ x e nb. let xe : x ≡ n = omega (e, lt, m) in rw xe (signed-pos n (omega (lt))) )
+sext8 (negsuc n) h =
+    let lt : n < 2 ^ 7 = grind (h) in
+    let m = mod-neg n (omega (lt)) in
+    ( λ x e b.
+        let xe : x ≡ 2 ^ 8 - 1 - n = omega (e, lt, m) in
+        let mm : (18446744073709551615 * 2 ^ 8) % 2 ^ 64 ≡ 72057594037927935 * 2 ^ 8 = omega in
+        let o = or-add 8 x 72057594037927935 (omega (xe, lt)) in
+        let s : x + 72057594037927935 * 2 ^ 8 ≡ 18446744073709551615 - n = omega (xe, lt) in
+        let v : bit_or x ((18446744073709551615 * 2 ^ 8) % 2 ^ 64) ≡ 18446744073709551615 - n = rw mm (o ∙ s) in
+        signed-neg n (bit_or x ((18446744073709551615 * 2 ^ 8) % 2 ^ 64)) (omega (lt)) v,
+      λ x e nb.
+        let x1 : x / 2 ^ 7 ≡ 1 = omega (e, lt, m) in
+        absurd (nb (grind (x1))) )
+
+-- A number of 16 bits read back: its sign bit set, the bits above it are filled in.
+pub sext16 : (z : ℤ) → fits 15 z ≡ true
+  → ((x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 16 → bit_and (x / 2 ^ 15) 1 ≡ 1
+      → signed 64 (bit_or x ((18446744073709551615 * 2 ^ 16) % 2 ^ 64)) ≡ z)
+    × ((x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 16 → (bit_and (x / 2 ^ 15) 1 ≡ 1 → ⊥) → signed 64 x ≡ z)
+sext16 (pos n) h =
+    let lt : n < 2 ^ 15 = grind (h) in
+    let m = mod-pos n in
+    ( λ x e b. let x0 : x / 2 ^ 15 ≡ 0 = omega (e, lt, m) in absurd (grind (b, x0)),
+      λ x e nb. let xe : x ≡ n = omega (e, lt, m) in rw xe (signed-pos n (omega (lt))) )
+sext16 (negsuc n) h =
+    let lt : n < 2 ^ 15 = grind (h) in
+    let m = mod-neg n (omega (lt)) in
+    ( λ x e b.
+        let xe : x ≡ 2 ^ 16 - 1 - n = omega (e, lt, m) in
+        let mm : (18446744073709551615 * 2 ^ 16) % 2 ^ 64 ≡ 281474976710655 * 2 ^ 16 = omega in
+        let o = or-add 16 x 281474976710655 (omega (xe, lt)) in
+        let s : x + 281474976710655 * 2 ^ 16 ≡ 18446744073709551615 - n = omega (xe, lt) in
+        let v : bit_or x ((18446744073709551615 * 2 ^ 16) % 2 ^ 64) ≡ 18446744073709551615 - n = rw mm (o ∙ s) in
+        signed-neg n (bit_or x ((18446744073709551615 * 2 ^ 16) % 2 ^ 64)) (omega (lt)) v,
+      λ x e nb.
+        let x1 : x / 2 ^ 15 ≡ 1 = omega (e, lt, m) in
+        absurd (nb (grind (x1))) )
+
+-- A number of 32 bits read back: its sign bit set, the bits above it are filled in.
+pub sext32 : (z : ℤ) → fits 31 z ≡ true
+  → ((x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 32 → bit_and (x / 2 ^ 31) 1 ≡ 1
+      → signed 64 (bit_or x ((18446744073709551615 * 2 ^ 32) % 2 ^ 64)) ≡ z)
+    × ((x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 32 → (bit_and (x / 2 ^ 31) 1 ≡ 1 → ⊥) → signed 64 x ≡ z)
+sext32 (pos n) h =
+    let lt : n < 2 ^ 31 = grind (h) in
+    let m = mod-pos n in
+    ( λ x e b. let x0 : x / 2 ^ 31 ≡ 0 = omega (e, lt, m) in absurd (grind (b, x0)),
+      λ x e nb. let xe : x ≡ n = omega (e, lt, m) in rw xe (signed-pos n (omega (lt))) )
+sext32 (negsuc n) h =
+    let lt : n < 2 ^ 31 = grind (h) in
+    let m = mod-neg n (omega (lt)) in
+    ( λ x e b.
+        let xe : x ≡ 2 ^ 32 - 1 - n = omega (e, lt, m) in
+        let mm : (18446744073709551615 * 2 ^ 32) % 2 ^ 64 ≡ 4294967295 * 2 ^ 32 = omega in
+        let o = or-add 32 x 4294967295 (omega (xe, lt)) in
+        let s : x + 4294967295 * 2 ^ 32 ≡ 18446744073709551615 - n = omega (xe, lt) in
+        let v : bit_or x ((18446744073709551615 * 2 ^ 32) % 2 ^ 64) ≡ 18446744073709551615 - n = rw mm (o ∙ s) in
+        signed-neg n (bit_or x ((18446744073709551615 * 2 ^ 32) % 2 ^ 64)) (omega (lt)) v,
+      λ x e nb.
+        let x1 : x / 2 ^ 31 ≡ 1 = omega (e, lt, m) in
+        absurd (nb (grind (x1))) )
+
+-- One of 64 bits needs no extension.
+pub sext64 : (z : ℤ) → fits 63 z ≡ true → (x : ℕ) → x ≡ modulo z (2 ^ 64) % 2 ^ 64 → signed 64 x ≡ z
+sext64 (pos n) h x e =
+    let lt : n < 2 ^ 63 = grind (h) in
+    let xe : x ≡ n = omega (e, lt, mod-pos n) in
+    rw xe (signed-pos n lt)
+sext64 (negsuc n) h x e =
+    let lt : n < 2 ^ 63 = grind (h) in
+    signed-neg n x lt (omega (e, lt, mod-neg n (omega (lt))))
+
+pub back8 : (x : ℕ) → x < 2 ^ 8 → (fits 7 (signed_of 1 x) ≡ true) × (x ≡ modulo (signed_of 1 x) (2 ^ 64) % 2 ^ 8)
+back8 x h = elim (below x) [
+    inl t ↦
+      let lt : x < 2 ^ 7 = (ltb-eq-true_iff x (2 ^ 7)).0 t in
+      let e : signed_of 1 x ≡ pos x = rw t refl in
+      rw e ((ltb-eq-true_iff x (2 ^ 7)).1 lt, omega (lt))
+  | inr f ↦
+      let ge : 2 ^ 7 ≤ x = (ltb-eq-false_iff x (2 ^ 7)).0 f in
+      let e : signed_of 1 x ≡ negsuc (2 ^ 8 - 1 - x) = rw f refl in
+      rw e ((ltb-eq-true_iff (2 ^ 8 - 1 - x) (2 ^ 7)).1 (omega (ge, h)), omega (ge, h))
+  ]
+  where
+    below : (x : ℕ) → (ltb x (2 ^ 7) ≡ true) ⊎ (ltb x (2 ^ 7) ≡ false)
+    below x = grind
+
+pub back16 : (x : ℕ) → x < 2 ^ 16 → (fits 15 (signed_of 2 x) ≡ true) × (x ≡ modulo (signed_of 2 x) (2 ^ 64) % 2 ^ 16)
+back16 x h = elim (below x) [
+    inl t ↦
+      let lt : x < 2 ^ 15 = (ltb-eq-true_iff x (2 ^ 15)).0 t in
+      let e : signed_of 2 x ≡ pos x = rw t refl in
+      rw e ((ltb-eq-true_iff x (2 ^ 15)).1 lt, omega (lt))
+  | inr f ↦
+      let ge : 2 ^ 15 ≤ x = (ltb-eq-false_iff x (2 ^ 15)).0 f in
+      let e : signed_of 2 x ≡ negsuc (2 ^ 16 - 1 - x) = rw f refl in
+      rw e ((ltb-eq-true_iff (2 ^ 16 - 1 - x) (2 ^ 15)).1 (omega (ge, h)), omega (ge, h))
+  ]
+  where
+    below : (x : ℕ) → (ltb x (2 ^ 15) ≡ true) ⊎ (ltb x (2 ^ 15) ≡ false)
+    below x = grind
+
+pub back32 : (x : ℕ) → x < 2 ^ 32 → (fits 31 (signed_of 4 x) ≡ true) × (x ≡ modulo (signed_of 4 x) (2 ^ 64) % 2 ^ 32)
+back32 x h = elim (below x) [
+    inl t ↦
+      let lt : x < 2 ^ 31 = (ltb-eq-true_iff x (2 ^ 31)).0 t in
+      let e : signed_of 4 x ≡ pos x = rw t refl in
+      rw e ((ltb-eq-true_iff x (2 ^ 31)).1 lt, omega (lt))
+  | inr f ↦
+      let ge : 2 ^ 31 ≤ x = (ltb-eq-false_iff x (2 ^ 31)).0 f in
+      let e : signed_of 4 x ≡ negsuc (2 ^ 32 - 1 - x) = rw f refl in
+      rw e ((ltb-eq-true_iff (2 ^ 32 - 1 - x) (2 ^ 31)).1 (omega (ge, h)), omega (ge, h))
+  ]
+  where
+    below : (x : ℕ) → (ltb x (2 ^ 31) ≡ true) ⊎ (ltb x (2 ^ 31) ≡ false)
+    below x = grind
+
+pub back64 : (x : ℕ) → x < 2 ^ 64 → (fits 63 (signed_of 8 x) ≡ true) × (x ≡ modulo (signed_of 8 x) (2 ^ 64) % 2 ^ 64)
+back64 x h = elim (below x) [
+    inl t ↦
+      let lt : x < 2 ^ 63 = (ltb-eq-true_iff x (2 ^ 63)).0 t in
+      let e : signed_of 8 x ≡ pos x = rw t refl in
+      rw e ((ltb-eq-true_iff x (2 ^ 63)).1 lt, omega (lt))
+  | inr f ↦
+      let ge : 2 ^ 63 ≤ x = (ltb-eq-false_iff x (2 ^ 63)).0 f in
+      let e : signed_of 8 x ≡ negsuc (2 ^ 64 - 1 - x) = rw f refl in
+      rw e ((ltb-eq-true_iff (2 ^ 64 - 1 - x) (2 ^ 63)).1 (omega (ge, h)), omega (ge, h))
+  ]
+  where
+    below : (x : ℕ) → (ltb x (2 ^ 63) ≡ true) ⊎ (ltb x (2 ^ 63) ≡ false)
+    below x = grind
+
+-- What `primitive_value` makes of `size` bytes: `v` is `raw` with its sign extended.
+pub extended : (size raw bits v : ℕ) → (size ≡ 1) ⊎ ((size ≡ 2) ⊎ ((size ≡ 4) ⊎ (size ≡ 8))) → raw < 2 ^ (8 * size) → bits ≡ 8 * size
+  → ((bits < 64) × (bit_and (raw / 2 ^ (bits - 1)) 1 ≡ 1) × (v ≡ bit_or raw (18446744073709551615 * 2 ^ bits % 2 ^ 64)))
+    ⊎ (((64 ≤ bits) ⊎ (¬ (bit_and (raw / 2 ^ (bits - 1)) 1 ≡ 1))) × (v ≡ raw))
+  → signed 64 v ≡ signed_of size raw
+extended size raw bits v (inl sz) h e c =
+    let b : bits ≡ 8 = omega (e, sz) in
+    let small : raw < 2 ^ 8 = subst (λ s. raw < 2 ^ (8 * s)) sz h in
+    let back = back8 raw small in
+    let ext = sext8 (signed_of 1 raw) back.0 in
+    rw sz (elim c [
+      inl w ↦ rw w.2 (rw b (ext.0 raw back.1 (subst (λ x. bit_and (raw / 2 ^ (x - 1)) 1 ≡ 1) b w.1)))
+    | inr w ↦ elim w.0 [
+        inl large ↦ absurd (omega (large, b))
+      | inr clear ↦ rw w.1 (ext.1 raw back.1 (λ q. clear (subst (λ x. bit_and (raw / 2 ^ (x - 1)) 1 ≡ 1) (sym b) q)))
+      ]
+    ])
+extended size raw bits v (inr (inl sz)) h e c =
+    let b : bits ≡ 16 = omega (e, sz) in
+    let small : raw < 2 ^ 16 = subst (λ s. raw < 2 ^ (8 * s)) sz h in
+    let back = back16 raw small in
+    let ext = sext16 (signed_of 2 raw) back.0 in
+    rw sz (elim c [
+      inl w ↦ rw w.2 (rw b (ext.0 raw back.1 (subst (λ x. bit_and (raw / 2 ^ (x - 1)) 1 ≡ 1) b w.1)))
+    | inr w ↦ elim w.0 [
+        inl large ↦ absurd (omega (large, b))
+      | inr clear ↦ rw w.1 (ext.1 raw back.1 (λ q. clear (subst (λ x. bit_and (raw / 2 ^ (x - 1)) 1 ≡ 1) (sym b) q)))
+      ]
+    ])
+extended size raw bits v (inr (inr (inl sz))) h e c =
+    let b : bits ≡ 32 = omega (e, sz) in
+    let small : raw < 2 ^ 32 = subst (λ s. raw < 2 ^ (8 * s)) sz h in
+    let back = back32 raw small in
+    let ext = sext32 (signed_of 4 raw) back.0 in
+    rw sz (elim c [
+      inl w ↦ rw w.2 (rw b (ext.0 raw back.1 (subst (λ x. bit_and (raw / 2 ^ (x - 1)) 1 ≡ 1) b w.1)))
+    | inr w ↦ elim w.0 [
+        inl large ↦ absurd (omega (large, b))
+      | inr clear ↦ rw w.1 (ext.1 raw back.1 (λ q. clear (subst (λ x. bit_and (raw / 2 ^ (x - 1)) 1 ≡ 1) (sym b) q)))
+      ]
+    ])
+extended size raw bits v (inr (inr (inr sz))) h e c =
+    let b : bits ≡ 64 = omega (e, sz) in
+    let small : raw < 2 ^ 64 = subst (λ s. raw < 2 ^ (8 * s)) sz h in
+    let back = back64 raw small in
+    rw sz (elim c [
+      inl w ↦ absurd (omega (w.0, b))
+    | inr w ↦ rw w.1 (sext64 (signed_of 8 raw) back.0 raw back.1)
+    ])

@@ -1,0 +1,15 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static LIMIT: u32 = 40;
+static TABLE: [u8; 4] = [1, 2, 3, 4];
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
+fn main() -> u8 {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    let count = COUNT.load(Ordering::SeqCst);
+    (LIMIT as u64 + TABLE[2] as u64 + count) as u8
+}

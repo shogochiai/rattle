@@ -1,0 +1,230 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The page runtime of step 7 (`BRIEF-step-7.md` section 3): what `MapPages` and `UnmapPages` are in a Wasm module.
+//!
+//! Wasm can only grow its memory. So `unmap_pages` puts a range into a pool of free ranges, and `map_pages` takes a
+//! fitting range from the pool before it grows the memory. A request for a multiple of 2 MiB gets an address that
+//! is a multiple of 2 MiB, which is what `heap` asks of a segment.
+//!
+//! The pool is a table of at most 64 free ranges, in address order, that neither overlap nor touch. A range is
+//! clean while every byte of it is still the host's zero; one that was given back is cleared when it is used again.
+//! All state is in one static, so that a trap or a query rolls it back with the memory. The runtime allocates
+//! nothing. Inside it `core::operations::map_pages` is the host's `memory.grow`.
+
+use core::cell::UnsafeCell;
+use core::operations;
+
+const PAGE: usize = 4096;
+const UNIT: usize = 65536;
+const BIG: usize = 2097152;
+const SLOTS: usize = 64;
+/// The largest size asked for. Larger ones are refused, so that no sum below overflows.
+const MOST: usize = 1 << 47;
+
+struct Pool {
+    /// The end of the last range the host gave, or 0 before the first.
+    top: usize,
+    /// The number of free ranges.
+    count: usize,
+    starts: [usize; SLOTS],
+    sizes: [usize; SLOTS],
+    clean: [bool; SLOTS],
+}
+
+struct Shared(UnsafeCell<Pool>);
+
+unsafe impl Sync for Shared {}
+
+static POOL: Shared =
+    Shared(UnsafeCell::new(Pool { top: 0, count: 0, starts: [0; SLOTS], sizes: [0; SLOTS], clean: [false; SLOTS] }));
+
+fn pool() -> *mut Pool {
+    POOL.0.get()
+}
+
+/// `x` rounded up to a multiple of `unit`, a power of two. `x` is below 2^60.
+fn round_up(x: usize, unit: usize) -> usize {
+    (x + (unit - 1)) & !(unit - 1)
+}
+
+/// Gives the start of `size` bytes that are zero, at a multiple of 4,096, and of 2 MiB if `size` rounded up to
+/// 4,096 is a multiple of 2 MiB; or null if the host refuses.
+pub fn map_pages(size: usize) -> *mut u8 {
+    if size > MOST {
+        return 0 as *mut u8;
+    }
+    let need = if size < PAGE { PAGE } else { round_up(size, PAGE) };
+    let align = if need % BIG == 0 { BIG } else { PAGE };
+    let pool = pool();
+    unsafe {
+        if (*pool).top == 0 {
+            let first = operations::map_pages(UNIT);
+            let start = operations::addr(first);
+            if start == 0 {
+                return first;
+            }
+            insert(pool, start, UNIT, true);
+            (*pool).top = start + UNIT;
+        }
+        let found = take(pool, need, align);
+        if found != 0 {
+            return operations::with_addr(0 as *mut u8, found);
+        }
+        // No free range fits. The block comes out of the host's new pages, and out of the last free range if that
+        // one reaches the top. It is cut out before anything is inserted, so that a full table can't drop it.
+        let top = (*pool).top;
+        let count = (*pool).count;
+        let last = count > 0 && (*pool).starts[count - 1] + (*pool).sizes[count - 1] == top;
+        let base = if last { (*pool).starts[count - 1] } else { top };
+        let at = round_up(base, align);
+        // `at + need > top`: else the block would lie in the last range, and `take` would have found it.
+        let ask = round_up(at + need - top, UNIT);
+        let more = operations::map_pages(ask);
+        let start = operations::addr(more);
+        if start == 0 {
+            return more;
+        }
+        (*pool).top = start + ask;
+        if start != top {
+            // Never on Wasm, whose new pages follow the old ones.
+            insert(pool, start, ask, true);
+            let found = take(pool, need, align);
+            return operations::with_addr(0 as *mut u8, found);
+        }
+        let mut low = start;
+        let mut clean = true;
+        if last {
+            low = (*pool).starts[count - 1];
+            clean = (*pool).clean[count - 1];
+            remove(pool, count - 1);
+        }
+        // Only the part of the block in the old range can hold old bytes.
+        if !clean && at < top {
+            core::alloc::write_zeros(operations::with_addr(0 as *mut u8, at), top - at);
+        }
+        insert(pool, low, at - low, clean);
+        insert(pool, at + need, start + ask - at - need, true);
+        operations::with_addr(0 as *mut u8, at)
+    }
+}
+
+/// Gives back `size` bytes from `start`, a run of pages of a mapping. A call that can't be right, with a size of
+/// 0, a start that isn't a multiple of 4,096 or a range that is free already, is ignored.
+pub unsafe fn unmap_pages(start: *mut u8, size: usize) {
+    let start = unsafe { operations::addr(start) };
+    if size == 0 || size > MOST || start % PAGE != 0 || start > MOST {
+        return;
+    }
+    let length = round_up(size, PAGE);
+    let pool = pool();
+    unsafe {
+        let mut i = 0;
+        while i < (*pool).count {
+            if (*pool).starts[i] < start + length && start < (*pool).starts[i] + (*pool).sizes[i] {
+                return;
+            }
+            i += 1;
+        }
+        insert(pool, start, length, false);
+    }
+}
+
+/// Takes `need` bytes at a multiple of `align` from the first free range that has them, clears them if the range
+/// isn't clean, and gives their start; or 0.
+unsafe fn take(pool: *mut Pool, need: usize, align: usize) -> usize {
+    unsafe {
+        let mut i = 0;
+        while i < (*pool).count {
+            let start = (*pool).starts[i];
+            let size = (*pool).sizes[i];
+            let clean = (*pool).clean[i];
+            let at = round_up(start, align);
+            if at + need <= start + size {
+                remove(pool, i);
+                insert(pool, start, at - start, clean);
+                insert(pool, at + need, start + size - at - need, clean);
+                if !clean {
+                    core::alloc::write_zeros(operations::with_addr(0 as *mut u8, at), need);
+                }
+                return at;
+            }
+            i += 1;
+        }
+        0
+    }
+}
+
+/// Removes the free range at `index`.
+unsafe fn remove(pool: *mut Pool, index: usize) {
+    unsafe {
+        let count = (*pool).count;
+        let mut i = index;
+        while i + 1 < count {
+            (*pool).starts[i] = (*pool).starts[i + 1];
+            (*pool).sizes[i] = (*pool).sizes[i + 1];
+            (*pool).clean[i] = (*pool).clean[i + 1];
+            i += 1;
+        }
+        (*pool).count = count - 1;
+    }
+}
+
+/// Adds a free range, merged with the ones it touches. If the table is full, the smallest range is dropped, which
+/// may be this one.
+unsafe fn insert(pool: *mut Pool, start: usize, size: usize, clean: bool) {
+    if size == 0 {
+        return;
+    }
+    unsafe {
+        let mut start = start;
+        let mut size = size;
+        let mut clean = clean;
+        // The first range above this one.
+        let mut i = 0;
+        while i < (*pool).count && (*pool).starts[i] < start {
+            i += 1;
+        }
+        if i > 0 && (*pool).starts[i - 1] + (*pool).sizes[i - 1] == start {
+            i -= 1;
+            start = (*pool).starts[i];
+            size += (*pool).sizes[i];
+            clean = clean && (*pool).clean[i];
+            remove(pool, i);
+        }
+        if i < (*pool).count && start + size == (*pool).starts[i] {
+            size += (*pool).sizes[i];
+            clean = clean && (*pool).clean[i];
+            remove(pool, i);
+        }
+        if (*pool).count == SLOTS {
+            let mut smallest = 0;
+            let mut k = 1;
+            while k < SLOTS {
+                if (*pool).sizes[k] < (*pool).sizes[smallest] {
+                    smallest = k;
+                }
+                k += 1;
+            }
+            if size <= (*pool).sizes[smallest] {
+                return;
+            }
+            remove(pool, smallest);
+            if smallest < i {
+                i -= 1;
+            }
+        }
+        let count = (*pool).count;
+        let mut k = count;
+        while k > i {
+            (*pool).starts[k] = (*pool).starts[k - 1];
+            (*pool).sizes[k] = (*pool).sizes[k - 1];
+            (*pool).clean[k] = (*pool).clean[k - 1];
+            k -= 1;
+        }
+        (*pool).starts[i] = start;
+        (*pool).sizes[i] = size;
+        (*pool).clean[i] = clean;
+        (*pool).count = count + 1;
+    }
+}

@@ -1,0 +1,42 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[derive(Drop)]
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+impl<T> Pair<T> {
+    fn new(a: T, b: T) -> Pair<T> {
+        Pair { a, b }
+    }
+
+    fn flip(self) -> Pair<T> {
+        let Pair { a, b } = self;
+        Pair { a: b, b: a }
+    }
+
+    fn first(&self) -> &T {
+        &self.a
+    }
+}
+
+fn wrap<T>(x: T) -> Option<T> {
+    Some(x)
+}
+
+// Calls `wrap` once with its own parameter and once with `Option<T>`, a term built from it.
+fn nest<T>(x: T) -> Option<Option<T>> {
+    wrap(wrap(x))
+}
+
+fn main() -> u8 {
+    let p = Pair::new(3u8, 4u8).flip();
+    let q = Pair::new(100u64, 200u64).flip();
+    let n = match nest(5u32) {
+        Some(Some(v)) => v,
+        _ => 0,
+    };
+    (*p.first() as u64 * 10 + p.b as u64 + *q.first() / 100 + n as u64) as u8
+}

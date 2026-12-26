@@ -1,0 +1,195 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `buffer` with the library's allocator that reuses memory, `heap::Heap`, in place of `bump` (task T10 of step 6). The
+//! rest is the same as `buffer.rt`, which stays as it is (rule R18):
+//!
+//! Section 9.2 of `SPEC-step-6.md`: a canister whose heap lives for one message. Each query builds vectors on the
+//! heap of `bump` and replies from them. Arguments and replies are raw bytes, and a number is a `u64`, low byte first.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use heap::Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// The generic sort of `canisters/generic.rt`.
+fn sort<T: Ord + Copy>(xs: &mut [T]) {
+    let n = xs.len();
+    let mut i = 1;
+    while i < n {
+        let mut j = i;
+        while j > 0 && xs[j - 1] > xs[j] {
+            xs.swap(j - 1, j);
+            j -= 1;
+        }
+        i += 1;
+    }
+}
+
+/// The argument's bytes, pushed one by one.
+fn collected() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let size = ic0::argument_size();
+    let mut chunk = [0u8; 64];
+    let mut start = 0;
+    while start < size {
+        let count = ic0::argument_part(start, &mut chunk);
+        let mut i = 0;
+        while i < count {
+            bytes.push(chunk[i]);
+            i += 1;
+        }
+        start += count;
+    }
+    bytes
+}
+
+/// The argument as a number.
+fn number() -> u64 {
+    let mut bytes = [0u8; 8];
+    ic0::argument(&mut bytes);
+    ic0::from_le_bytes(&bytes)
+}
+
+/// Replies with `bytes`. If `counted`, the reply starts with the number of instructions that the message has run
+/// so far, as 8 bytes, for `measure.sh`.
+fn answer(bytes: &[u8], counted: bool) {
+    if !counted {
+        ic0::reply(bytes);
+        return;
+    }
+    let count = ic0::le_bytes(ic0::performance_counter(0));
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < 8 {
+        out.push(count[i]);
+        i += 1;
+    }
+    let mut k = 0;
+    while k < bytes.len() {
+        out.push(bytes[k]);
+        k += 1;
+    }
+    ic0::reply(out.as_slice());
+}
+
+/// Replies with the length of `bytes`, then the bytes.
+fn reply_with_length(bytes: &Vec<u8>, counted: bool) {
+    let mut out = Vec::new();
+    let length = ic0::le_bytes(bytes.len() as u64);
+    let mut i = 0;
+    while i < 8 {
+        out.push(length[i]);
+        i += 1;
+    }
+    let mut k = 0;
+    while k < bytes.len() {
+        out.push(bytes[k]);
+        k += 1;
+    }
+    answer(out.as_slice(), counted);
+}
+
+#[unsafe(export_name = "canister_query_collect")]
+pub extern "C" fn collect() {
+    reply_with_length(&collected(), false);
+}
+
+#[unsafe(export_name = "canister_query_reversed")]
+pub extern "C" fn reversed() {
+    let bytes = collected();
+    let mut out = Vec::new();
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        out.push(bytes[i]);
+    }
+    reply_with_length(&out, false);
+}
+
+fn sort_collected(counted: bool) {
+    let mut bytes = collected();
+    sort(bytes.as_mut_slice());
+    reply_with_length(&bytes, counted);
+}
+
+#[unsafe(export_name = "canister_query_sorted")]
+pub extern "C" fn sorted() {
+    sort_collected(false);
+}
+
+fn sum_squares(counted: bool) {
+    let n = number();
+    let mut values: Vec<u64> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        values.push(i * i);
+        i += 1;
+    }
+    let mut sum = 0u64;
+    let mut k = 0;
+    while k < values.len() {
+        sum += values[k];
+        k += 1;
+    }
+    answer(&ic0::le_bytes(sum), counted);
+}
+
+#[unsafe(export_name = "canister_query_squares")]
+pub extern "C" fn squares() {
+    sum_squares(false);
+}
+
+fn sum_boxes(counted: bool) {
+    let n = number();
+    let mut values: Vec<Box<u64>> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        values.push(Box::new(i));
+        i += 1;
+    }
+    let mut sum = 0u64;
+    let mut k = 0;
+    while k < values.len() {
+        sum += *values[k];
+        k += 1;
+    }
+    answer(&ic0::le_bytes(sum), counted);
+}
+
+#[unsafe(export_name = "canister_query_boxes")]
+pub extern "C" fn boxes() {
+    sum_boxes(false);
+}
+
+#[unsafe(export_name = "canister_query_zeros")]
+pub extern "C" fn zeros() {
+    let n = number();
+    let bytes: Vec<u8> = Vec::zeroed(n as usize);
+    let mut sum = 0u64;
+    let mut k = 0;
+    while k < bytes.len() {
+        sum += bytes[k] as u64;
+        k += 1;
+    }
+    ic0::reply(&ic0::le_bytes(sum));
+}
+
+// For `measure.sh` only: the same queries, whose replies start with the instructions of the whole message.
+
+#[unsafe(export_name = "canister_query_sorted_count")]
+pub extern "C" fn sorted_count() {
+    sort_collected(true);
+}
+
+#[unsafe(export_name = "canister_query_squares_count")]
+pub extern "C" fn squares_count() {
+    sum_squares(true);
+}
+
+#[unsafe(export_name = "canister_query_boxes_count")]
+pub extern "C" fn boxes_count() {
+    sum_boxes(true);
+}

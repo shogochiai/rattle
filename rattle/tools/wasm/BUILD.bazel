@@ -1,0 +1,47 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+# The crates that the tool links, for both targets below, so that the crate that is proved is the one that is run.
+DEPS = [
+    "//compiler/backend/abi/ffi/foreign",
+    "//compiler/backend/abi/layout",
+    "//compiler/backend/bodies:mir_library",
+    "//compiler/backend/build:backend",
+    "//compiler/backend/passes/optimize:mir_optimizer",
+    "//compiler/backend/passes/optimize/apply",
+    "//compiler/backend/codegen",
+    "//compiler/base",
+    "//compiler/cli/header:file_header",
+    "//compiler/encoding",
+    "//compiler/lemmas/goals:goal_lemmas",
+    "//compiler/limits",
+    "//compiler/mir",
+    "//compiler/pool",
+    "//library/std",
+    "//tools/wasm/encoder:wasm_encoder",
+]
+
+# The tool. Building it proves nothing, so run it only in a sandbox.
+rattle_binary(
+    name = "mir_to_wasm",
+    const_eval = True,
+    logic = "//compiler:logic",
+    proofs = [],
+    proved = False,
+    deps = DEPS,
+)
+
+# The tool's sources as a proved crate (NOTES-proof-step-0.md). Building it checks that no function of the tool has
+# undefined behaviour and that every call meets its `requires`, those of the compiler's crates included. It is a
+# library because a proved binary gets a verdict, which also checks the proofs of every compiler crate below.
+# `mir_to_wasm_proved.dev` rechecks it in seconds while `src/` is edited. The logic is the compiler's whole one:
+# `backend`, `mir_optimizer` and `apply` are made in it, and a proof can't mix two.
+rattle_library(
+    name = "mir_to_wasm_proved",
+    const_eval = True,
+    logic = "//compiler:logic",
+    root = "src/main.rt",
+    deps = DEPS,
+)

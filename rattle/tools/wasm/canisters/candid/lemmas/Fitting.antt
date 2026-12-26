@@ -1,0 +1,693 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Reading and fitting go together: the parts of a list or a record that are read, fitted and held so far, one step
+-- further each time.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, ltb, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Decide use dec_lt
+from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use get_elem?, length, length-append, length-set, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.specs use Grows, Increasing, Known, field_at, node_at, shape
+from Rattle.candid.specs.Lemmas.Header use some-inj
+from Rattle.candid.specs.Lemmas.Holding use all-grow, all-one, held-size, holds-grows, joined, joined-end, joined-one, list-holds, one, record-holds, size, size-one
+from Rattle.candid.specs.Lemmas.Leb use none-or-some
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from Rattle.candid.specs.Lemmas.Tables use get-lt, get-set-other, get-set-same, grows-refl
+from Rattle.candid.specs.Message use Fit, Gives, Holds, HoldsAll, Read, Tree, Trees, and_then, find_id, fit_field, fit_fields, fit_items, fit_opt, fit_then, optional, limit, missing, read_fields, read_items, Stands, soft, tree_at
+from Rattle.candid.types use Error, Field, Shape, Types, Value, Values, «Type»
+
+-- ---- `Gives`
+
+pub gives-ok : (q : Result ℕ Error) (n : ℕ) (r : Read Tree) (c : Tree → Fit Tree) (values : Values) (rest : List ℕ)
+  → Gives q r c values rest → q ≡ Ok n → (v : Tree) × (w : Tree) × (r ≡ Some (v, rest)) × (c v ≡ Fit.Fits w) × Holds values n w
+gives-ok q n r c values rest g h = subst (λ q. Gives q r c values rest) h g
+
+abbrev pub Fails : Error → Read Tree → (Tree → Fit Tree) → Type 0
+Fails e r c = (r ≡ None) ⊎ ((limit e ≡ true) ⊎ ((soft e ≡ true) × (v : Tree) × (after : List ℕ) × (r ≡ Some (v, after))
+  × (c v ≡ Fit.Misfit)))
+
+pub gives-err : (q : Result ℕ Error) (e : Error) (r : Read Tree) (c : Tree → Fit Tree) (values : Values) (rest : List ℕ)
+  → Gives q r c values rest → q ≡ Err e → Fails e r c
+gives-err q e r c values rest g h = subst (λ q. Gives q r c values rest) h g
+
+pub stands-ok : (q : Result ℕ Error) (n : ℕ) (o : Fit Tree) (values : Values) → Stands q o values → q ≡ Ok n
+  → (w : Tree) × (o ≡ Fit.Fits w) × Holds values n w
+stands-ok q n o values g h = subst (λ q. Stands q o values) h g
+
+pub stands-err : (q : Result ℕ Error) (e : Error) (o : Fit Tree) (values : Values) → Stands q o values → q ≡ Err e
+  → ((soft e ≡ true) × (o ≡ Fit.Misfit)) ⊎ (o ≡ Fit.Undefined)
+stands-err q e o values g h = subst (λ q. Stands q o values) h g
+
+-- A `soft` error where no value fits.
+pub misfits : (e : Error) (r : Read Tree) (c : Tree → Fit Tree) → soft e ≡ true → ((v : Tree) → c v ≡ Fit.Misfit) → Fails e r c
+misfits e r c s h = elim (none-or-some r) [ inl none ↦ inl none | inr some ↦ inr (inr (s, some.0.0, some.0.1, some.1, h some.0.0)) ]
+
+-- The same in a larger value, which fits as its part does.
+pub gives-map : (q : Result ℕ Error) (r : Read Tree) (c c1 : Tree → Fit Tree) (values : Values) (rest : List ℕ) (g : Tree → Tree)
+  → Gives q r c values rest → ((v : Tree) → c1 (g v) ≡ c v) → Gives q (and_then r (λ v. Some (g v.0, v.1))) c1 values rest
+gives-map (Ok n) r c c1 values rest g m same = (g m.0, m.1, rw m.2 refl, same m.0 ∙ m.3, m.4)
+gives-map (Err e) r c c1 values rest g (inl none) same = inl (rw none refl)
+gives-map (Err e) r c c1 values rest g (inr (inl far)) same = inr (inl far)
+gives-map (Err e) r c c1 values rest g (inr (inr m)) same = inr (inr (m.0, g m.1, m.2, rw m.3 refl, same m.1 ∙ m.4))
+
+pub gives-as : (q : Result ℕ Error) (r : Read Tree) (c c1 : Tree → Fit Tree) (values : Values) (rest : List ℕ)
+  → Gives q r c values rest → ((v : Tree) → c1 v ≡ c v) → Gives q r c1 values rest
+gives-as (Ok n) r c c1 values rest m same = (m.0, m.1, m.2, same m.0 ∙ m.3, m.4)
+gives-as (Err e) r c c1 values rest (inl none) same = inl none
+gives-as (Err e) r c c1 values rest (inr (inl far)) same = inr (inl far)
+gives-as (Err e) r c c1 values rest (inr (inr m)) same = inr (inr (m.0, m.1, m.2, m.3, same m.1 ∙ m.4))
+
+-- A value that is neither `null`, `reserved` nor an option, at an `opt`.
+pub plain-opt : (c : «Type» → «Type» → Tree → Fit Tree) (s : Shape) (t inner : «Type») (v : Tree)
+  → ((x : «Type») → s ≡ Shape.Opt x → ⊥) → (s ≡ Shape.Primitive «Type».Null → ⊥) → (s ≡ Shape.Primitive «Type».Reserved → ⊥)
+  → fit_opt c (Ok s) t inner v ≡ optional (c t inner v)
+plain-opt c (Shape.Opt x) t inner v a b d = absurd (a x refl)
+plain-opt c (Shape.Vec x) t inner v a b d = refl
+plain-opt c (Shape.Record x y) t inner v a b d = refl
+plain-opt c (Shape.Variant x y) t inner v a b d = refl
+plain-opt c (Shape.Foreign x) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Null) t inner v a b d = absurd (b refl)
+plain-opt c (Shape.Primitive «Type».Reserved) t inner v a b d = absurd (d refl)
+plain-opt c (Shape.Primitive «Type».Bool) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Nat) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Int) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Nat8) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Nat16) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Nat32) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Nat64) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Int8) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Int16) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Int32) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Int64) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Float32) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Float64) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Text) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Empty) t inner v a b d = refl
+plain-opt c (Shape.Primitive «Type».Principal) t inner v a b d = refl
+plain-opt c (Shape.Primitive («Type».At i)) t inner v a b d = refl
+
+-- What may not be missing.
+pub plain-missing : (s : Shape) → ((x : «Type») → s ≡ Shape.Opt x → ⊥) → (s ≡ Shape.Primitive «Type».Null → ⊥)
+  → (s ≡ Shape.Primitive «Type».Reserved → ⊥) → missing (Ok s) ≡ Fit.Misfit
+plain-missing (Shape.Opt x) a b d = absurd (a x refl)
+plain-missing (Shape.Vec x) a b d = refl
+plain-missing (Shape.Record x y) a b d = refl
+plain-missing (Shape.Variant x y) a b d = refl
+plain-missing (Shape.Foreign x) a b d = refl
+plain-missing (Shape.Primitive «Type».Null) a b d = absurd (b refl)
+plain-missing (Shape.Primitive «Type».Reserved) a b d = absurd (d refl)
+plain-missing (Shape.Primitive «Type».Bool) a b d = refl
+plain-missing (Shape.Primitive «Type».Nat) a b d = refl
+plain-missing (Shape.Primitive «Type».Int) a b d = refl
+plain-missing (Shape.Primitive «Type».Nat8) a b d = refl
+plain-missing (Shape.Primitive «Type».Nat16) a b d = refl
+plain-missing (Shape.Primitive «Type».Nat32) a b d = refl
+plain-missing (Shape.Primitive «Type».Nat64) a b d = refl
+plain-missing (Shape.Primitive «Type».Int8) a b d = refl
+plain-missing (Shape.Primitive «Type».Int16) a b d = refl
+plain-missing (Shape.Primitive «Type».Int32) a b d = refl
+plain-missing (Shape.Primitive «Type».Int64) a b d = refl
+plain-missing (Shape.Primitive «Type».Float32) a b d = refl
+plain-missing (Shape.Primitive «Type».Float64) a b d = refl
+plain-missing (Shape.Primitive «Type».Text) a b d = refl
+plain-missing (Shape.Primitive «Type».Empty) a b d = refl
+plain-missing (Shape.Primitive «Type».Principal) a b d = refl
+plain-missing (Shape.Primitive («Type».At i)) a b d = refl
+
+pub field-cases : (o : Result Field Error) → ((e : Error) × (o ≡ Err e)) ⊎ ((f : Field) × (o ≡ Ok f))
+field-cases (Err e) = inl (e, refl)
+field-cases (Ok f) = inr (f, refl)
+
+pub find-err : (t : Types) (first k n id : ℕ) (e : Error) → field_at t first k ≡ Err e → find_id t first k (suc n) id ≡ None
+find-err t first k n id e a = rw a refl
+
+pub ok-inj : {A : Type 0} (a b : A) → ◌≡◌ {A = Result A Error} (Ok a) (Ok b) → a ≡ b
+ok-inj a b h = some-inj a b (ap (λ o. elim o [ Ok x ↦ Some x | Err _ ↦ None ]) h)
+
+-- ---- The items of a list
+
+-- The list or the record whose first parts are `pre`, and the others `o`.
+abbrev pub whole_of : (Trees → Tree) → Trees → Read Trees → Read Tree
+whole_of make pre o = and_then o (λ q. Some (make (joined pre q.0), q.1))
+
+whole-step : (make : Trees → Tree) (pre : Trees) (v : Tree) (o : Read Trees)
+  → whole_of make pre (and_then o (λ vs. Some (Trees.More v vs.0, vs.1))) ≡ whole_of make (joined pre (one v)) o
+whole-step make pre v None = refl
+whole-step make pre v (Some q) = rw (joined-one pre v q.0) refl
+
+-- Items are read, and `left` are left at `now`: `pre` as they were sent, `ws` as they fit, held by `items`.
+abbrev pub Items : Read Tree → (List ℕ → Read Tree) → (Tree → Fit Tree) → ℕ → List ℕ → Values → List ℕ → Type 0
+Items whole r c left now values items =
+    (pre : Trees) × (ws : Trees) × (whole ≡ whole_of Tree.Vec pre (read_items r left now)) × (fit_items c pre ≡ Fit.Fits ws)
+    × HoldsAll values items ws
+
+vec-step : (r : List ℕ → Read Tree) (left : ℕ) (now next : List ℕ) (pre : Trees) (v : Tree) → r now ≡ Some (v, next)
+  → whole_of Tree.Vec pre (read_items r (suc left) now) ≡ whole_of Tree.Vec (joined pre (one v)) (read_items r left next)
+vec-step r left now next pre v h = rw h (whole-step Tree.Vec pre v (read_items r left next))
+
+pub fits-inj : {A : Type 0} (a b : A) → Fit.Fits a ≡ Fit.Fits b → a ≡ b
+fits-inj a b h = some-inj a b (ap (λ o. elim o [ Fit.Fits x ↦ Some x | Fit.Misfit ↦ None | Fit.Undefined ↦ None ]) h)
+
+-- Where both parts fit, each does.
+pub then-fits : {A B : Type 0} (o : Fit A) (f : A → Fit B) (b : B) → fit_then o f ≡ Fit.Fits b → (a : A) × (o ≡ Fit.Fits a) × (f a ≡ Fit.Fits b)
+then-fits (Fit.Fits a) f b h = (a, refl, h)
+then-fits Fit.Misfit f b h = absurd (cc h)
+then-fits Fit.Undefined f b h = absurd (cc h)
+
+pub fit-one : (c : Tree → Fit Tree) (pre ws : Trees) (v w : Tree) → fit_items c pre ≡ Fit.Fits ws → c v ≡ Fit.Fits w
+  → fit_items c (joined pre (one v)) ≡ Fit.Fits (joined ws (one w))
+fit-one c Trees.End ws v w h g = let e : Trees.End ≡ ws = fits-inj Trees.End ws h in rw (g, ← e) refl
+fit-one c (Trees.More x pre) ws v w h g =
+    let a = then-fits (c x) _ ws h in
+    let b = then-fits (fit_items c pre) _ ws a.2 in
+    let e : Trees.More a.0 b.0 ≡ ws = fits-inj (Trees.More a.0 b.0) ws b.2 in
+    rw (a.1, fit-one c pre b.0 v w b.1 g, ← e) refl
+
+fit-stops : (c : Tree → Fit Tree) (pre ws : Trees) (v : Tree) (vs : Trees) → fit_items c pre ≡ Fit.Fits ws → c v ≡ Fit.Misfit
+  → fit_items c (joined pre (Trees.More v vs)) ≡ Fit.Misfit
+fit-stops c Trees.End ws v vs h g = rw g refl
+fit-stops c (Trees.More x pre) ws v vs h g =
+    let a = then-fits (c x) _ ws h in
+    let b = then-fits (fit_items c pre) _ ws a.2 in
+    rw (a.1, fit-stops c pre b.0 v vs b.1 g) refl
+
+pub items-next : (whole : Read Tree) (r : List ℕ → Read Tree) (c : Tree → Fit Tree) (left : ℕ) (now next : List ℕ)
+  (a b : Values) (items : List ℕ) (n : ℕ) → Items whole r c (suc left) now a items → Grows a b
+  → (v : Tree) × (w : Tree) × (r now ≡ Some (v, next)) × (c v ≡ Fit.Fits w) × Holds b n w
+  → Items whole r c left next b (items ++ (n ∷ []))
+items-next whole r c left now next a b items n i g m =
+    (joined i.0 (one m.0), joined i.1 (one m.1), i.2 ∙ vec-step r left now next i.0 m.0 m.2, fit-one c i.0 i.1 m.0 m.1 i.3 m.3,
+     all-one b items i.1 n m.1 (all-grow a b items i.1 g i.4) m.4)
+
+-- What a list is as the receiver gets it: `g` of its items, once each fits.
+abbrev pub ListFit : (Tree → Fit Tree) → (Tree → Fit Tree) → (Trees → Fit Tree) → Type 0
+ListFit fitted c g = (vs : Trees) → fitted (Tree.Vec vs) ≡ fit_then (fit_items c vs) g
+
+pub items-fail : (whole : Read Tree) (r : List ℕ → Read Tree) (c fitted : Tree → Fit Tree) (g : Trees → Fit Tree) (left : ℕ) (now : List ℕ)
+  (values : Values) (items : List ℕ) (e : Error) → Items whole r c (suc left) now values items → ListFit fitted c g → Fails e (r now) c
+  → Fails e whole fitted
+items-fail whole r c fitted g left now values items e i lf (inl none) = inl (i.2 ∙ rw none refl)
+items-fail whole r c fitted g left now values items e i lf (inr (inl far)) = inr (inl far)
+items-fail whole r c fitted g left now values items e i lf (inr (inr m)) =
+    let s = i.2 ∙ vec-step r left now m.2 i.0 m.1 m.3 in
+    elim (none-or-some (read_items r left m.2)) [
+      inl none ↦ inl (s ∙ rw none refl)
+    | inr some ↦ inr (inr (m.0, Tree.Vec (joined (joined i.0 (one m.1)) some.0.0), some.0.1, s ∙ rw some.1 refl,
+        lf (joined (joined i.0 (one m.1)) some.0.0)
+        ∙ rw (joined-one i.0 m.1 some.0.0, fit-stops c i.0 i.1 m.1 some.0.0 i.3 m.4) refl))
+    ]
+
+-- `g` keeps these items as a list.
+pub items-end : (whole : Read Tree) (r : List ℕ → Read Tree) (c fitted : Tree → Fit Tree) (g : Trees → Fit Tree) (now : List ℕ) (a b : Values)
+  (items : List ℕ) (node : ℕ) → Items whole r c 0 now a items → ListFit fitted c g
+  → ((pre ws : Trees) → fit_items c pre ≡ Fit.Fits ws → size ws ≡ length items → g ws ≡ Fit.Fits (Tree.Vec ws)) → Grows a b
+  → node_at b node ≡ Some (Value.List (length a.items) (length items)) → b.items ≡ a.items ++ items
+  → Gives (Ok node) whole fitted b now
+items-end whole r c fitted kept now a b items node i lf l g n e =
+    (Tree.Vec i.0, Tree.Vec i.1, i.2 ∙ rw (joined-end i.0) refl, lf i.0 ∙ rw i.3 (l i.0 i.1 i.3 (held-size a items i.1 i.4)),
+     list-holds b node a.items items i.1 n e (all-grow a b items i.1 g i.4))
+
+-- ---- The place of an id among the fields
+
+-- The first `k` fields from `first` on are in the table.
+abbrev pub There : Types → ℕ → ℕ → Type 0
+There t first k = (j : ℕ) → j < k → (g : Field) × (field_at t first j ≡ Ok g)
+
+if-none : (b : Bool) (k : ℕ) (o : Option ℕ) → cond b (Some k) o ≡ None → (b ≡ false) × (o ≡ None)
+if-none true k o h = absurd (cc h)
+if-none false k o h = (refl, h)
+
+-- One field further.
+find-one : (t : Types) (first n k id : ℕ) (g : Field) → find_id t first k n id ≡ None
+  → ((j : ℕ) → j < n → (g : Field) × (field_at t first (k + j) ≡ Ok g)) → field_at t first (k + n) ≡ Ok g
+  → find_id t first k (suc n) id ≡ cond (eqb g.id id) (Some (k + n)) None
+find-one t first zero k id g h there a = let e : k + 0 ≡ k = omega in let b = rw e at a in rw (b, e) refl
+find-one t first (suc n) k id g h there a =
+    let e : k + 0 ≡ k = omega in
+    let s : k + suc n ≡ suc k + n = omega in
+    let f = there 0 (omega) in
+    let fk = rw e at f.1 in
+    let p = if-none (eqb f.0.id id) k (find_id t first (suc k) n id) (rw fk at h) in
+    let more = find-one t first n (suc k) id g p.1
+      (λ j lt. let q : k + suc j ≡ suc k + j = omega in let x = there (suc j) (omega (lt)) in (x.0, rw q at x.1)) (rw s at a) in
+    rw (fk, p.0, s) more
+
+pub find-sound : (t : Types) (first n k id j : ℕ) → find_id t first k n id ≡ Some j
+  → (k ≤ j) × (j < k + n) × (g : Field) × (field_at t first j ≡ Ok g) × (g.id ≡ id)
+find-sound t first zero k id j h = absurd (cc h)
+find-sound t first (suc n) k id j h = go (find-sound t first n (suc k) id j) (field_at t first k) refl
+  where
+    go : (find_id t first (suc k) n id ≡ Some j
+        → (suc k ≤ j) × (j < suc k + n) × (g : Field) × (field_at t first j ≡ Ok g) × (g.id ≡ id))
+      → (o : Result Field Error) → field_at t first k ≡ o → (k ≤ j) × (j < k + suc n) × (g : Field) × (field_at t first j ≡ Ok g) × (g.id ≡ id)
+    go ih (Err e) a = absurd (cc (rw a at h))
+    go ih (Ok g) a = elim (bool-cases (eqb g.id id)) [
+        inl y ↦
+          let e : k ≡ j = some-inj k j (rw (a, y) at h) in
+          (omega (e), omega (e), g, rw (← e) a, (eqb-eq-true_iff g.id id).0 y)
+      | inr nq ↦ let r = ih (rw (a, nq) at h) in (omega (r.0), omega (r.1), r.2, r.3, r.4)
+      ]
+
+find-keep : (t : Types) (first n m k id j : ℕ) → n ≤ m → find_id t first k n id ≡ Some j → find_id t first k m id ≡ Some j
+find-keep t first zero m k id j le h = absurd (cc h)
+find-keep t first (suc n) zero k id j le h = absurd (omega (le))
+find-keep t first (suc n) (suc m) k id j le h = go (find-keep t first n m (suc k) id j (omega (le))) (field_at t first k) refl
+  where
+    go : (find_id t first (suc k) n id ≡ Some j → find_id t first (suc k) m id ≡ Some j)
+      → (o : Result Field Error) → field_at t first k ≡ o → find_id t first k (suc m) id ≡ Some j
+    go ih (Err e) a = absurd (cc (rw a at h))
+    go ih (Ok g) a = elim (bool-cases (eqb g.id id)) [
+        inl y ↦ rw (a, y) (rw (a, y) at h)
+      | inr nq ↦ rw (a, nq) (ih (rw (a, nq) at h))
+      ]
+
+-- No field has an id that isn't found.
+find-out : (t : Types) (first n k id : ℕ) → find_id t first k n id ≡ None
+  → ((j : ℕ) → j < n → (g : Field) × (field_at t first (k + j) ≡ Ok g))
+  → (j : ℕ) (g : Field) → j < n → field_at t first (k + j) ≡ Ok g → eqb g.id id ≡ false
+find-out t first zero k id h there j g lt a = absurd (omega (lt))
+find-out t first (suc n) k id h there zero g lt a =
+    let f = there 0 (omega) in
+    let same : f.0 ≡ g = ok-inj f.0 g (sym f.1 ∙ a) in
+    let e : k + 0 ≡ k = omega in
+    rw (← same) (if-none (eqb f.0.id id) k (find_id t first (suc k) n id) (rw (rw e at f.1) at h)).0
+find-out t first (suc n) k id h there (suc j) g lt a =
+    let f = there 0 (omega) in
+    let e : k + 0 ≡ k = omega in
+    let s : k + suc j ≡ suc k + j = omega in
+    find-out t first n (suc k) id (if-none (eqb f.0.id id) k (find_id t first (suc k) n id) (rw (rw e at f.1) at h)).1
+      (λ i lt. let q : k + suc i ≡ suc k + i = omega in let x = there (suc i) (omega (lt)) in (x.0, rw q at x.1)) j g (omega (lt)) (rw s at a)
+
+from-zero : (t : Types) (first k : ℕ) → There t first k → (j : ℕ) → j < k → (g : Field) × (field_at t first (0 + j) ≡ Ok g)
+from-zero t first k there j lt = let z : 0 + j ≡ j = omega in rw z (there j lt)
+
+-- The same from the first field on.
+place-one : (t : Types) (first k id : ℕ) (g : Field) → find_id t first 0 k id ≡ None → There t first k → field_at t first k ≡ Ok g
+  → find_id t first 0 (suc k) id ≡ cond (eqb g.id id) (Some k) None
+place-one t first k id g h there a =
+    let z : 0 + k ≡ k = omega in
+    rw z at (find-one t first k 0 id g h (from-zero t first k there) (rw z a))
+
+pub place-out : (t : Types) (first k id : ℕ) → find_id t first 0 k id ≡ None → There t first k
+  → (j : ℕ) (g : Field) → j < k → field_at t first j ≡ Ok g → eqb g.id id ≡ false
+place-out t first k id h there j g lt a = let z : 0 + j ≡ j = omega in find-out t first k 0 id h (from-zero t first k there) j g lt (rw z a)
+
+-- ---- What is read for each expected field
+
+pub tree-last : (a : Trees) (v : Tree) (b : Trees) → tree_at (joined a (Trees.More v b)) (size a) ≡ Some v
+tree-last Trees.End v b = refl
+tree-last (Trees.More x a) v b = tree-last a v b
+
+pub tree-keep : (a b : Trees) (j : ℕ) (v : Tree) → tree_at a j ≡ Some v → tree_at (joined a b) j ≡ Some v
+tree-keep Trees.End b j v h = absurd (cc h)
+tree-keep (Trees.More x a) b zero v h = h
+tree-keep (Trees.More x a) b (suc j) v h = tree-keep a b j v h
+
+-- The slot of the expected field `f`, after `k` fields that were sent: still empty, or a node that holds the value sent.
+abbrev pub Slot : («Type» → «Type» → Tree → Fit Tree) → Types → (have k : ℕ) → Trees → Values → List ℕ → ℕ → Field → Type 0
+Slot c W have k pre values slots i f =
+    ((find_id W have 0 k f.id ≡ None) × (get_elem? slots i ≡ Some 18446744073709551615))
+    ⊎ ((j : ℕ) × (g : Field) × (v : Tree) × (w : Tree) × (s : ℕ) × (find_id W have 0 k f.id ≡ Some j) × (field_at W have j ≡ Ok g)
+      × (tree_at pre j ≡ Some v) × (c g.ty f.ty v ≡ Fit.Fits w) × (get_elem? slots i ≡ Some s) × (s < 18446744073709551615)
+      × Holds values s w)
+
+abbrev pub Slots : («Type» → «Type» → Tree → Fit Tree) → (W T : Types) → (have first count k : ℕ) → Trees → Values → List ℕ → Type 0
+Slots c W T have first count k pre values slots =
+    (length slots ≡ count)
+    × ((i : ℕ) (f : Field) → i < count → field_at T first i ≡ Ok f → Slot c W have k pre values slots i f)
+
+-- A field with another id leaves the slot.
+slot-pass : (c : «Type» → «Type» → Tree → Fit Tree) (W : Types) (have k : ℕ) (pre : Trees) (a b : Values) (old new : List ℕ) (i : ℕ)
+  (f g : Field) (v : Tree) → Slot c W have k pre a old i f → There W have k → field_at W have k ≡ Ok g → eqb g.id f.id ≡ false
+  → Grows a b → get_elem? new i ≡ get_elem? old i → Slot c W have (suc k) (joined pre (one v)) b new i f
+slot-pass c W have k pre a b old new i f g v (inl s) there at nq gr same =
+    inl (place-one W have k f.id g s.0 there at ∙ rw nq refl, same ∙ s.1)
+slot-pass c W have k pre a b old new i f g v (inr s) there at nq gr same =
+    inr (s.0, s.1, s.2, s.3, s.4, find-keep W have k (suc k) 0 f.id s.0 (omega) s.5, s.6, tree-keep pre (one v) s.0 s.2 s.7, s.8,
+      same ∙ s.9, s.10, holds-grows a b s.4 s.3 gr s.11)
+
+-- With rising ids, one id is in one place.
+one-place : (t : Types) (first count i j : ℕ) (a b : Field) → Increasing t first count → i < count → j < count
+  → field_at t first i ≡ Ok a → field_at t first j ≡ Ok b → a.id ≡ b.id → i ≡ j
+one-place t first count i j a b inc li lj fa fb e = elim (dec_lt i j) [
+    yes p ↦ absurd (omega (inc i j a b p lj fa fb, e))
+  | no p ↦ elim (dec_lt j i) [
+        yes q ↦ absurd (omega (inc j i b a q li fb fa, e))
+      | no q ↦ omega (p, q)
+      ]
+  ]
+
+-- What was found among the first `k` fields has another id than the field after them.
+not-before : (t : Types) (first count k j id : ℕ) (g : Field) → Increasing t first count → k < count → field_at t first k ≡ Ok g
+  → find_id t first 0 k id ≡ Some j → id < g.id
+not-before t first count k j id g inc lt a h =
+    let s = find-sound t first k 0 id j h in
+    omega (inc j k s.2 g (omega (s.1)) lt s.3 a, s.4)
+
+pub slots-set : (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types) (have have_count first count k x n : ℕ) (pre : Trees)
+  (a b : Values) (slots : List ℕ) (g f : Field) (v w : Tree) → Slots c W T have first count k pre a slots
+  → Increasing W have have_count → Increasing T first count → There W have k → k < have_count → size pre ≡ k
+  → field_at W have k ≡ Ok g → x < count → field_at T first x ≡ Ok f → f.id ≡ g.id → c g.ty f.ty v ≡ Fit.Fits w
+  → Grows a b → Holds b n w → n < 18446744073709551615 → Slots c W T have first count (suc k) (joined pre (one v)) b (set slots x n)
+slots-set c W T have have_count first count k x n pre a b slots g f v w s iw it there kl sz at xl xf fg fit gr hold small =
+    (length-set slots x n ∙ s.0, λ i h il hf.
+      elim (bool-cases (eqb g.id h.id)) [
+        inl y ↦
+          let same = (eqb-eq-true_iff g.id h.id).0 y in
+          let ix : i ≡ x = one-place T first count i x h f it il xl hf xf (sym same ∙ sym fg) in
+          let hh : h ≡ f = ok-inj h f (sym hf ∙ rw ix xf) in
+          let empty : find_id W have 0 k h.id ≡ None = elim (none-or-some (find_id W have 0 k h.id)) [
+              inl none ↦ none
+            | inr some ↦ absurd (omega (not-before W have have_count k some.0 h.id g iw kl at some.1, same))
+            ] in
+          inr (k, g, v, w, n, place-one W have k h.id g empty there at ∙ rw y refl, at, subst (λ z. tree_at (joined pre (one v)) z ≡ Some v) sz (tree-last pre v Trees.End),
+            rw hh fit, rw ix (get-set-same slots x n (omega (xl, s.0))), small, hold)
+      | inr nq ↦
+          let other : x ≡ i → ⊥ = λ e.
+            let hh : h ≡ f = ok-inj h f (sym hf ∙ rw (← e) xf) in
+            (eqb-eq-false_iff g.id h.id).0 nq (sym fg ∙ ap (λ z. z.id) (sym hh)) in
+          slot-pass c W have k pre a b slots (set slots x n) i h g v (s.1 i h il hf) there at nq gr (get-set-other slots x i n other)
+      ])
+
+pub slots-pass : (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types) (have first count k : ℕ) (pre : Trees)
+  (values : Values) (slots : List ℕ) (g : Field) (v : Tree) → Slots c W T have first count k pre values slots
+  → There W have k → field_at W have k ≡ Ok g → There T first count → find_id T first 0 count g.id ≡ None
+  → Slots c W T have first count (suc k) (joined pre (one v)) values slots
+slots-pass c W T have first count k pre values slots g v s there at all out =
+    (s.0, λ i h il hf.
+      let nq : eqb g.id h.id ≡ false = (eqb-eq-false_iff g.id h.id).1
+        (λ e. (eqb-eq-false_iff h.id g.id).0 (place-out T first count g.id out all i h il hf) (sym e)) in
+      slot-pass c W have k pre values values slots slots i h g v (s.1 i h il hf) there at nq (grows-refl values) refl)
+
+-- ---- The fields of a record
+
+-- Fields are read, and `left` are left at `now`: `pre` as they were sent, and the slots hold those that are expected.
+abbrev pub Parts : Read Tree → («Type» → List ℕ → Read Tree) → («Type» → «Type» → Tree → Fit Tree) → (W T : Types)
+    → (have first count k left : ℕ) → List ℕ → Values → List ℕ → Type 0
+Parts whole r c W T have first count k left now values slots =
+    (pre : Trees) × (whole ≡ whole_of Tree.Record pre (read_fields r W have k left now)) × (size pre ≡ k) × There W have k
+    × Slots c W T have first count k pre values slots
+
+pub parts-start : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types)
+  (have first count left : ℕ) (now : List ℕ) (values : Values) (slots : List ℕ)
+  → whole ≡ whole_of Tree.Record Trees.End (read_fields r W have 0 left now) → length slots ≡ count
+  → ((i : ℕ) → i < count → get_elem? slots i ≡ Some 18446744073709551615)
+  → Parts whole r c W T have first count 0 left now values slots
+parts-start whole r c W T have first count left now values slots h len empty =
+    (Trees.End, h, refl, λ j lt. absurd (omega (lt)), (len, λ i f lt a. inl (refl, empty i lt)))
+
+field-step : (r : «Type» → List ℕ → Read Tree) (W : Types) (have k left : ℕ) (now next : List ℕ) (pre : Trees) (g : Field) (v : Tree)
+  → field_at W have k ≡ Ok g → r g.ty now ≡ Some (v, next)
+  → whole_of Tree.Record pre (read_fields r W have k (suc left) now)
+    ≡ whole_of Tree.Record (joined pre (one v)) (read_fields r W have (suc k) left next)
+field-step r W have k left now next pre g v a h = rw (a, h) (whole-step Tree.Record pre v (read_fields r W have (suc k) left next))
+
+there-one : (W : Types) (have k : ℕ) (g : Field) → There W have k → field_at W have k ≡ Ok g → There W have (suc k)
+there-one W have k g there a j lt = elim (dec_lt j k) [
+    yes p ↦ there j p
+  | no p ↦ let e : j ≡ k = omega (p, lt) in (g, rw e a)
+  ]
+
+-- A field that is expected, at `x`.
+pub parts-set : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types)
+  (have have_count first count k left x n : ℕ) (now next : List ℕ) (a b : Values) (slots : List ℕ) (g f : Field)
+  → Parts whole r c W T have first count k (suc left) now a slots → Increasing W have have_count → Increasing T first count
+  → k < have_count → field_at W have k ≡ Ok g → x < count → field_at T first x ≡ Ok f → f.id ≡ g.id → Grows a b
+  → n < 18446744073709551615
+  → (v : Tree) × (w : Tree) × (r g.ty now ≡ Some (v, next)) × (c g.ty f.ty v ≡ Fit.Fits w) × Holds b n w
+  → Parts whole r c W T have first count (suc k) left next b (set slots x n)
+parts-set whole r c W T have have_count first count k left x n now next a b slots g f p iw it kl at xl xf fg gr small m =
+    (joined p.0 (one m.0), p.1 ∙ field-step r W have k left now next p.0 g m.0 at m.2, size-one p.0 m.0 ∙ ap suc p.2,
+     there-one W have k g p.3 at,
+     slots-set c W T have have_count first count k x n p.0 a b slots g f m.0 m.1 p.4 iw it p.3 kl p.2 at xl xf fg m.3 gr m.4 small)
+
+-- One that isn't.
+pub parts-pass : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types)
+  (have first count k left : ℕ) (now next : List ℕ) (values : Values) (slots : List ℕ) (g : Field)
+  → Parts whole r c W T have first count k (suc left) now values slots → field_at W have k ≡ Ok g → There T first count
+  → find_id T first 0 count g.id ≡ None → (v : Tree) × (r g.ty now ≡ Some (v, next))
+  → Parts whole r c W T have first count (suc k) left next values slots
+parts-pass whole r c W T have first count k left now next values slots g p at all out m =
+    (joined p.0 (one m.0), p.1 ∙ field-step r W have k left now next p.0 g m.0 at m.1, size-one p.0 m.0 ∙ ap suc p.2,
+     there-one W have k g p.3 at, slots-pass c W T have first count k p.0 values slots g m.0 p.4 p.3 at all out)
+
+pub parts-none : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types)
+  (have first count k left : ℕ) (now : List ℕ) (values : Values) (slots : List ℕ) (g : Field)
+  → Parts whole r c W T have first count k (suc left) now values slots → field_at W have k ≡ Ok g → r g.ty now ≡ None → whole ≡ None
+parts-none whole r c W T have first count k left now values slots g p at none = p.1 ∙ rw (at, none) refl
+
+pub parts-out : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types)
+  (have first count k left : ℕ) (now : List ℕ) (values : Values) (slots : List ℕ) (e : Error)
+  → Parts whole r c W T have first count k (suc left) now values slots → field_at W have k ≡ Err e → whole ≡ None
+parts-out whole r c W T have first count k left now values slots e p at = p.1 ∙ rw at refl
+
+-- ---- A field that doesn't fit
+
+-- The outcome isn't `Undefined`.
+abbrev pub Settled : Fit Tree → Type 0
+Settled o = ((w : Tree) × (o ≡ Fit.Fits w)) ⊎ (o ≡ Fit.Misfit)
+
+pub missing-settled : (T : Types) (ty : «Type») → Known T ty → Settled (missing (shape T ty))
+missing-settled T ty kn = rw kn.1 (go kn.0)
+  where
+    go : (s : Shape) → Settled (missing (Ok s))
+    go (Shape.Opt inner) = inl (Tree.Absent, refl)
+    go (Shape.Vec inner) = inr refl
+    go (Shape.Record a b) = inr refl
+    go (Shape.Variant a b) = inr refl
+    go (Shape.Foreign x) = inr refl
+    go (Shape.Primitive «Type».Null) = inl (Tree.Null, refl)
+    go (Shape.Primitive «Type».Reserved) = inl (Tree.Reserved, refl)
+    go (Shape.Primitive «Type».Bool) = inr refl
+    go (Shape.Primitive «Type».Nat) = inr refl
+    go (Shape.Primitive «Type».Int) = inr refl
+    go (Shape.Primitive «Type».Nat8) = inr refl
+    go (Shape.Primitive «Type».Nat16) = inr refl
+    go (Shape.Primitive «Type».Nat32) = inr refl
+    go (Shape.Primitive «Type».Nat64) = inr refl
+    go (Shape.Primitive «Type».Int8) = inr refl
+    go (Shape.Primitive «Type».Int16) = inr refl
+    go (Shape.Primitive «Type».Int32) = inr refl
+    go (Shape.Primitive «Type».Int64) = inr refl
+    go (Shape.Primitive «Type».Float32) = inr refl
+    go (Shape.Primitive «Type».Float64) = inr refl
+    go (Shape.Primitive «Type».Text) = inr refl
+    go (Shape.Primitive «Type».Empty) = inr refl
+    go (Shape.Primitive «Type».Principal) = inr refl
+    go (Shape.Primitive («Type».At i)) = inr refl
+
+fields-stop : (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types) (have have_count first left k x : ℕ) (vs : Trees)
+  → k ≤ x → x < k + left
+  → ((i : ℕ) → k ≤ i → i ≤ x → (f : Field) × (field_at T first i ≡ Ok f) × Settled (fit_field c W T have have_count vs f))
+  → ((f : Field) → field_at T first x ≡ Ok f → fit_field c W T have have_count vs f ≡ Fit.Misfit)
+  → fit_fields c W T have have_count vs first k left ≡ Fit.Misfit
+fields-stop c W T have have_count first zero k x vs lo hi each bad = absurd (omega (lo, hi))
+fields-stop c W T have have_count first (suc left) k x vs lo hi each bad =
+    let f = each k (omega) lo in
+    elim f.2 [
+      inr mis ↦ rw (f.1, mis) refl
+    | inl fits ↦ elim (dec_lt k x) [
+          yes lt ↦ rw (f.1, fits.1, fields-stop c W T have have_count first left (suc k) x vs (omega (lt)) (omega (hi))
+            (λ i a b. each i (omega (a)) b) bad) refl
+        | no nl ↦ let e : k ≡ x = omega (lo, nl) in absurd (cc (sym fits.1 ∙ bad f.0 (rw (← e) f.1)))
+        ]
+    ]
+
+-- What a record is as the receiver gets it.
+abbrev pub RecordFit : (Tree → Fit Tree) → («Type» → «Type» → Tree → Fit Tree) → (W T : Types) → (have have_count first count : ℕ) → Type 0
+RecordFit fitted c W T have have_count first count =
+    (vs : Trees) → fitted (Tree.Record vs)
+      ≡ fit_then (fit_fields c W T have have_count vs first 0 count) (λ ws. Fit.Fits (Tree.Record ws))
+
+abbrev pub AllKnown : Types → (first count : ℕ) → Type 0
+AllKnown T first count = (i : ℕ) → i < count → (f : Field) × (field_at T first i ≡ Ok f) × Known T f.ty
+
+-- The field sent at `k`, expected at `x`, doesn't fit.
+pub parts-fail : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (fitted : Tree → Fit Tree)
+  (W T : Types) (have have_count first count k left x : ℕ) (now : List ℕ) (values : Values) (slots : List ℕ) (g f : Field) (e : Error)
+  → Parts whole r c W T have first count k (suc left) now values slots → Increasing W have have_count → Increasing T first count
+  → have_count ≡ k + suc left → field_at W have k ≡ Ok g → x < count → field_at T first x ≡ Ok f → f.id ≡ g.id
+  → AllKnown T first count → RecordFit fitted c W T have have_count first count
+  → Fails e (r g.ty now) (c g.ty f.ty) → Fails e whole fitted
+parts-fail whole r c fitted W T have have_count first count k left x now values slots g f e p iw it total at xl xf fg kn rf (inl none) =
+    inl (p.1 ∙ rw (at, none) refl)
+parts-fail whole r c fitted W T have have_count first count k left x now values slots g f e p iw it total at xl xf fg kn rf (inr (inl far)) =
+    inr (inl far)
+parts-fail whole r c fitted W T have have_count first count k left x now values slots g f e p iw it total at xl xf fg kn rf (inr (inr m)) =
+    let s = p.1 ∙ field-step r W have k left now m.2 p.0 g m.1 at m.3 in
+    let kl : k < have_count = omega (total) in
+    elim (none-or-some (read_fields r W have (suc k) left m.2)) [
+      inl none ↦ inl (s ∙ rw none refl)
+    | inr some ↦
+        let vs = joined p.0 (Trees.More m.1 some.0.0) in
+        let empty : find_id W have 0 k f.id ≡ None = elim (none-or-some (find_id W have 0 k f.id)) [
+            inl none ↦ none
+          | inr was ↦ absurd (omega (not-before W have have_count k was.0 f.id g iw kl at was.1, fg))
+          ] in
+        let yes_id : eqb g.id f.id ≡ true = (eqb-eq-true_iff g.id f.id).1 (sym fg) in
+        let found : find_id W have 0 have_count f.id ≡ Some k =
+          find-keep W have (suc k) have_count 0 f.id k (omega (kl)) (place-one W have k f.id g empty p.3 at ∙ rw yes_id refl) in
+        let here : tree_at vs k ≡ Some m.1 = subst (λ z. tree_at vs z ≡ Some m.1) p.2 (tree-last p.0 m.1 some.0.0) in
+        let bad : fit_field c W T have have_count vs f ≡ Fit.Misfit = rw (found, at, here) m.4 in
+        let each : (i : ℕ) → 0 ≤ i → i ≤ x → (h : Field) × (field_at T first i ≡ Ok h) × Settled (fit_field c W T have have_count vs h) =
+          λ i lo hi.
+            let h = kn i (omega (hi, xl)) in
+            (h.0, h.1, elim (dec_lt i x) [
+                no nl ↦
+                  let ix : i ≡ x = omega (hi, nl) in
+                  let hh : h.0 ≡ f = ok-inj h.0 f (sym h.1 ∙ rw ix xf) in
+                  inr (rw hh bad)
+              | yes lt ↦
+                  elim (p.4.1 i h.0 (omega (hi, xl)) h.1) [
+                    inr t ↦ inl (t.3, rw (find-keep W have k have_count 0 h.0.id t.0 (omega (kl)) t.5, t.6,
+                      tree-keep p.0 (Trees.More m.1 some.0.0) t.0 t.2 t.7) t.8)
+                  | inl t ↦
+                      let gone : find_id W have 0 have_count h.0.id ≡ None = elim (none-or-some (find_id W have 0 have_count h.0.id)) [
+                          inl none ↦ none
+                        | inr was ↦
+                            let q = find-sound W have have_count 0 h.0.id was.0 was.1 in
+                            let less = it i x h.0 f lt xl h.1 xf in
+                            absurd (elim (dec_lt was.0 k) [
+                                yes b ↦ (eqb-eq-false_iff q.2.id h.0.id).0 (place-out W have k h.0.id t.0 p.3 was.0 q.2 b q.3) q.4
+                              | no b ↦ elim (dec_lt k was.0) [
+                                    yes a ↦ omega (iw k was.0 g q.2 a (omega (q.1)) at q.3, q.4, less, fg)
+                                  | no a ↦
+                                      let kk : was.0 ≡ k = omega (a, b) in
+                                      let gg : q.2 ≡ g = ok-inj q.2 g (sym q.3 ∙ rw kk at) in
+                                      omega (ap (λ z. z.id) gg, q.4, less, fg)
+                                  ]
+                              ])
+                        ] in
+                      rw gone (missing-settled T h.0.ty h.2)
+                  ]
+              ]) in
+        let stop = fields-stop c W T have have_count first count 0 x vs (omega) (omega (xl)) each
+          (λ h hf. let hh : h ≡ f = ok-inj h f (sym hf ∙ xf) in rw hh bad) in
+        inr (inr (m.0, Tree.Record vs, some.0.1, s ∙ rw (some.1, joined-one p.0 m.1 some.0.0) refl, rf vs ∙ rw stop refl))
+    ]
+
+-- ---- The missing fields
+
+-- The slots before `k` are full, and each after it holds the value sent, or waits for what stands for a missing one.
+abbrev pub Filling : («Type» → «Type» → Tree → Fit Tree) → (W T : Types) → (have have_count : ℕ) → Trees → (first count k : ℕ)
+    → Values → List ℕ → Type 0
+Filling c W T have have_count vs first count k values slots =
+    (length slots ≡ count)
+    × ((i : ℕ) (f : Field) → i < count → field_at T first i ≡ Ok f
+        → ((w : Tree) × (s : ℕ) × (fit_field c W T have have_count vs f ≡ Fit.Fits w) × (get_elem? slots i ≡ Some s)
+            × (s < 18446744073709551615) × Holds values s w)
+          ⊎ ((k ≤ i) × (fit_field c W T have have_count vs f ≡ missing (shape T f.ty)) × (get_elem? slots i ≡ Some 18446744073709551615)))
+
+pub fill-start : (whole : Read Tree) (r : «Type» → List ℕ → Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types)
+  (have first count have_count : ℕ) (now : List ℕ) (values : Values) (slots : List ℕ)
+  → Parts whole r c W T have first count have_count 0 now values slots
+  → (vs : Trees) × (whole ≡ Some (Tree.Record vs, now)) × Filling c W T have have_count vs first count 0 values slots
+fill-start whole r c W T have first count have_count now values slots p =
+    (p.0, p.1 ∙ rw (joined-end p.0) refl, (p.4.0, λ i f lt a. elim (p.4.1 i f lt a) [
+        inl t ↦ inr (omega, rw t.0 refl, t.1)
+      | inr t ↦ inl (t.3, t.4, rw (t.5, t.6, t.7) t.8, t.9, t.10, t.11)
+      ]))
+
+-- The slot at `k` is full already.
+pub fill-pass : (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types) (have have_count first count k s : ℕ) (vs : Trees)
+  (values : Values) (slots : List ℕ) → Filling c W T have have_count vs first count k values slots
+  → get_elem? slots k ≡ Some s → (s ≡ 18446744073709551615 → ⊥) → Filling c W T have have_count vs first count (suc k) values slots
+fill-pass c W T have have_count first count k s vs values slots fl got full =
+    (fl.0, λ i f lt a. elim (fl.1 i f lt a) [
+        inl t ↦ inl t
+      | inr t ↦ elim (dec_lt k i) [
+            yes q ↦ inr (omega (q), t.1, t.2)
+          | no q ↦
+              let e : k ≡ i = omega (q, t.0) in
+              absurd (full (some-inj s 18446744073709551615 (sym got ∙ rw e t.2)))
+          ]
+      ])
+
+pub fill-set : (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types) (have have_count first count k n : ℕ) (vs : Trees)
+  (a b : Values) (slots : List ℕ) (f : Field) → Filling c W T have have_count vs first count k a slots
+  → get_elem? slots k ≡ Some 18446744073709551615 → k < count → field_at T first k ≡ Ok f → Grows a b → n < 18446744073709551615
+  → (w : Tree) × (missing (shape T f.ty) ≡ Fit.Fits w) × Holds b n w
+  → Filling c W T have have_count vs first count (suc k) b (set slots k n)
+fill-set c W T have have_count first count k n vs a b slots f fl got kl at gr small m =
+    (length-set slots k n ∙ fl.0, λ i h lt hf. elim (dec_lt k i) [
+        yes q ↦
+          let same = get-set-other slots k i n (λ e. absurd (omega (q, e))) in
+          elim (fl.1 i h lt hf) [
+            inl t ↦ inl (t.0, t.1, t.2, same ∙ t.3, t.4, holds-grows a b t.1 t.0 gr t.5)
+          | inr t ↦ inr (omega (q), t.1, same ∙ t.2)
+          ]
+      | no q ↦ elim (dec_lt i k) [
+            yes l ↦
+              let same = get-set-other slots k i n (λ e. absurd (omega (l, e))) in
+              elim (fl.1 i h lt hf) [
+                inl t ↦ inl (t.0, t.1, t.2, same ∙ t.3, t.4, holds-grows a b t.1 t.0 gr t.5)
+              | inr t ↦ absurd (omega (l, t.0))
+              ]
+          | no l ↦
+              let e : i ≡ k = omega (q, l) in
+              let hh : h ≡ f = ok-inj h f (sym hf ∙ rw e at) in
+              elim (fl.1 i h lt hf) [
+                inl t ↦ absurd (omega (t.4, some-inj t.1 18446744073709551615 (sym t.3 ∙ rw e got)))
+              | inr t ↦ inl (m.0, n, t.1 ∙ rw hh m.1, rw e (get-set-same slots k n (omega (kl, fl.0))), small, m.2)
+              ]
+          ]
+      ])
+
+-- The field at `k` is missing, and may not be.
+pub fill-fail : (whole : Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (fitted : Tree → Fit Tree) (W T : Types)
+  (have have_count first count k : ℕ) (vs : Trees) (now : List ℕ) (values : Values) (slots : List ℕ) (f : Field) (e : Error)
+  → whole ≡ Some (Tree.Record vs, now) → Filling c W T have have_count vs first count k values slots
+  → get_elem? slots k ≡ Some 18446744073709551615 → k < count → field_at T first k ≡ Ok f
+  → AllKnown T first count → RecordFit fitted c W T have have_count first count
+  → ((soft e ≡ true) × (missing (shape T f.ty) ≡ Fit.Misfit)) ⊎ (missing (shape T f.ty) ≡ Fit.Undefined)
+  → Fails e whole fitted
+fill-fail whole c fitted W T have have_count first count k vs now values slots f e h fl got kl at kn rf (inr no_shape) =
+    let q = kn k kl in
+    let same : q.0 ≡ f = ok-inj q.0 f (sym q.1 ∙ at) in
+    absurd (elim (missing-settled T f.ty (rw same at q.2)) [ inl x ↦ cc (sym x.1 ∙ no_shape) | inr x ↦ cc (sym x ∙ no_shape) ])
+fill-fail whole c fitted W T have have_count first count k vs now values slots f e h fl got kl at kn rf (inl m) =
+    let bad : (z : Field) → field_at T first k ≡ Ok z → fit_field c W T have have_count vs z ≡ Fit.Misfit = λ z zf.
+      let zz : z ≡ f = ok-inj z f (sym zf ∙ at) in
+      elim (fl.1 k z kl zf) [
+        inl t ↦ absurd (omega (t.4, some-inj t.1 18446744073709551615 (sym t.3 ∙ got)))
+      | inr t ↦ t.1 ∙ rw zz m.1
+      ] in
+    let stop = fields-stop c W T have have_count first count 0 k vs (omega) (omega (kl))
+      (λ i lo hi. let z = kn i (omega (hi, kl)) in (z.0, z.1, elim (dec_lt i k) [
+          yes l ↦ elim (fl.1 i z.0 (omega (hi, kl)) z.1) [ inl t ↦ inl (t.0, t.2) | inr t ↦ absurd (omega (l, t.0)) ]
+        | no l ↦ let ik : i ≡ k = omega (l, hi) in inr (bad z.0 (rw ik at z.1))
+        ])) bad in
+    inr (inr (m.0, Tree.Record vs, now, h, rf vs ∙ rw stop refl))
+
+fields-all : (c : «Type» → «Type» → Tree → Fit Tree) (W T : Types) (have have_count first k : ℕ) (vs : Trees) (values : Values) (slots : List ℕ)
+  → ((i : ℕ) → i < length slots → (f : Field) × (w : Tree) × (s : ℕ) × (field_at T first (k + i) ≡ Ok f)
+      × (fit_field c W T have have_count vs f ≡ Fit.Fits w) × (get_elem? slots i ≡ Some s) × Holds values s w)
+  → (ws : Trees) × (fit_fields c W T have have_count vs first k (length slots) ≡ Fit.Fits ws) × HoldsAll values slots ws
+fields-all c W T have have_count first k vs values [] each = (Trees.End, refl, tt)
+fields-all c W T have have_count first k vs values (y ∷ slots) each =
+    let z = each 0 (omega) in
+    let e : k + 0 ≡ k = omega in
+    let same : y ≡ z.2 = some-inj y z.2 z.5 in
+    let more = fields-all c W T have have_count first (suc k) vs values slots
+      (λ i lt. let q : k + suc i ≡ suc k + i = omega in let t = each (suc i) (omega (lt)) in (t.0, t.1, t.2, rw q at t.3, t.4, t.5, t.6)) in
+    (Trees.More z.1 more.0, rw (rw e at z.3, z.4, more.1) refl, (rw same z.6, more.2))
+
+pub fill-end : (whole : Read Tree) (c : «Type» → «Type» → Tree → Fit Tree) (fitted : Tree → Fit Tree) (W T : Types)
+  (have have_count first count k node : ℕ) (vs : Trees) (now : List ℕ) (a b : Values) (slots : List ℕ)
+  → whole ≡ Some (Tree.Record vs, now) → Filling c W T have have_count vs first count k a slots → count ≤ k
+  → AllKnown T first count → RecordFit fitted c W T have have_count first count → Grows a b
+  → node_at b node ≡ Some (Value.Record (length a.items) (length slots)) → b.items ≡ a.items ++ slots
+  → Gives (Ok node) whole fitted b now
+fill-end whole c fitted W T have have_count first count k node vs now a b slots h fl past kn rf gr n e =
+    let all = fields-all c W T have have_count first 0 vs a slots (λ i lt.
+      let q : 0 + i ≡ i = omega in
+      let z = kn i (omega (lt, fl.0)) in
+      elim (fl.1 i z.0 (omega (lt, fl.0)) z.1) [
+        inl t ↦ (z.0, t.0, t.1, rw q z.1, t.2, t.3, t.5)
+      | inr t ↦ absurd (omega (t.0, past, lt, fl.0))
+      ]) in
+    (Tree.Record vs, Tree.Record all.0, h, rf vs ∙ rw (rw fl.0 at all.1) refl,
+     record-holds b node a.items slots all.0 n e (all-grow a b slots all.0 gr all.2))

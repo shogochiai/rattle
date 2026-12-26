@@ -1,0 +1,243 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Types and their classes, by section 8.1 and 8.2 of `SPEC-step-2.md`.
+//!
+//! Every question about a type goes through a function's `Environment` and the program's one `Types` table.
+//! Only handles that the table owns are passed to it, as `requires` asks.
+
+use codegen::Unit;
+use layout::{Concrete, Environment, ItemMap, Types, View};
+use limits::CompilationConfig;
+use mir::{Declaration, Generics, IntTy, Ty};
+use wasm_encoder::ValType;
+
+/// The largest alignment that a frame slot or a static may need.
+const MAX_ALIGN: u64 = 16;
+
+/// What a type is, for the Wasm module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Unit,
+    /// An uninhabited type, such as `!`. It has no value and takes no room.
+    Never,
+    Bool,
+    /// At most 64 bits. `usize` is `U64` and `isize` is `I64`.
+    Int(IntTy),
+    /// `RawPointer` or `NonNull`: an address in the 64-bit memory.
+    Pointer,
+    /// A struct, a tuple, an enum or an array. It lives in memory.
+    Memory(Aggregate),
+}
+
+impl Class {
+    /// The Wasm type of a value of this class, if it has one.
+    pub fn val(self) -> Option<ValType> {
+        match self {
+            Class::Unit | Class::Never | Class::Memory(_) => None,
+            Class::Bool => Some(ValType::I32),
+            Class::Int(IntTy::U64 | IntTy::I64) | Class::Pointer => Some(ValType::I64),
+            Class::Int(_) => Some(ValType::I32),
+        }
+    }
+
+    pub fn is_signed(self) -> bool {
+        match self {
+            Class::Int(it) => it.is_signed(),
+            _ => false,
+        }
+    }
+
+    pub fn is_wide(self) -> bool {
+        self.val() == Some(ValType::I64)
+    }
+}
+
+/// A type that lives in memory, and its layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aggregate {
+    pub ty: Concrete,
+    pub size: u64,
+    pub align: u64,
+}
+
+/// Where a variant's tag is, and the number of each variant that has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tags {
+    pub offset: u64,
+    /// In bytes. 0 if there is no tag.
+    pub size: u64,
+    /// `(variant, number)`, in the order of the variants.
+    pub numbers: Vec<(u32, u64)>,
+    /// The variant that any other number stands for.
+    pub untagged: Option<u32>,
+}
+
+/// The declarations of every unit, for the `Types` table.
+pub fn items(units: &[Unit], limits: CompilationConfig) -> ItemMap {
+    let mut items = ItemMap::new(limits);
+    for unit in units {
+        for it in unit.declarations() {
+            items.insert(it.id(), &it.item().get());
+        }
+    }
+    items
+}
+
+/// The environment of an item that has these generics and no generic arguments.
+pub fn environment(types: &mut Types<'_>, generics: &Generics<'_>) -> Result<Environment, String> {
+    types
+        .instantiate(generics, &[])
+        .map_err(|error| format!("its generics: {error:?}"))
+}
+
+/// The handle of a MIR type.
+pub fn resolve(types: &Types<'_>, environment: &Environment, ty: Ty) -> Result<Concrete, String> {
+    let concrete = environment
+        .resolve(ty)
+        .map_err(|error| format!("the type {}: {error:?}", crate::dump::ty(ty)))?;
+    if !types.owns(concrete) {
+        return Err(format!("the type {}, which the table doesn't know", crate::dump::ty(ty)));
+    }
+    Ok(concrete)
+}
+
+/// The class of a MIR type.
+pub fn class(types: &mut Types<'_>, environment: &Environment, ty: Ty) -> Result<Class, String> {
+    let concrete = resolve(types, environment, ty)?;
+    class_of(types, concrete).map_err(|what| match ty {
+        Ty::Term(index) => format!("{what} (Term({index}))"),
+        _ => what,
+    })
+}
+
+/// The class of a handle that the table owns.
+pub fn class_of(types: &mut Types<'_>, concrete: Concrete) -> Result<Class, String> {
+    if !types.owns(concrete) {
+        return Err(String::from("a type that the table doesn't know"));
+    }
+    match types.try_view(concrete) {
+        Some(View::Scalar(ty)) => scalar(ty),
+        Some(View::Instance(id)) => {
+            let is_empty = match types.declaration(id) {
+                Some(Declaration::Type(definition)) => definition.variants.len() == 0,
+                _ => false,
+            };
+            if is_empty {
+                Ok(Class::Never)
+            } else {
+                aggregate(types, concrete)
+            }
+        }
+        Some(View::Array(..)) => aggregate(types, concrete),
+        // Section 8.5 of `SPEC-step-3.md`: the class of the inner type, and the layout of the handle itself.
+        Some(View::MaybeUninit(inner)) => match class_of(types, inner)? {
+            Class::Never => Err(String::from("a MaybeUninit of an empty type")),
+            Class::Memory(_) => aggregate(types, concrete),
+            class => Ok(class),
+        },
+        Some(View::Simd(..)) => Err(String::from("a SIMD type")),
+        Some(View::Const(_)) => Err(String::from("a constant where a type is expected")),
+        Some(View::Witness(_)) => Err(String::from("a witness where a type is expected")),
+        None => Err(String::from("a type that the table can't show")),
+    }
+}
+
+fn scalar(ty: Ty) -> Result<Class, String> {
+    match ty {
+        Ty::Unit => Ok(Class::Unit),
+        Ty::Bool => Ok(Class::Bool),
+        Ty::Usize => Ok(Class::Int(IntTy::U64)),
+        Ty::Isize => Ok(Class::Int(IntTy::I64)),
+        Ty::Int(it) if it.width() > 64 => Err(format!("the type {}", crate::dump::int_ty(it))),
+        Ty::Int(it) => Ok(Class::Int(it)),
+        Ty::RawPointer | Ty::NonNull => Ok(Class::Pointer),
+        other => Err(format!("the type {}", crate::dump::ty(other))),
+    }
+}
+
+fn aggregate(types: &mut Types<'_>, concrete: Concrete) -> Result<Class, String> {
+    let layout =
+        crate::owned::layout(types, concrete).map_err(|error| format!("a type without a layout: {error:?}"))?;
+    if layout.align() > MAX_ALIGN {
+        return Err(format!("an alignment of {} bytes", layout.align()));
+    }
+    Ok(Class::Memory(Aggregate {
+        ty: concrete,
+        size: layout.size(),
+        align: layout.align(),
+    }))
+}
+
+/// Where field `index` of `variant` is, and its type. For an array, field `i` is element `i`.
+pub fn field(types: &Types<'_>, aggregate: Aggregate, variant: u32, index: u64) -> Result<(u64, Concrete), String> {
+    let Some(shape) = types.try_shape(aggregate.ty) else {
+        return Err(String::from("a type without a shape"));
+    };
+    let Some((offset, ty)) = shape.field(variant, index) else {
+        return Err(format!("the field {index} of variant {variant}, which the type lacks"));
+    };
+    if !types.owns(ty) {
+        return Err(String::from("a field of a type that the table doesn't know"));
+    }
+    Ok((offset, ty))
+}
+
+/// The number of fields of a variant.
+pub fn field_count(types: &Types<'_>, aggregate: Aggregate, variant: u32) -> Result<u64, String> {
+    let Some(shape) = types.try_shape(aggregate.ty) else {
+        return Err(String::from("a type without a shape"));
+    };
+    shape
+        .field_count(variant)
+        .ok_or_else(|| format!("the variant {variant}, which the type lacks"))
+}
+
+pub fn variant_count(types: &Types<'_>, aggregate: Aggregate) -> Result<u32, String> {
+    let Some(shape) = types.try_shape(aggregate.ty) else {
+        return Err(String::from("a type without a shape"));
+    };
+    Ok(shape.variant_count())
+}
+
+/// The tag of an aggregate, and which number marks which variant.
+pub fn tags(types: &Types<'_>, aggregate: Aggregate) -> Result<Tags, String> {
+    let Some(shape) = types.try_shape(aggregate.ty) else {
+        return Err(String::from("a type without a shape"));
+    };
+    let tag = shape.tag();
+    let mut numbers = Vec::new();
+    for variant in 0..shape.variant_count() {
+        if let Some(number) = shape.tag_of_variant(variant) {
+            numbers.push((variant, number));
+        }
+    }
+    Ok(Tags {
+        offset: tag.offset(),
+        size: tag.size(),
+        numbers,
+        untagged: shape.untagged(),
+    })
+}
+
+/// The element type and the length, if the type is an array.
+pub fn array(types: &Types<'_>, concrete: Concrete) -> Option<(Concrete, u64)> {
+    if !types.owns(concrete) {
+        return None;
+    }
+    match types.try_view(concrete) {
+        Some(View::Array(element, count)) if types.owns(element) => Some((element, count)),
+        _ => None,
+    }
+}
+
+/// The number that a `Const` term stands for.
+pub fn constant(types: &Types<'_>, concrete: Concrete) -> Option<u64> {
+    if !types.owns(concrete) {
+        return None;
+    }
+    match types.try_view(concrete) {
+        Some(View::Const(n)) => Some(n),
+        _ => None,
+    }
+}

@@ -1,0 +1,107 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Crossings, by section 8.2 of `SPEC-step-4.md`: the static that the front end adds for each `extern "C"`
+//! function and each import, which holds the name the linker knows it by.
+
+use crate::statics;
+use base::ItemId;
+use codegen::Unit;
+use foreign::{Crossing, Role};
+use layout::Types;
+use mir::Declaration;
+use std::collections::BTreeMap;
+
+/// One function's crossing.
+pub struct Found {
+    pub function: ItemId,
+    /// The function's name, as `list` prints it.
+    pub name: String,
+    pub role: Role,
+    pub symbol: Option<String>,
+}
+
+/// The crossings of a set of units, in the order of the units and of their functions.
+pub struct Crossings {
+    pub all: Vec<Found>,
+}
+
+impl Crossings {
+    /// The functions with the role `Entry` and a symbol: `(function, its name, the symbol)`.
+    pub fn entries(&self) -> Vec<(ItemId, &str, &str)> {
+        self.with_role(Role::Entry)
+    }
+
+    /// The functions with the role `Import` and a symbol: `(function, its name, the symbol)`.
+    pub fn imports(&self) -> Vec<(ItemId, &str, &str)> {
+        self.with_role(Role::Import)
+    }
+
+    /// The symbol of an import function: one whose crossing has the role `Import` and a symbol.
+    pub fn import_symbol(&self, function: ItemId) -> Option<&str> {
+        self.all.iter().find_map(|it| match (&it.symbol, it.role == Role::Import && it.function == function) {
+            (Some(symbol), true) => Some(symbol.as_str()),
+            _ => None,
+        })
+    }
+
+    fn with_role(&self, role: Role) -> Vec<(ItemId, &str, &str)> {
+        let mut out = Vec::new();
+        for it in &self.all {
+            if let (true, Some(symbol)) = (it.role == role, &it.symbol) {
+                out.push((it.function, it.name.as_str(), symbol.as_str()));
+            }
+        }
+        out
+    }
+}
+
+/// Reads the crossing of each function of `units`. A static whose bytes are no crossing of that function is
+/// ignored.
+pub fn read(units: &[Unit], table: &mut Types<'_>) -> Crossings {
+    let mut statics = BTreeMap::new();
+    for unit in units {
+        for it in unit.declarations() {
+            if let Declaration::Static(own) = it.item().get() {
+                statics.insert(own.id, it);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    for unit in units {
+        for f in unit.functions() {
+            let Some(it) = statics.get(&Crossing::constant_of(f.id())) else {
+                continue;
+            };
+            let Declaration::Static(own) = it.item().get() else {
+                continue;
+            };
+            let Ok(bytes) = statics::bytes_of(table, own) else {
+                continue;
+            };
+            let Some(crossing) = Crossing::from_bytes(&bytes) else {
+                continue;
+            };
+            if crossing.function() != f.id() {
+                continue;
+            }
+            all.push(Found {
+                function: f.id(),
+                name: String::from(f.name().as_str()),
+                role: crossing.role(),
+                symbol: crossing.symbol().map(|it| String::from(it.as_str())),
+            });
+        }
+    }
+    Crossings { all }
+}
+
+/// A crossing's line in `list`.
+pub fn line(it: &Found) -> String {
+    let symbol = it.symbol.as_deref().unwrap_or("");
+    match it.role {
+        Role::Entry => format!("  export {symbol} by {}\n", it.name),
+        Role::Import => format!("  import {symbol} by {}\n", it.name),
+        other => format!("  crossing {} by {}\n", other as u8, it.name),
+    }
+}

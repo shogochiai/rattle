@@ -1,0 +1,40 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Rotations of 32 and 64 bits, signed and unsigned, by amounts below and above the width, which counts modulo
+// the width.
+
+fn check(a: u32, b: u64, c: i32, d: i64, e: usize, n: u32) -> u8 {
+    if a.rotate_right(n) != 0x81234567 {
+        return 1;
+    }
+    if a.rotate_left(n) != 0x23456781 {
+        return 2;
+    }
+    if a.rotate_right(n + 32) != 0x81234567 {
+        return 3;
+    }
+    if b.rotate_right(n) != 0xf0123456789abcde {
+        return 4;
+    }
+    if b.rotate_left(n + 64) != 0x123456789abcdef0 {
+        return 5;
+    }
+    if c.rotate_right(1) != 2147483647 {
+        return 6;
+    }
+    if d.rotate_right(1) >= 0 || d.rotate_right(1).rotate_left(1) != 1 {
+        return 7;
+    }
+    if e.rotate_right(1) != 1usize << 63 {
+        return 8;
+    }
+    if a.rotate_left(0) != a || b.rotate_right(64) != b {
+        return 9;
+    }
+    88
+}
+
+fn main() -> u8 {
+    check(0x12345678, 0x0123456789abcdef, -2, 1, 1, 4)
+}

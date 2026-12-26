@@ -1,0 +1,32 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# Cases that are wrong, for the runner's words of an upgrade that keeps the memory (step 0 of the upgrades). The
+# runner has to fail each line that `wrong-expected.txt` marks FAILED, with what that file says came instead; the
+# other lines set the canister up. `check.sh` plays this file and compares.
+install w kept -
+# status compares the hash of the installed module.
+status w module kept_b
+status w module handmade
+status nobody module kept
+status w kept
+status w
+# An upgrade that is refused fails a case that expects it, and one that expects another text.
+upgrade w kept_b -
+upgrade w kept_b - skip_pre_upgrade
+upgrade w handmade - keep
+upgrade w handmade - keep refused Missing upgrade option
+status w module kept
+# An upgrade that succeeds fails a case that expects a refusal, with a text or with any.
+upgrade w kept_b - keep refused Missing upgrade option
+upgrade w kept - keep refused *
+upgrade w kept_b - replace refused *
+status w module kept_b
+# The words come in one order, each once, and before `refused`. A line that is no case upgrades nothing: the
+# canister still runs kept_b after these, of which three would otherwise upgrade it to kept.
+upgrade w kept - skip_pre_upgrade keep
+upgrade w kept - keep replace
+upgrade w kept - keep keep
+upgrade w kept - replace kept
+upgrade w kept - refused * keep
+status w module kept_b

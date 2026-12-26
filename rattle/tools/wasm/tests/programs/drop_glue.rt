@@ -1,0 +1,22 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+static COUNT: AtomicU32 = AtomicU32::new(0);
+
+struct Noisy(u32);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        COUNT.fetch_add(self.0, Ordering::SeqCst);
+    }
+}
+
+fn main() -> u8 {
+    {
+        let _a = Noisy(3);
+    }
+    core::mem::drop(Noisy(4));
+    COUNT.load(Ordering::SeqCst) as u8
+}

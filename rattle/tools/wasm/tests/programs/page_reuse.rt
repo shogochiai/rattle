@@ -1,0 +1,94 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 7.1 of `BRIEF-step-7.md`: pages given back and mapped again are zero, and the pages around them keep their
+//! bytes. A check holds on every host (rule R30): no exact address, and no alignment above 4,096. Gives 49.
+
+use core::operations::{addr, map_pages, unmap_pages};
+
+const SIZE: usize = 65536;
+
+/// The byte at `i` of the pattern of `seed`.
+fn pattern(seed: u8, i: usize) -> u8 {
+    seed ^ ((i ^ (i >> 8)) % 256) as u8
+}
+
+/// Writes a pattern, which depends on `seed`, into the `size` bytes at `p`.
+fn write(p: *mut u8, size: usize, seed: u8) {
+    let mut i = 0;
+    while i < size {
+        unsafe { *p.add(i) = pattern(seed, i) };
+        i += 1;
+    }
+}
+
+/// Whether the `size` bytes at `p` hold the pattern of `seed`.
+fn holds(p: *mut u8, size: usize, seed: u8) -> bool {
+    let mut i = 0;
+    while i < size {
+        if unsafe { *p.add(i) } != pattern(seed, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the `size` bytes at `p` are all zero.
+fn zeros(p: *mut u8, size: usize) -> bool {
+    let mut i = 0;
+    while i < size {
+        if unsafe { *p.add(i) } != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn main() -> u8 {
+    let mut status = 49;
+    unsafe {
+        let a = map_pages(SIZE);
+        let b = map_pages(SIZE);
+        let c = map_pages(SIZE);
+        if addr(a) == 0 || addr(b) == 0 || addr(c) == 0 {
+            return 100;
+        }
+        write(a, SIZE, 0x11);
+        write(b, SIZE, 0x22);
+        write(c, SIZE, 0x33);
+        unmap_pages(b, SIZE);
+        let d = map_pages(SIZE);
+        if addr(d) == 0 {
+            return 101;
+        }
+        if !zeros(d, SIZE) {
+            status += 1;
+        }
+        if !holds(a, SIZE, 0x11) || !holds(c, SIZE, 0x33) {
+            status += 2;
+        }
+
+        let e = map_pages(2 * SIZE);
+        if addr(e) == 0 {
+            return 102;
+        }
+        write(e, 2 * SIZE, 0x44);
+        unmap_pages(e.add(SIZE), SIZE);
+        let f = map_pages(SIZE);
+        if addr(f) == 0 {
+            return 103;
+        }
+        if !zeros(f, SIZE) {
+            status += 4;
+        }
+        if !holds(e, SIZE, 0x44) {
+            status += 8;
+        }
+        if !holds(a, SIZE, 0x11) || !holds(c, SIZE, 0x33) || !zeros(d, SIZE) {
+            status += 16;
+        }
+    }
+    status
+}

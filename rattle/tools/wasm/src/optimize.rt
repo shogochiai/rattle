@@ -1,0 +1,48 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! One run of the compiler's MIR optimizer, the one of `-O3`, over all the units as one crate, by section 8.1 of
+//! `SPEC-step-5.md`. None of the compiler's passes over a whole program run: they assume one `main`, and a canister
+//! has many entry points that share statics from one message to the next.
+
+use base::ItemId;
+use codegen::Unit;
+use limits::CompilationConfig;
+use mir_library::{Bodies, Declared, Defined, Hint, Source};
+use mir_optimizer::Budget;
+
+/// The units after the run: a crate with what the optimizer wrote, and then the units as given without the
+/// functions that it changed. `roots` are the entry points, or `main`. The copies that a descriptor may lead to are
+/// not added: a call of one finds a function without MIR.
+pub fn units(units: &[Unit], roots: Vec<ItemId>, limits: CompilationConfig) -> Result<Vec<Unit>, String> {
+    // The page runtime's two functions are never inlined: a copy in a caller outside the runtime would be no
+    // instance of the runtime, and its own `MapPages` would call the runtime again (`NOTES-step-7.md`).
+    let runtime = [crate::program::runtime_id("map_pages"), crate::program::runtime_id("unmap_pages")];
+    let (mut functions, mut declarations) = (Vec::new(), Vec::new());
+    for unit in units {
+        for named in unit.functions() {
+            let hint = if runtime.contains(&named.id()) { Hint::NEVER } else { Hint::UNMARKED };
+            functions.push(Defined {
+                id: named.id(),
+                name: named.name().clone(),
+                header: None,
+                source: Some(Source::new(named.item().clone(), hint)),
+            });
+        }
+        for named in unit.declarations() {
+            declarations.push(Declared {
+                id: named.id(),
+                name: named.name().clone(),
+                declaration: named.item().clone(),
+            });
+        }
+    }
+    let own = [Bodies::new(functions, declarations, roots)];
+    // One thread, so that the same input gives the same bytes. `Budget::large()` has `sees_all_calls: false`: an
+    // entry point may have a caller inside the canister, and it must be kept all the same.
+    let pool = pool::Pool::new(1);
+    let run = backend::rewrite_crate(ItemId::root("the entry points"), &own, limits, Budget::large(), &pool)
+        .ok_or_else(|| String::from("error: there is no crate to optimize"))?;
+    apply::apply(units, &[run], limits)
+        .map_err(|misfit| format!("error: the optimizer's result does not fit the crates: {misfit:?}"))
+}

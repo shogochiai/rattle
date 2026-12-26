@@ -1,0 +1,16 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn kind(n: u32) -> u32 {
+    match n {
+        0 => 10,
+        1 | 2 => 20,
+        7 => 30,
+        100 => 40,
+        _ => 1,
+    }
+}
+
+fn main() -> u8 {
+    (kind(0) + kind(1) + kind(2) + kind(7) + kind(100) + kind(55)) as u8
+}

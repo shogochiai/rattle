@@ -1,0 +1,32 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: a zeroed vector of 20,000 `u64`. Gives 36.
+
+use alloc::vec::Vec;
+use bump::PerThread;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+fn main() -> u8 {
+    let mut v: Vec<u64> = Vec::zeroed(20_000);
+    let mut status = 36;
+    if v.len() != 20_000 {
+        return 1;
+    }
+    let mut i = 0;
+    while i < v.len() {
+        if v[i] != 0 {
+            status += 1;
+            break;
+        }
+        i += 1;
+    }
+    v[0] = 11;
+    v[19_999] = 12;
+    if v[0] != 11 || v[19_999] != 12 || v[1] != 0 || v[19_998] != 0 {
+        status += 2;
+    }
+    status
+}

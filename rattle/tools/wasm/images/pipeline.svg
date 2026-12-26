@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 348" width="760" height="348" role="img" aria-label="The Wasm backend branches off at MIR, before x86 shapes the code" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5">
+<title>The Wasm backend branches off at MIR, before x86 shapes the code</title>
+<rect width="760" height="348" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8c959f"/></marker></defs>
+<text x="24" y="34" font-size="15" font-weight="600" fill="#1f2328">The Wasm backend branches off at MIR, before x86 shapes the code</text>
+<g fill="none" stroke="#8c959f" stroke-width="1.25">
+<path d="M184 120H208" marker-end="url(#arrow)"/>
+<path d="M368 120H392" marker-end="url(#arrow)"/>
+<path d="M552 120H576" marker-end="url(#arrow)"/>
+<path d="M104 156V204" marker-end="url(#arrow)"/>
+<path d="M184 240H208" marker-end="url(#arrow)"/>
+<path d="M368 240H392" marker-end="url(#arrow)"/>
+</g>
+<rect x="24" y="84" width="160" height="72" rx="8" fill="none" fill-opacity="1" stroke="#8c959f" stroke-width="1.25"/>
+<text x="104" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">MIR</text>
+<text x="104" y="126" text-anchor="middle" fill="#59636e">blocks, loops, exits</text>
+<text x="104" y="142" text-anchor="middle" fill="#59636e">typed; any target</text>
+<rect x="208" y="84" width="160" height="72" rx="8" fill="none" fill-opacity="1" stroke="#8c959f" stroke-width="1.25"/>
+<text x="288" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">Mid</text>
+<text x="288" y="126" text-anchor="middle" fill="#59636e">graph of blocks</text>
+<text x="288" y="142" text-anchor="middle" fill="#59636e">untyped 64-bit words</text>
+<rect x="392" y="84" width="160" height="72" rx="8" fill="none" fill-opacity="1" stroke="#8c959f" stroke-width="1.25"/>
+<text x="472" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">Low</text>
+<text x="472" y="126" text-anchor="middle" fill="#59636e">x86-64 instructions</text>
+<text x="472" y="142" text-anchor="middle" fill="#59636e">registers allocated</text>
+<rect x="576" y="84" width="160" height="72" rx="8" fill="none" fill-opacity="1" stroke="#8c959f" stroke-width="1.25"/>
+<text x="656" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">x86-64 executable</text>
+<text x="656" y="126" text-anchor="middle" fill="#59636e">machine code</text>
+<text x="656" y="142" text-anchor="middle" fill="#59636e">for Linux</text>
+<text x="196" y="74" text-anchor="middle" fill="#59636e">lowering</text>
+<text x="380" y="74" text-anchor="middle" fill="#59636e">passes</text>
+<text x="564" y="74" text-anchor="middle" fill="#59636e">emit</text>
+<text x="114" y="184" fill="#59636e">after the MIR optimizer</text>
+<text x="380" y="194" text-anchor="middle" fill="#59636e">wasm-opt</text>
+<rect x="24" y="204" width="160" height="72" rx="8" fill="#0969da" fill-opacity="0.12" stroke="#0969da" stroke-width="2"/>
+<text x="104" y="228" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">Wasm backend</text>
+<text x="104" y="246" text-anchor="middle" fill="#1f2328">specializes generics,</text>
+<text x="104" y="262" text-anchor="middle" fill="#1f2328">emits Wasm directly</text>
+<rect x="208" y="204" width="160" height="72" rx="8" fill="#0969da" fill-opacity="0.12" stroke="#0969da" stroke-width="2"/>
+<text x="288" y="228" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">.wasm module</text>
+<text x="288" y="246" text-anchor="middle" fill="#1f2328">wasm64 first,</text>
+<text x="288" y="262" text-anchor="middle" fill="#1f2328">32-bit memory later</text>
+<rect x="392" y="204" width="160" height="72" rx="8" fill="#0969da" fill-opacity="0.12" stroke="#0969da" stroke-width="2"/>
+<text x="472" y="228" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">Canister</text>
+<text x="472" y="246" text-anchor="middle" fill="#1f2328">Internet Computer;</text>
+<text x="472" y="262" text-anchor="middle" fill="#1f2328">PocketIC in tests</text>
+<text x="24" y="308" fill="#59636e">Not reused: x86 instruction selection and register allocation. The Internet Computer engine does both,</text>
+<text x="24" y="324" fill="#59636e">but it does not optimize. The MIR optimizer and a Wasm optimizer have to.</text>
+</svg>

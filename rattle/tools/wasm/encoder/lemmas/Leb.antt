@@ -1,0 +1,88 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How `uleb` and `sleb` unfold by one byte.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, inl, inr, ltb, refl, true, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, []
+from RattleIntegers.Integer use negsuc, pos
+from Rattle.wasm_encoder.specs.Numbers use sleb, sleb_neg, sleb_pos, uleb, uleb_go
+from std.Path use ◌∙◌
+
+-- ---- Unsigned
+
+-- Any bound of at least `n` on the number of bytes gives the same bytes.
+pub uleb_go-fuel : (f g n : ℕ) → n ≤ f → n ≤ g → uleb_go f n ≡ uleb_go g n
+uleb_go-fuel zero zero n _ _ = refl
+uleb_go-fuel zero (suc g) n p _ = let small : ltb n 128 ≡ true = grind in rw small
+uleb_go-fuel (suc f) zero n _ q = let small : ltb n 128 ≡ true = grind in rw small
+uleb_go-fuel (suc f) (suc g) n p q =
+    let cases : (ltb n 128 ≡ true) ⊎ (ltb n 128 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦
+        let big : 128 ≤ n = grind in
+        rw (large, uleb_go-fuel f g (n / 128) (omega) (omega))
+    ]
+
+pub uleb-step : (n : ℕ) → uleb n ≡ cond (ltb n 128) [ n ] ((n % 128 + 128) ∷ uleb (n / 128))
+uleb-step zero = refl
+uleb-step (suc m) =
+    let cases : (ltb (suc m) 128 ≡ true) ⊎ (ltb (suc m) 128 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦
+        let big : 128 ≤ suc m = grind in
+        rw (large, uleb_go-fuel m (suc m / 128) (suc m / 128) (omega) (omega))
+    ]
+
+pub uleb-small : (n : ℕ) → n < 128 → uleb n ≡ [ n ]
+uleb-small n p = let small : ltb n 128 ≡ true = grind in uleb-step n ∙ rw small
+
+pub uleb-large : (n : ℕ) → 128 ≤ n → uleb n ≡ (n % 128 + 128) ∷ uleb (n / 128)
+uleb-large n p = let large : ltb n 128 ≡ false = grind in uleb-step n ∙ rw large
+
+-- ---- Signed
+
+sleb_pos-fuel : (f g n : ℕ) → n ≤ f → n ≤ g → sleb_pos f n ≡ sleb_pos g n
+sleb_pos-fuel zero zero n _ _ = refl
+sleb_pos-fuel zero (suc g) n p _ = let small : ltb n 64 ≡ true = grind in rw small
+sleb_pos-fuel (suc f) zero n _ q = let small : ltb n 64 ≡ true = grind in rw small
+sleb_pos-fuel (suc f) (suc g) n p q =
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦ rw (large, sleb_pos-fuel f g (n / 128) (omega) (omega))
+    ]
+
+sleb_neg-fuel : (f g n : ℕ) → n ≤ f → n ≤ g → sleb_neg f n ≡ sleb_neg g n
+sleb_neg-fuel zero zero n _ _ = refl
+sleb_neg-fuel zero (suc g) n p _ = let small : ltb n 64 ≡ true = grind in rw small
+sleb_neg-fuel (suc f) zero n _ q = let small : ltb n 64 ≡ true = grind in rw small
+sleb_neg-fuel (suc f) (suc g) n p q =
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦ rw (large, sleb_neg-fuel f g (n / 128) (omega) (omega))
+    ]
+
+pub sleb-pos-small : (n : ℕ) → n < 64 → sleb (pos n) ≡ [ n ]
+sleb-pos-small zero _ = refl
+sleb-pos-small (suc m) p = let small : ltb (suc m) 64 ≡ true = grind in rw small
+
+pub sleb-pos-large : (n : ℕ) → 64 ≤ n → sleb (pos n) ≡ (n % 128 + 128) ∷ sleb (pos (n / 128))
+sleb-pos-large zero p = absurd (omega p)
+sleb-pos-large (suc m) p =
+    let large : ltb (suc m) 64 ≡ false = grind in
+    rw (large, sleb_pos-fuel m (suc m / 128) (suc m / 128) (omega) (omega))
+
+pub sleb-neg-small : (n : ℕ) → n < 64 → sleb (negsuc n) ≡ [ 127 - n % 128 ]
+sleb-neg-small zero _ = refl
+sleb-neg-small (suc m) p = let small : ltb (suc m) 64 ≡ true = grind in rw small
+
+pub sleb-neg-large : (n : ℕ) → 64 ≤ n → sleb (negsuc n) ≡ (127 - n % 128 + 128) ∷ sleb (negsuc (n / 128))
+sleb-neg-large zero p = absurd (omega p)
+sleb-neg-large (suc m) p =
+    let large : ltb (suc m) 64 ≡ false = grind in
+    rw (large, sleb_neg-fuel m (suc m / 128) (suc m / 128) (omega) (omega))

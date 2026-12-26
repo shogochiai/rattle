@@ -1,0 +1,139 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The canister of `vectors.sh`: reads a Candid message at the types that the test asks for, and replies with what it
+//! read, encoded again at the same types.
+//!
+//! The argument of `vector` is the expected table, the expected types of the arguments and then the message. Numbers
+//! are little-endian: a count takes two bytes, a field's id four, and a type two, an entry's index or 65,536 less a
+//! primitive's code. An entry is a byte, 0 for `opt`, 1 for `vec`, 2 for `record` and 3 for `variant`, and then its
+//! type, or the count of its fields and each one's id and type.
+
+use alloc::vec::Vec;
+use candid::{Decoder, Error, Field, Type, Types, Values, position};
+use heap::Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// The part of the argument that isn't read yet. A byte past its end reads as 0: `vectors.py` sends none cut short.
+#[derive(Drop)]
+struct Reader {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+impl Reader {
+    fn byte(&mut self) -> usize {
+        let byte = match self.bytes.get(self.at) {
+            Some(byte) => *byte as usize,
+            None => 0,
+        };
+        self.at += 1;
+        byte
+    }
+
+    fn pair(&mut self) -> usize {
+        let low = self.byte();
+        low + 256 * self.byte()
+    }
+
+    fn ty(&mut self) -> Type {
+        let code = self.pair();
+        match 65536 - code {
+            1 => Type::Null,
+            2 => Type::Bool,
+            3 => Type::Nat,
+            4 => Type::Int,
+            5 => Type::Nat8,
+            6 => Type::Nat16,
+            7 => Type::Nat32,
+            8 => Type::Nat64,
+            9 => Type::Int8,
+            10 => Type::Int16,
+            11 => Type::Int32,
+            12 => Type::Int64,
+            13 => Type::Float32,
+            14 => Type::Float64,
+            15 => Type::Text,
+            16 => Type::Reserved,
+            17 => Type::Empty,
+            24 => Type::Principal,
+            _ => Type::At(code),
+        }
+    }
+
+    fn fields(&mut self) -> Vec<Field> {
+        let count = self.pair();
+        let mut fields = Vec::new();
+        for _ in 0..count {
+            let low = self.pair();
+            let id = low + 65536 * self.pair();
+            fields.push(position(id as u32, self.ty()));
+        }
+        fields
+    }
+
+    fn types(&mut self) -> Types {
+        let mut types = Types::new();
+        let count = self.pair();
+        for _ in 0..count {
+            let _ = match self.byte() {
+                0 => types.opt(self.ty()),
+                1 => types.vec(self.ty()),
+                2 => types.record(self.fields().as_slice()),
+                _ => types.variant(self.fields().as_slice()),
+            };
+        }
+        types
+    }
+
+    fn rest(&mut self) -> Vec<u8> {
+        let mut rest = Vec::new();
+        while self.at < self.bytes.len() {
+            rest.push(self.byte() as u8);
+        }
+        rest
+    }
+}
+
+/// The argument's bytes.
+fn collected() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let size = ic0::argument_size();
+    let mut chunk = [0u8; 64];
+    let mut start = 0;
+    while start < size {
+        let count = ic0::argument_part(start, &mut chunk);
+        let mut i = 0;
+        while i < count {
+            if let Some(byte) = chunk.get(i) {
+                bytes.push(*byte);
+            }
+            i += 1;
+        }
+        start += count;
+    }
+    bytes
+}
+
+fn read_again(argument: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let mut reader = Reader { bytes: argument, at: 0 };
+    let types = reader.types();
+    let count = reader.pair();
+    let mut expected = Vec::new();
+    for _ in 0..count {
+        expected.push(reader.ty());
+    }
+    let mut values = Values::new();
+    let nodes = Decoder::new(reader.rest())?.arguments(&types, expected.as_slice(), &mut values)?;
+    candid::encode(&types, expected.as_slice(), &values, nodes.as_slice())
+}
+
+#[unsafe(export_name = "canister_query_vector")]
+pub extern "C" fn vector() {
+    match read_again(collected()) {
+        Ok(bytes) => ic0::reply(bytes.as_slice()),
+        Err(error) => ic0::reject(error.text()),
+    }
+}

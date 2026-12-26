@@ -1,0 +1,90 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One step of each writer's loop. The lemmas follow those of `canisters/candid/proofs/Leb.antt`, which proves the
+-- same two loops.
+
+from RattleGenerated.Prelude use
+    List, cond, inl, inr, ltb, refl, true, false, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, []
+from RattleGenerated.Prelude use bit_and, bit_or
+from RattleIntegers.Integer use floor_div, modulo, neg_ℤ, negsuc, pos, ℤ
+from Rattle.wasm_encoder.specs.Lemmas.Leb use sleb-neg-large, sleb-neg-small, sleb-pos-large, sleb-pos-small
+from Rattle.wasm_encoder.specs.Numbers use sleb
+from native.Bits use bit_laws
+from std.Path use ap, ◌∙◌
+
+-- ---- Unsigned
+
+-- The low seven bits, and the flag of a byte that more follow.
+pub low7 : (n : ℕ) → bit_and n 127 ≡ n % 128
+low7 n = grind bit_laws
+
+pub flag128 : (x : ℕ) → x < 128 → bit_or x 128 ≡ x + 128
+flag128 x p = grind bit_laws
+
+-- ---- Signed
+
+-- Bit 6 of a byte's low seven bits.
+pub bit64 : (x : ℕ) → x < 128 → bit_and x 64 ≡ cond (ltb x 64) 0 64
+bit64 x p = grind bit_laws
+
+-- The low seven bits of the two's complement, by the sign.
+pub low-of-pos : (n u : ℕ) → u ≡ modulo (pos n) (2 ^ 64) → bit_and u 127 ≡ n % 128
+low-of-pos n u p = grind (bit_laws, p)
+
+pub low-of-negsuc : (n u : ℕ) → u ≡ modulo (negsuc n) (2 ^ 64) → bit_and u 127 ≡ 127 - n % 128
+low-of-negsuc n u p = grind (bit_laws, p)
+
+-- The step of `signed` that stops: its byte is the last of `sleb z`.
+pub sleb-done : (z r : ℤ) (u l : ℕ) → u ≡ modulo z (2 ^ 64) → l ≡ bit_and u 127 → r ≡ floor_div z (2 ^ 7)
+    → ((r ≡ pos 0) × (bit_and l 64 ≡ 0)) ⊎ ((r ≡ neg_ℤ (pos 1)) × ¬ (bit_and l 64 ≡ 0))
+    → sleb z ≡ [ l ]
+sleb-done (pos n) r u l p pl q d =
+    let low : l ≡ n % 128 = pl ∙ low-of-pos n u p in
+    let bit = bit64 (n % 128) (omega) in
+    elim d [
+      inl w ↦
+        let small : n < 64 = grind (w, q, low, bit) in
+        rw (low, sleb-pos-small n small) (ap (λ x. [ x ]) (omega))
+    | inr w ↦ absurd (cc (w.0, q))
+    ]
+sleb-done (negsuc n) r u l p pl q d =
+    let low : l ≡ 127 - n % 128 = pl ∙ low-of-negsuc n u p in
+    let bit = bit64 (127 - n % 128) (omega) in
+    elim d [
+      inl w ↦ absurd (cc (w.0, q))
+    | inr w ↦
+        let none : n / 128 ≡ 0 = cc (w.0, q) in
+        let small : n < 64 = grind (w, low, bit, none) in
+        rw (low, sleb-neg-small n small)
+    ]
+
+-- The step that goes on: its byte, with the flag of more to come, and then `sleb` of the rest.
+pub sleb-more : (z r : ℤ) (u l : ℕ) → u ≡ modulo z (2 ^ 64) → l ≡ bit_and u 127 → r ≡ floor_div z (2 ^ 7)
+    → (¬ (r ≡ pos 0)) ⊎ ((r ≡ pos 0) × ¬ (bit_and l 64 ≡ 0))
+    → (¬ (r ≡ neg_ℤ (pos 1))) ⊎ ((r ≡ neg_ℤ (pos 1)) × (bit_and l 64 ≡ 0))
+    → sleb z ≡ bit_or l 128 ∷ sleb r
+sleb-more (pos n) r u l p pl q a b =
+    let low : l ≡ n % 128 = pl ∙ low-of-pos n u p in
+    let bit = bit64 (n % 128) (omega) in
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦
+        let zero-rest : r ≡ pos 0 = grind (q, small) in
+        elim a [ inl w ↦ absurd (w zero-rest) | inr w ↦ absurd (grind (w, low, bit, small)) ]
+    | inr large ↦
+        let big : 64 ≤ n = grind large in
+        rw (low, flag128 (n % 128) (omega), q, sleb-pos-large n big)
+    ]
+sleb-more (negsuc n) r u l p pl q a b =
+    let low : l ≡ 127 - n % 128 = pl ∙ low-of-negsuc n u p in
+    let bit = bit64 (127 - n % 128) (omega) in
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦
+        let minus-one : r ≡ neg_ℤ (pos 1) = grind (q, small) in
+        elim b [ inl w ↦ absurd (w minus-one) | inr w ↦ absurd (grind (w, low, bit, small)) ]
+    | inr large ↦
+        let big : 64 ≤ n = grind large in
+        rw (low, flag128 (127 - n % 128) (omega), q, sleb-neg-large n big)
+    ]

@@ -1,0 +1,55 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The bytes of WebAssembly's numbers: LEB128, written and read back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, cond, ltb, ℕ, ℤ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, []
+from RattleIntegers.Integer use negsuc, pos
+
+-- Unsigned LEB128: seven bits a byte, the least significant first, the high bit set on every byte but the last.
+-- `uleb_go` takes a bound on the number of bytes, which `uleb` makes `n` itself: `n / 128 < n` once `n ≥ 128`.
+abbrev pub uleb_go : ℕ → ℕ → List ℕ
+uleb_go zero n = [ n ]
+uleb_go (suc fuel) n = cond (ltb n 128) [ n ] ((n % 128 + 128) ∷ uleb_go fuel (n / 128))
+
+abbrev pub uleb : ℕ → List ℕ
+uleb n = uleb_go n n
+
+-- Signed LEB128: seven bits a byte of the two's complement, until the rest is all sign and the last byte's bit 6
+-- agrees with it. For `pos n` that is once `n < 64`; for `negsuc n`, which is `-n - 1`, each byte is `127 - n % 128`
+-- and the rest `negsuc (n / 128)`, and it stops once `n < 64` too.
+abbrev pub sleb_pos : ℕ → ℕ → List ℕ
+sleb_pos zero n = [ n ]
+sleb_pos (suc fuel) n = cond (ltb n 64) [ n ] ((n % 128 + 128) ∷ sleb_pos fuel (n / 128))
+
+abbrev pub sleb_neg : ℕ → ℕ → List ℕ
+sleb_neg zero n = [ 127 - n % 128 ]
+sleb_neg (suc fuel) n = cond (ltb n 64) [ 127 - n % 128 ] ((127 - n % 128 + 128) ∷ sleb_neg fuel (n / 128))
+
+abbrev pub sleb : ℤ → List ℕ
+sleb (pos n) = sleb_pos n n
+sleb (negsuc n) = sleb_neg n n
+
+-- ---- Reading the numbers back
+
+-- The unsigned LEB128 number at the front of `bytes`, and what follows it. None if the bytes end inside the number.
+-- It takes a number of any length. WebAssembly bounds an N-bit number by `ceil(N / 7)` bytes, which a reader of the
+-- format has to add.
+abbrev pub read_uleb : List ℕ → Option (ℕ × List ℕ)
+read_uleb [] = None
+read_uleb (b ∷ rest) =
+    cond (ltb b 128) (Some (b, rest))
+      (elim (read_uleb rest) [ None ↦ None | Some more ↦ Some (b - 128 + 128 * more.0, more.1) ])
+
+-- The number with the seven low bits `low` and the bits of `high` above them: `low + 128 * high`.
+abbrev pub above : ℕ → ℤ → ℤ
+above low (pos m) = pos (low + 128 * m)
+above low (negsuc m) = negsuc (128 * m + (127 - low))
+
+-- The same for a signed LEB128 number. Bit 6 of the last byte is the sign.
+abbrev pub read_sleb : List ℕ → Option (ℤ × List ℕ)
+read_sleb [] = None
+read_sleb (b ∷ rest) =
+    cond (ltb b 128) (Some (cond (ltb b 64) (pos b) (negsuc (127 - b)), rest))
+      (elim (read_sleb rest) [ None ↦ None | Some more ↦ Some (above (b - 128) more.0, more.1) ])

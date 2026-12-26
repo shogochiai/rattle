@@ -1,0 +1,690 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the contracts of `candid` speak of: the bytes of Candid's numbers.
+
+pub mod Basics
+pub mod Lemmas
+pub mod Message
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ⊤, Bool, true, false, ◌⊎◌, Err, None, Ok, Option, Result, Some, List, cond, eqb, leb, ltb, ◌≤◌, ◌&&◌, ◌++◌, ◌≡◌, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, [], ◌<◌, ◌^◌
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from native.List use get_elem?, get_or, length, take
+from Rattle.candid.types use Entry, Error, Field, Shape, Types, Value, Values, «Type»
+pub from Rattle.candid.specs.Basics use
+    shape, field_at, piece, node_at, item_of, bytes_of, count_of, size_of, lead, follows, utf8_from, utf8, primitives, primitive_of
+
+-- What a message means, for the decoder's contracts.
+pub use Rattle.candid.specs.Message as message
+
+-- Unsigned LEB128: seven bits a byte, the least significant first, the high bit set on every byte but the last.
+-- `uleb_go` takes a bound on the number of bytes, which `uleb` makes `n` itself: `n / 128 < n` once `n ≥ 128`.
+abbrev pub uleb_go : ℕ → ℕ → List ℕ
+uleb_go zero n = [ n ]
+uleb_go (suc fuel) n = cond (ltb n 128) [ n ] ((n % 128 + 128) ∷ uleb_go fuel (n / 128))
+
+abbrev pub uleb : ℕ → List ℕ
+uleb n = uleb_go n n
+
+-- `size` bytes of `n`, the least significant first.
+abbrev pub le : ℕ → ℕ → List ℕ
+le zero _ = []
+le (suc size) n = n % 256 ∷ le size (n / 256)
+
+-- Signed LEB128: seven bits a byte of the two's complement, until the rest is all sign and the last byte's bit 6
+-- agrees with it. For `pos n` that is once `n < 64`; for `negsuc n`, which is `-n - 1`, each byte is `127 - n % 128`
+-- and the rest `negsuc (n / 128)`, and it stops once `n < 64` too.
+abbrev pub sleb_pos : ℕ → ℕ → List ℕ
+sleb_pos zero n = [ n ]
+sleb_pos (suc fuel) n = cond (ltb n 64) [ n ] ((n % 128 + 128) ∷ sleb_pos fuel (n / 128))
+
+abbrev pub sleb_neg : ℕ → ℕ → List ℕ
+sleb_neg zero n = [ 127 - n % 128 ]
+sleb_neg (suc fuel) n = cond (ltb n 64) [ 127 - n % 128 ] ((127 - n % 128 + 128) ∷ sleb_neg fuel (n / 128))
+
+abbrev pub sleb : ℤ → List ℕ
+sleb (pos n) = sleb_pos n n
+sleb (negsuc n) = sleb_neg n n
+
+-- The byte of `input` at `at`, where there is one.
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at input at = get_or input at 0
+
+-- An `i64`.
+abbrev pub fits64 : ℤ → Type 0
+fits64 (pos n) = n < 2 ^ 63
+fits64 (negsuc n) = n < 2 ^ 63
+
+-- ---- Values and their bytes
+
+-- There are bytes: `o` isn't `None`.
+abbrev pub Written : {A : Type 0} → Option A → Type 0
+Written o = (z : _) × (o ≡ Some z)
+
+-- One encoding after another: the bytes of both, and the sum of their costs.
+abbrev pub join : Option (List ℕ × ℕ) → Option (List ℕ × ℕ) → Option (List ℕ × ℕ)
+join (Some a) (Some b) = Some (a.0 ++ b.0, a.1 + b.1)
+join _ _ = None
+
+-- What the other getters give for a node's value: `as_bool`, `as_nat`, `as_int`, `as_opt`, `count` and `as_variant`.
+abbrev pub bool_of : Option Value → Option Bool
+bool_of (Some (Value.Bool b)) = Some b
+bool_of _ = None
+
+abbrev pub nat_of : Option Value → Option ℕ
+nat_of (Some (Value.Nat n)) = Some n
+nat_of _ = None
+
+abbrev pub int_of : Option Value → Option ℤ
+int_of (Some (Value.Int z)) = Some z
+int_of _ = None
+
+abbrev pub opt_of : Option Value → Option (Option ℕ)
+opt_of (Some Value.Absent) = Some None
+opt_of (Some (Value.Present n)) = Some (Some n)
+opt_of _ = None
+
+abbrev pub case_of : Option Value → Option (ℕ × ℕ)
+case_of (Some (Value.Variant case item)) = Some (case, item)
+case_of _ = None
+
+-- The fields of the record `node` from the `k`-th on, `left` of them, one after another, each encoded by `e` as
+-- the field's type, as `put_value`'s loop writes them.
+abbrev pub enc_rest :
+    («Type» → ℕ → Option (List ℕ × ℕ)) → Types → Values → (node first k left : ℕ) → Option (List ℕ × ℕ)
+enc_rest e types values node first k zero = Some ([], 0)
+enc_rest e types values node first k (suc left) = elim (field_at types first k) [
+    Err _ ↦ None
+  | Ok f ↦ elim (item_of values (node_at values node) k) [
+        None ↦ None
+      | Some n ↦ join (e f.ty n) (enc_rest e types values node first (suc k) left)
+      ]
+  ]
+
+-- The items of the list `node` from the `k`-th on, `left` of them, one after another, each encoded by `e` as
+-- `inner`, as `put_value`'s loop writes them.
+abbrev pub enc_items : («Type» → ℕ → Option (List ℕ × ℕ)) → Values → «Type» → (node k left : ℕ) → Option (List ℕ × ℕ)
+enc_items e values inner node k zero = Some ([], 0)
+enc_items e values inner node k (suc left) = elim (item_of values (node_at values node) k) [
+    None ↦ None
+  | Some n ↦ join (e inner n) (enc_items e values inner node (suc k) left)
+  ]
+
+-- Whether a vector of this type is a blob, which the decoder reads as bytes, not as a list.
+abbrev pub is_byte : «Type» → Bool
+is_byte «Type».Nat8 = true
+is_byte t = false
+
+-- Whether a number of `bits` bits and a sign, two's complement, holds `z`.
+abbrev pub fits : ℕ → ℤ → Bool
+fits bits (pos n) = ltb n (2 ^ bits)
+fits bits (negsuc n) = ltb n (2 ^ bits)
+
+-- An unsigned number of `size` bytes, least significant first, if it is that small.
+abbrev pub fixed_nat : ℕ → ℕ → Option (List ℕ)
+fixed_nat size n = cond (ltb n (2 ^ (8 * size))) (Some (le size n)) None
+
+-- A signed one, if it is that small: the low bytes of its two's complement.
+abbrev pub fixed_int : ℕ → ℤ → Option (List ℕ)
+fixed_int size z = cond (fits (8 * size - 1) z) (Some (le size (modulo z (2 ^ 64)))) None
+
+-- The bytes of a primitive value that holds none of the table's bytes, as `put_value` writes them: null, bool and the
+-- numbers. `None` for a value of another type, or out of range.
+abbrev pub prim_bytes : «Type» → Value → Option (List ℕ)
+prim_bytes «Type».Null Value.Null = Some []
+prim_bytes «Type».Bool (Value.Bool b) = Some (cond b 1 0 ∷ [])
+prim_bytes «Type».Nat (Value.Nat n) = cond (ltb n (2 ^ 64)) (Some (uleb n)) None
+prim_bytes «Type».Int (Value.Int z) = cond (fits 63 z) (Some (sleb z)) None
+prim_bytes «Type».Nat8 (Value.Nat n) = fixed_nat 1 n
+prim_bytes «Type».Nat16 (Value.Nat n) = fixed_nat 2 n
+prim_bytes «Type».Nat32 (Value.Nat n) = fixed_nat 4 n
+prim_bytes «Type».Nat64 (Value.Nat n) = fixed_nat 8 n
+prim_bytes «Type».Int8 (Value.Int z) = fixed_int 1 z
+prim_bytes «Type».Int16 (Value.Int z) = fixed_int 2 z
+prim_bytes «Type».Int32 (Value.Int z) = fixed_int 4 z
+prim_bytes «Type».Int64 (Value.Int z) = fixed_int 8 z
+prim_bytes _ _ = None
+
+-- ---- UTF-8, as Unicode's table of well-formed byte sequences gives it
+
+-- One level of `enc`, with `e` for the levels below.
+abbrev pub enc_value : («Type» → ℕ → Option (List ℕ × ℕ)) → Types → Values → ℕ → Result Shape Error → Option Value
+    → Option (List ℕ × ℕ)
+enc_value e types values node (Ok (Shape.Primitive «Type».Principal)) (Some (Value.Principal first count)) =
+    elim (piece values.bytes first count) [
+        None ↦ None
+      | Some bs ↦ cond (leb count 29) (Some ((1 ∷ uleb count) ++ bs, 1)) None
+      ]
+enc_value e types values node (Ok (Shape.Variant first count)) (Some (Value.Variant case item)) =
+    cond (ltb case count)
+      (elim (field_at types first case) [ Err z ↦ None | Ok f ↦ join (Some (uleb case, 1)) (e f.ty item) ])
+      None
+enc_value e types values node (Ok (Shape.Primitive «Type».Text)) (Some (Value.Text first count)) =
+    elim (piece values.bytes first count) [
+        None ↦ None
+      | Some bs ↦ cond (utf8 bs) (Some (uleb count ++ bs, 1)) None
+      ]
+enc_value e types values node (Ok (Shape.Primitive «Type».Reserved)) (Some v) = Some ([], 2)
+enc_value e types values node (Ok (Shape.Primitive t)) (Some v) =
+    elim (prim_bytes t v) [ None ↦ None | Some bs ↦ Some (bs, 1) ]
+enc_value e types values node (Ok (Shape.Vec «Type».Nat8)) (Some (Value.Blob first count)) =
+    elim (piece values.bytes first count) [
+        None ↦ None
+      | Some bs ↦ Some (uleb count ++ bs, 1 + count)
+      ]
+enc_value e types values node (Ok (Shape.Vec inner)) (Some (Value.List first count)) =
+    cond (is_byte inner) None (join (Some (uleb count, 1)) (enc_items e values inner node 0 count))
+enc_value e types values node (Ok (Shape.Opt inner)) (Some Value.Absent) = Some ([ 0 ], 1)
+enc_value e types values node (Ok (Shape.Opt inner)) (Some (Value.Present n)) = join (Some ([ 1 ], 1)) (e inner n)
+enc_value e types values node (Ok (Shape.Record first count)) (Some (Value.Record items have)) =
+    cond (eqb have count) (join (Some ([], 1)) (enc_rest e types values node first 0 count)) None
+enc_value e types values node _ _ = None
+
+-- The bytes that `put_value` writes for the value `node` of `values` as the type `ty` of `types`, with `fuel`
+-- levels of nesting left, and how much of its budget the decoder spends to read them back: one for each value, and
+-- a blob's length too, which it checks against the budget. `None` exactly where `put_value` refuses, among them a
+-- list of `nat8`, which the decoder would read back as a blob rather than a list. `empty` has no values, so `None` is
+-- exact for it: `decode` refuses it. The floats are none of this library's: `decode` and
+-- `put_value` refuse them. A `reserved` has no bytes, whatever its value, and costs two: `decode`
+-- spends one, and `skip` one more.
+abbrev pub enc : ℕ → Types → «Type» → Values → ℕ → Option (List ℕ × ℕ)
+enc zero types ty values node = None
+enc (suc fuel) types ty values node =
+    enc_value (λ t n. enc fuel types t values n) types values node (shape types ty) (node_at values node)
+
+-- Whether two nodes' values of one shape are the same through the getters, where `rel` says it of the nodes they
+-- name. A `reserved` has no value to tell.
+abbrev pub SameParts : («Type» → ℕ → ℕ → Type 0) → Types → Values → Option Value → Values → Option Value
+    → Result Shape Error → Type 0
+SameParts rel types a v b w (Ok (Shape.Primitive «Type».Reserved)) = ⊤
+SameParts rel types a v b w (Ok (Shape.Primitive t)) =
+    (bool_of v ≡ bool_of w) × (nat_of v ≡ nat_of w) × (int_of v ≡ int_of w) × (bytes_of a v ≡ bytes_of b w)
+SameParts rel types a v b w (Ok (Shape.Opt inner)) =
+    ((opt_of v ≡ Some None) × (opt_of w ≡ Some None))
+    ⊎ ((i : ℕ) × (j : ℕ) × (opt_of v ≡ Some (Some i)) × (opt_of w ≡ Some (Some j)) × rel inner i j)
+SameParts rel types a v b w (Ok (Shape.Vec inner)) =
+    ((p : List ℕ) × (bytes_of a v ≡ Some p) × (bytes_of b w ≡ Some p))
+    ⊎ ((count : ℕ) × (count_of v ≡ Some count) × (count_of w ≡ Some count)
+        × ((k : ℕ) → k < count
+            → (i : ℕ) × (j : ℕ) × (item_of a v k ≡ Some i) × (item_of b w k ≡ Some j) × rel inner i j))
+SameParts rel types a v b w (Ok (Shape.Record first count)) =
+    (count_of v ≡ Some count) × (count_of w ≡ Some count)
+    × ((k : ℕ) → k < count
+        → (f : Field) × (i : ℕ) × (j : ℕ) × (field_at types first k ≡ Ok f) × (item_of a v k ≡ Some i)
+          × (item_of b w k ≡ Some j) × rel f.ty i j)
+SameParts rel types a v b w (Ok (Shape.Variant first count)) =
+    (case : ℕ) × (f : Field) × (i : ℕ) × (j : ℕ) × (field_at types first case ≡ Ok f)
+    × (case_of v ≡ Some (case, i)) × (case_of w ≡ Some (case, j)) × rel f.ty i j
+SameParts rel types a v b w (Ok (Shape.Foreign kind)) = ⊥
+SameParts rel types a v b w (Err e) = ⊥
+
+-- The value `n` of `a` and the value `m` of `b`, both of the type `ty`, are the same through the getters, down to
+-- `fuel` levels of nesting.
+abbrev pub Same : ℕ → Types → «Type» → Values → ℕ → Values → ℕ → Type 0
+Same zero types ty a n b m = ⊥
+Same (suc fuel) types ty a n b m =
+    SameParts (λ t i j. Same fuel types t a i b j) types a (node_at a n) b (node_at b m) (shape types ty)
+
+-- `after` holds all that `before` holds, and perhaps more at the end of each list.
+abbrev pub Grows : Values → Values → Type 0
+Grows before after =
+    ((x : List Value) × (after.nodes ≡ before.nodes ++ x)) × ((y : List ℕ) × (after.items ≡ before.items ++ y))
+    × ((z : List ℕ) × (after.bytes ≡ before.bytes ++ z))
+
+-- Names for two values, for the contracts.
+abbrev pub present : ℕ → Value
+present n = Value.Present n
+
+abbrev pub record_of : ℕ → ℕ → Value
+record_of first count = Value.Record first count
+
+-- The shape of `reserved`.
+abbrev pub reserved_shape : Result Shape Error
+reserved_shape = Ok (Shape.Primitive «Type».Reserved)
+
+abbrev pub list_of : ℕ → ℕ → Value
+list_of first count = Value.List first count
+
+-- The ids of the `count` fields from `first` on rise, as a record's or a variant's must.
+abbrev pub Increasing : Types → ℕ → ℕ → Type 0
+Increasing types first count =
+    (i j : ℕ) (a b : Field) → i < j → j < count → field_at types first i ≡ Ok a → field_at types first j ≡ Ok b
+      → a.id < b.id
+
+-- A record's and a variant's shape, for the contracts.
+abbrev pub record_shape : ℕ → ℕ → Result Shape Error
+record_shape first count = Ok (Shape.Record first count)
+
+abbrev pub variant_shape : ℕ → ℕ → Result Shape Error
+variant_shape first count = Ok (Shape.Variant first count)
+
+abbrev pub blob_of : ℕ → ℕ → Value
+blob_of first count = Value.Blob first count
+
+abbrev pub absent : Value
+absent = Value.Absent
+
+-- `entries` names the `count` fields from `first` on, each once, in any order: `id` is the hash of an entry's name, and
+-- `value` its node, which isn't the greatest `usize`, the mark of a field without one.
+abbrev pub Fills : {A : Type 0} → List A → (A → ℕ) → (A → ℕ) → Types → ℕ → ℕ → Type 0
+Fills entries id value types first count =
+    Increasing types first count
+    × ((j : ℕ) (p : _) → get_elem? entries j ≡ Some p
+        → (value p < 18446744073709551615) × (k : ℕ) × (f : Field) × (k < count) × (field_at types first k ≡ Ok f)
+          × (id p ≡ f.id))
+    × ((i j : ℕ) (p q : _) → get_elem? entries i ≡ Some p → get_elem? entries j ≡ Some q → id p ≡ id q → i ≡ j)
+    × ((k : ℕ) → k < count
+        → (j : ℕ) × (p : _) × (f : Field) × (get_elem? entries j ≡ Some p) × (field_at types first k ≡ Ok f)
+          × (id p ≡ f.id))
+
+-- The items from `start` on hold each entry's node in its field's place.
+abbrev pub Filled : {A : Type 0} → List A → (A → ℕ) → (A → ℕ) → Types → ℕ → ℕ → ℕ → List ℕ → Type 0
+Filled entries id value types first count upto slots =
+    (j k : ℕ) (p : _) (f : Field) → j < upto → k < count → get_elem? entries j ≡ Some p
+      → field_at types first k ≡ Ok f → id p ≡ f.id → get_elem? slots k ≡ Some (value p)
+
+abbrev pub text_type : «Type»
+text_type = «Type».Text
+
+abbrev pub text_of : ℕ → ℕ → Value
+text_of first count = Value.Text first count
+
+abbrev pub principal_type : «Type»
+principal_type = «Type».Principal
+
+-- `empty`, the type with no values, and its shape.
+abbrev pub empty_type : «Type»
+empty_type = «Type».Empty
+
+abbrev pub empty_shape : Result Shape Error
+empty_shape = Ok (Shape.Primitive «Type».Empty)
+
+-- Whether a type is a float, which this library doesn't read or write.
+abbrev pub is_float : «Type» → Bool
+is_float «Type».Float32 = true
+is_float «Type».Float64 = true
+is_float t = false
+
+-- The shape of a primitive type.
+abbrev pub primitive_shape : «Type» → Result Shape Error
+primitive_shape t = Ok (Shape.Primitive t)
+
+-- An outcome that is an error.
+abbrev pub Refused : {A : Type 0} → Result A Error → Type 0
+Refused (Ok a) = ⊥
+Refused (Err e) = ⊤
+
+abbrev pub variant_value : ℕ → ℕ → Value
+variant_value case item = Value.Variant case item
+
+abbrev pub null_value : Value
+null_value = Value.Null
+
+abbrev pub bool_value : Bool → Value
+bool_value b = Value.Bool b
+
+abbrev pub nat_value : ℕ → Value
+nat_value n = Value.Nat n
+
+abbrev pub int_value : ℤ → Value
+int_value z = Value.Int z
+
+abbrev pub principal_of : ℕ → ℕ → Value
+principal_of first count = Value.Principal first count
+
+-- Each record's field ids rise, as `Types::add_fields` sorts them.
+abbrev pub WellFormed : Types → Type 0
+WellFormed types = (i first count : ℕ)
+  → (get_elem? types.entries i ≡ Some (Entry.Record first count)) ⊎ (get_elem? types.entries i ≡ Some (Entry.Variant first count))
+  → Increasing types first count
+
+-- The type is one of the table, or a primitive one.
+abbrev pub Known : Types → «Type» → Type 0
+Known types ty = (s : Shape) × (shape types ty ≡ Ok s)
+
+-- A table whose entries name only types that it has, with the ids of each record's and variant's fields rising.
+abbrev pub Sound : Types → Type 0
+Sound types = WellFormed types
+    × ((ty inner : «Type») → (shape types ty ≡ Ok (Shape.Opt inner)) ⊎ (shape types ty ≡ Ok (Shape.Vec inner)) → Known types inner)
+    × ((ty : «Type») (first count k : ℕ)
+        → (shape types ty ≡ Ok (Shape.Record first count)) ⊎ (shape types ty ≡ Ok (Shape.Variant first count)) → k < count
+        → (f : Field) × (field_at types first k ≡ Ok f) × Known types f.ty)
+
+-- The table has each of these types; each of these fields' types.
+abbrev pub KnownTypes : Types → List «Type» → Type 0
+KnownTypes types ts = (i : ℕ) (t : «Type») → get_elem? ts i ≡ Some t → Known types t
+
+abbrev pub KnownFields : Types → List Field → Type 0
+KnownFields types fields = (i : ℕ) (f : Field) → get_elem? fields i ≡ Some f → Known types f.ty
+
+-- Each type that an entry or a field names is one that the table has. `Tabled` and `Closed` tables are `Sound`
+-- (`tabled-sound` in `lemmas/Sound.antt`).
+abbrev pub Closed : Types → Type 0
+Closed types =
+    ((i : ℕ) (inner : «Type») → (get_elem? types.entries i ≡ Some (Entry.Opt inner)) ⊎ (get_elem? types.entries i ≡ Some (Entry.Vec inner))
+        → Known types inner)
+    × KnownFields types types.fields
+
+-- The same as a test, for a table that is written out: one whose types name one another holds it only once it is whole.
+abbrev pub known : Types → «Type» → Bool
+known types ty = elim (shape types ty) [ Ok _ ↦ true | Err _ ↦ false ]
+
+abbrev pub entries_known : Types → List Entry → Bool
+entries_known types [] = true
+entries_known types (Entry.Opt inner ∷ entries) = known types inner && entries_known types entries
+entries_known types (Entry.Vec inner ∷ entries) = known types inner && entries_known types entries
+entries_known types (_ ∷ entries) = entries_known types entries
+
+abbrev pub fields_known : Types → List Field → Bool
+fields_known types [] = true
+fields_known types (f ∷ fields) = known types f.ty && fields_known types fields
+
+abbrev pub closes : Types → Bool
+closes types = entries_known types types.entries && fields_known types types.fields
+
+-- An option of `inner` at `node`, one level down from `depth`.
+abbrev pub enc_opt : ℕ → Types → «Type» → Values → ℕ → Option (List ℕ × ℕ)
+enc_opt depth types inner values node =
+    enc_value (λ t m. enc (64 - depth) types t values m) types values node (Ok (Shape.Opt inner)) (node_at values node)
+
+abbrev pub opt_shape : «Type» → Shape
+opt_shape inner = Shape.Opt inner
+
+-- ---- `decode`'s record loops
+
+-- The slots from `k` on are not read yet: each is `usize::MAX`.
+abbrev pub SlotsEmpty : ℕ → ℕ → List ℕ → Type 0
+SlotsEmpty k count slots =
+    (length slots ≡ count) × ((j : ℕ) → k ≤ j → j < count → get_elem? slots j ≡ Some 18446744073709551615)
+
+-- The fields before `k` of the record `node` of `vs` are read: each slot holds a node of `values` that encodes to the
+-- field's bytes.
+abbrev pub SlotsRead : ℕ → Types → Values → ℕ → ℕ → ℕ → List ℕ → Values → Type 0
+SlotsRead d types vs node first k slots values =
+    (j : ℕ) → j < k → (f : Field) → field_at types first j ≡ Ok f → (a : ℕ) → item_of vs (node_at vs node) j ≡ Some a
+      → (r : List ℕ) (c : ℕ) → enc (64 - d) types f.ty vs a ≡ Some (r, c)
+      → (s : ℕ) × (get_elem? slots j ≡ Some s) × (s < 18446744073709551615) × (enc (64 - d) types f.ty values s ≡ Some (r, c))
+
+-- The items before `k` of the list `node` of `vs` are read: each of `items` is a node of `values` that encodes to the
+-- item's bytes.
+abbrev pub ItemsRead : ℕ → Types → Values → ℕ → «Type» → ℕ → List ℕ → Values → Type 0
+ItemsRead d types vs node inner k items values =
+    (j : ℕ) → j < k → (a : ℕ) → item_of vs (node_at vs node) j ≡ Some a
+      → (r : List ℕ) (c : ℕ) → enc (64 - d) types inner vs a ≡ Some (r, c)
+      → (s : ℕ) × (get_elem? items j ≡ Some s) × (enc (64 - d) types inner values s ≡ Some (r, c))
+
+-- ---- A message's header: the table and the arguments' types
+
+-- Bytes, one after the other, where both are there.
+abbrev pub cat : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+cat (Some a) (Some b) = Some (a ++ b)
+cat _ _ = None
+
+-- A type's code in a message, as `type_code` gives it: an index of the table, or a primitive's negative code. Floats
+-- have none.
+abbrev pub type_code : Types → «Type» → Option ℤ
+type_code types («Type».At index) = cond (ltb index (length types.entries)) (Some (pos index)) None
+type_code types «Type».Null = Some (negsuc 0)
+type_code types «Type».Bool = Some (negsuc 1)
+type_code types «Type».Nat = Some (negsuc 2)
+type_code types «Type».Int = Some (negsuc 3)
+type_code types «Type».Nat8 = Some (negsuc 4)
+type_code types «Type».Nat16 = Some (negsuc 5)
+type_code types «Type».Nat32 = Some (negsuc 6)
+type_code types «Type».Nat64 = Some (negsuc 7)
+type_code types «Type».Int8 = Some (negsuc 8)
+type_code types «Type».Int16 = Some (negsuc 9)
+type_code types «Type».Int32 = Some (negsuc 10)
+type_code types «Type».Int64 = Some (negsuc 11)
+type_code types «Type».Float32 = None
+type_code types «Type».Float64 = None
+type_code types «Type».Text = Some (negsuc 14)
+type_code types «Type».Reserved = Some (negsuc 15)
+type_code types «Type».Empty = Some (negsuc 16)
+type_code types «Type».Principal = Some (negsuc 23)
+
+abbrev pub code_bytes : Types → «Type» → Option (List ℕ)
+code_bytes types ty = elim (type_code types ty) [ None ↦ None | Some z ↦ Some (sleb z) ]
+
+-- The `left` fields from `first + k` on: each its id, then its type's code.
+abbrev pub fields_from : Types → ℕ → ℕ → ℕ → Option (List ℕ)
+fields_from types first k zero = Some []
+fields_from types first k (suc left) = elim (get_elem? types.fields (first + k)) [
+    None ↦ None
+  | Some f ↦ cat (cat (Some (uleb f.id)) (code_bytes types f.ty)) (fields_from types first (suc k) left)
+  ]
+
+-- An entry: its opcode, then its inner type, or its count and fields.
+abbrev pub entry_bytes : Types → Entry → Option (List ℕ)
+entry_bytes types (Entry.Opt inner) = cat (Some (sleb (negsuc 17))) (code_bytes types inner)
+entry_bytes types (Entry.Vec inner) = cat (Some (sleb (negsuc 18))) (code_bytes types inner)
+entry_bytes types (Entry.Record first count) = cat (Some (sleb (negsuc 19) ++ uleb count)) (fields_from types first 0 count)
+entry_bytes types (Entry.Foreign kind) = None
+entry_bytes types (Entry.Variant first count) = cat (Some (sleb (negsuc 20) ++ uleb count)) (fields_from types first 0 count)
+
+-- The `left` entries from `k` on.
+abbrev pub entries_from : Types → ℕ → ℕ → Option (List ℕ)
+entries_from types k zero = Some []
+entries_from types k (suc left) = elim (get_elem? types.entries k) [
+    None ↦ None
+  | Some e ↦ cat (entry_bytes types e) (entries_from types (suc k) left)
+  ]
+
+-- The codes of the `left` types of `args` from `k` on.
+abbrev pub codes_from : Types → List «Type» → ℕ → ℕ → Option (List ℕ)
+codes_from types args k zero = Some []
+codes_from types args k (suc left) = elim (get_elem? args k) [
+    None ↦ None
+  | Some t ↦ cat (code_bytes types t) (codes_from types args (suc k) left)
+  ]
+
+-- The magic bytes, `DIDL`.
+abbrev pub magic : List ℕ
+magic = 68 ∷ 73 ∷ 68 ∷ 76 ∷ []
+
+-- Whether the ids of the `left` fields from `first + k` on rise from `low`, each in 32 bits.
+abbrev pub rising : Types → (first low k left : ℕ) → Bool
+rising types first low k zero = true
+rising types first low k (suc left) = elim (field_at types first k) [
+    Err z ↦ false
+  | Ok f ↦ leb low f.id && (ltb f.id 4294967296 && rising types first (suc f.id) (suc k) left)
+  ]
+
+-- Whether the entries' fields are laid out as `Types`' builders lay them, from the field `next` on: each record's or
+-- variant's follow those of the entries before it, their ids rise, and no field is left over.
+abbrev pub laid : Types → List Entry → ℕ → Bool
+laid types [] next = eqb next (length types.fields)
+laid types (Entry.Opt inner ∷ entries) next = laid types entries next
+laid types (Entry.Vec inner ∷ entries) next = laid types entries next
+laid types (Entry.Record first count ∷ entries) next =
+    eqb first next && (rising types first 0 0 count && laid types entries (next + count))
+laid types (Entry.Foreign kind ∷ entries) next = laid types entries next
+laid types (Entry.Variant first count ∷ entries) next =
+    eqb first next && (rising types first 0 0 count && laid types entries (next + count))
+
+-- A table that a message can carry: the decoder reads it back. The builders make no other, but for a record or a
+-- variant with one id twice.
+abbrev pub Tabled : Types → Type 0
+Tabled types = laid types types.entries 0 ≡ true
+
+-- The bytes of the header, whatever the table.
+abbrev pub header_parts : Types → List «Type» → Option (List ℕ)
+header_parts types args =
+    cat (Some (magic ++ uleb (length types.entries)))
+      (cat (entries_from types 0 (length types.entries))
+        (cat (Some (uleb (length args))) (codes_from types args 0 (length args))))
+
+-- The header of a message of arguments of the types `args`, where the table is one that a message can carry.
+abbrev pub header_bytes : Types → List «Type» → Option (List ℕ)
+header_bytes types args = cond (laid types types.entries 0) (header_parts types args) None
+
+-- The `left` arguments from `k` on: the bytes of `nodes` of `values` as `args`, and their cost.
+abbrev pub args_from : Types → List «Type» → Values → List ℕ → ℕ → ℕ → Option (List ℕ × ℕ)
+args_from types args values nodes k zero = Some ([], 0)
+args_from types args values nodes k (suc left) = elim (get_elem? args k) [
+    None ↦ None
+  | Some t ↦ elim (get_elem? nodes k) [
+        None ↦ None
+      | Some n ↦ join (enc 65 types t values n) (args_from types args values nodes (suc k) left)
+      ]
+  ]
+
+-- Each argument's value in `a`, by `ns`, is the same through the getters as in `b`, by `ms`.
+abbrev pub ArgsSame : Types → List «Type» → Values → List ℕ → Values → List ℕ → Type 0
+ArgsSame types args a ns b ms =
+    (k : ℕ) → k < length args
+      → (t : «Type») × (n : ℕ) × (m : ℕ) × (get_elem? args k ≡ Some t) × (get_elem? ns k ≡ Some n)
+        × (get_elem? ms k ≡ Some m) × Same 65 types t a n b m
+
+-- The `count` fields from `first` on are as `Decoder::fields` takes them: each id fits in 32 bits, and they rise.
+abbrev pub Ids : Types → ℕ → ℕ → Type 0
+Ids types first count =
+    ((k : ℕ) (f : Field) → k < count → field_at types first k ≡ Ok f → f.id < 4294967296) × Increasing types first count
+
+-- ---- A table the decoder reads back as it was written
+
+-- How many fields an entry has.
+abbrev pub width : Entry → ℕ
+width (Entry.Opt _) = 0
+width (Entry.Vec _) = 0
+width (Entry.Record _ count) = count
+width (Entry.Variant _ count) = count
+width (Entry.Foreign _) = 0
+
+abbrev pub counts : List Entry → ℕ
+counts [] = 0
+counts (e ∷ es) = width e + counts es
+
+-- Each record's or variant's fields follow those of the entries before it, as `Types::record` and `Decoder::fields`
+-- lay them out, and are as `fields` takes them; no field is left over.
+abbrev pub Readable : Types → Type 0
+Readable types =
+    ((k first count : ℕ)
+      → (get_elem? types.entries k ≡ Some (Entry.Record first count)) ⊎ (get_elem? types.entries k ≡ Some (Entry.Variant first count))
+      → (first ≡ counts (take k types.entries)) × Ids types first count)
+    × (length types.fields ≡ counts types.entries)
+
+-- What follows the table in a header: the number of arguments and their codes.
+abbrev pub header_tail : Types → List «Type» → Option (List ℕ)
+header_tail types args = cat (Some (uleb (length args))) (codes_from types args 0 (length args))
+
+
+-- The fields from `first` on have ids that differ two by two.
+abbrev pub Distinct : List Field → ℕ → Type 0
+Distinct l first =
+    (a b : ℕ) (x y : Field) → first ≤ a → first ≤ b → (a ≡ b → ⊥) → get_elem? l a ≡ Some x → get_elem? l b ≡ Some y
+      → x.id ≡ y.id → ⊥
+
+-- The fields from `first` to before `last` have rising ids.
+abbrev pub Rises : List Field → ℕ → ℕ → Type 0
+Rises l first last =
+    (a b : ℕ) (x y : Field) → first ≤ a → a < b → b < last → get_elem? l a ≡ Some x → get_elem? l b ≡ Some y → x.id < y.id
+
+-- The fields from `first` on have ids of 32 bits.
+abbrev pub Narrow : List Field → ℕ → Type 0
+Narrow l first = (a : ℕ) (x : Field) → first ≤ a → get_elem? l a ≡ Some x → x.id < 4294967296
+
+-- The id of the field at `index`, as `Types::id_at` gives it: 0 past the end.
+abbrev pub id_of : List Field → ℕ → ℕ
+id_of l index = elim (get_elem? l index) [ None ↦ 0 | Some f ↦ f.id ]
+
+-- Names for the builders' contracts.
+abbrev pub at_type : ℕ → «Type»
+at_type index = «Type».At index
+
+abbrev pub opt_entry : «Type» → Entry
+opt_entry inner = Entry.Opt inner
+
+abbrev pub vec_entry : «Type» → Entry
+vec_entry inner = Entry.Vec inner
+
+abbrev pub blob_entry : Entry
+blob_entry = Entry.Vec «Type».Nat8
+
+abbrev pub record_entry : ℕ → ℕ → Entry
+record_entry first count = Entry.Record first count
+
+abbrev pub variant_entry : ℕ → ℕ → Entry
+variant_entry first count = Entry.Variant first count
+
+-- A field's id from its name, as `hash` computes it: h × 223 + byte, modulo 2 ^ 32, from the first byte on.
+abbrev pub hash_from : ℕ → List ℕ → ℕ
+hash_from h [] = h
+hash_from h (b ∷ bs) = hash_from ((h * 223 + b) % 4294967296) bs
+
+abbrev pub hash_of : List ℕ → ℕ
+hash_of name = hash_from 0 name
+
+-- A field named `name`, as `field` makes it.
+abbrev pub named : List ℕ → «Type» → Field
+named name ty = record { id = hash_of name; ty = ty }
+
+-- `f` among fields in the order of their ids: after those of a smaller or the same id.
+abbrev pub insert : Field → List Field → List Field
+insert f [] = [ f ]
+insert f (g ∷ gs) = cond (ltb f.id g.id) (f ∷ g ∷ gs) (g ∷ insert f gs)
+
+abbrev pub sorted_onto : List Field → List Field → List Field
+sorted_onto done [] = done
+sorted_onto done (f ∷ fs) = sorted_onto (insert f done) fs
+
+-- The fields in the order of their ids, those of the same id in the order they came in: a record's or a variant's fields
+-- as the table holds them.
+abbrev pub sorted : List Field → List Field
+sorted fs = sorted_onto [] fs
+
+-- No field after these has the id `x`.
+abbrev pub fresh : ℕ → List Field → Bool
+fresh x [] = true
+fresh x (f ∷ fs) = cond (eqb x f.id) false (fresh x fs)
+
+-- The fields' ids differ two by two, as a computation.
+abbrev pub nodup : List Field → Bool
+nodup [] = true
+nodup (f ∷ fs) = cond (fresh f.id fs) (nodup fs) false
+
+-- What `Error::text` gives.
+abbrev pub error_text : Error → List ℕ
+-- candid: the message doesn't start with DIDL
+error_text Error.Magic =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 116, 104, 101, 32, 109, 101, 115, 115, 97, 103, 101, 32, 100, 111, 101, 115, 110, 39, 116, 32, 115, 116, 97, 114, 116, 32, 119, 105, 116, 104, 32, 68, 73, 68, 76 ]
+-- candid: the message ends too early
+error_text Error.Truncated =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 116, 104, 101, 32, 109, 101, 115, 115, 97, 103, 101, 32, 101, 110, 100, 115, 32, 116, 111, 111, 32, 101, 97, 114, 108, 121 ]
+-- candid: a malformed type
+error_text Error.BadType =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 32, 109, 97, 108, 102, 111, 114, 109, 101, 100, 32, 116, 121, 112, 101 ]
+-- candid: a malformed value
+error_text Error.BadValue =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 32, 109, 97, 108, 102, 111, 114, 109, 101, 100, 32, 118, 97, 108, 117, 101 ]
+-- candid: a text that isn't UTF-8
+error_text Error.Utf8 =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 32, 116, 101, 120, 116, 32, 116, 104, 97, 116, 32, 105, 115, 110, 39, 116, 32, 85, 84, 70, 45, 56 ]
+-- candid: a value of the wrong type
+error_text Error.Mismatch =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 32, 118, 97, 108, 117, 101, 32, 111, 102, 32, 116, 104, 101, 32, 119, 114, 111, 110, 103, 32, 116, 121, 112, 101 ]
+-- candid: a missing field or argument
+error_text Error.Missing =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 32, 109, 105, 115, 115, 105, 110, 103, 32, 102, 105, 101, 108, 100, 32, 111, 114, 32, 97, 114, 103, 117, 109, 101, 110, 116 ]
+-- candid: a number out of range
+error_text Error.Range =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 32, 110, 117, 109, 98, 101, 114, 32, 111, 117, 116, 32, 111, 102, 32, 114, 97, 110, 103, 101 ]
+-- candid: types nest too deep
+error_text Error.TooDeep =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 116, 121, 112, 101, 115, 32, 110, 101, 115, 116, 32, 116, 111, 111, 32, 100, 101, 101, 112 ]
+-- candid: too many values
+error_text Error.TooMany =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 116, 111, 111, 32, 109, 97, 110, 121, 32, 118, 97, 108, 117, 101, 115 ]
+-- candid: bytes after the last argument
+error_text Error.Trailing =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 98, 121, 116, 101, 115, 32, 97, 102, 116, 101, 114, 32, 116, 104, 101, 32, 108, 97, 115, 116, 32, 97, 114, 103, 117, 109, 101, 110, 116 ]
+-- candid: an unsupported type
+error_text Error.Unsupported =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 97, 110, 32, 117, 110, 115, 117, 112, 112, 111, 114, 116, 101, 100, 32, 116, 121, 112, 101 ]
+-- candid: no such value
+error_text Error.NoSuchValue =
+    [ 99, 97, 110, 100, 105, 100, 58, 32, 110, 111, 32, 115, 117, 99, 104, 32, 118, 97, 108, 117, 101 ]
+
+abbrev pub bad_type : Error
+bad_type = Error.BadType

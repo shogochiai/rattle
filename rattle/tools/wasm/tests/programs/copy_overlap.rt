@@ -1,0 +1,61 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Task T10 of step 6: `Bulk CopyBytes`, a copy whose ranges may overlap, through `core::ptr::copy`. It is
+//! `memory.copy`, which copies as if through a buffer (`SPEC-step-3.md` section 8.9). Gives 40.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// The shifts, in an atomic so that the optimizer can't fold them.
+static SHIFT: AtomicU64 = AtomicU64::new(3);
+
+fn fresh() -> [u8; 64] {
+    let mut bytes = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        bytes[i] = i as u8 + 1;
+        i += 1;
+    }
+    bytes
+}
+
+/// Copies `count` bytes from `from` to `to` within `bytes`.
+#[inline(never)]
+fn copy_within(bytes: &mut [u8; 64], from: usize, to: usize, count: usize) {
+    unsafe {
+        let base = bytes.as_mut_ptr();
+        core::ptr::copy(base.add(from), base.add(to), count);
+    }
+}
+
+/// 0 if `bytes` holds what `fresh` gave after `count` bytes from `from` were copied to `to`.
+fn check(bytes: &[u8; 64], from: usize, to: usize, count: usize) -> u8 {
+    let mut i = 0;
+    while i < 64 {
+        let want = if i >= to && i < to + count { (i - to + from) as u8 + 1 } else { i as u8 + 1 };
+        if bytes[i] != want {
+            return 1;
+        }
+        i += 1;
+    }
+    0
+}
+
+fn main() -> u8 {
+    let shift = SHIFT.load(Ordering::SeqCst) as usize;
+    let mut status = 40;
+    // Forward: the target is after the source, and the ranges overlap.
+    let mut a = fresh();
+    copy_within(&mut a, 10, 10 + shift, 20);
+    status += check(&a, 10, 10 + shift, 20);
+    // Backward: the target is before the source.
+    let mut b = fresh();
+    copy_within(&mut b, 30, 30 - shift, 20);
+    status += 2 * check(&b, 30, 30 - shift, 20);
+    // No overlap, and an empty copy.
+    let mut c = fresh();
+    copy_within(&mut c, 0, 40, 16);
+    copy_within(&mut c, 5, 6, 0);
+    status += 4 * check(&c, 0, 40, 16);
+    status
+}

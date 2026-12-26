@@ -1,0 +1,10 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn width<T>() -> usize {
+    core::mem::size_of::<T>()
+}
+
+fn main() -> u8 {
+    (width::<u8>() + width::<u32>() * 2 + width::<(u8, u64)>()) as u8
+}

@@ -1,0 +1,16 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister with a writable static that is larger than the room that a kept module has for them. Without `--kept`
+//! the tool builds it.
+
+use ic0::State;
+
+static BIG: State<[u8; 2200000]> = State::new([0; 2200000]);
+
+#[unsafe(export_name = "canister_update_set")]
+pub extern "C" fn set() {
+    let at = ic0::argument_size();
+    BIG.with(|big| big[at] = 1);
+    ic0::reply(&[]);
+}

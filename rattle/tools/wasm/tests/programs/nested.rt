@@ -1,0 +1,31 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[derive(Drop)]
+struct Inner {
+    a: u16,
+    b: u64,
+}
+
+#[derive(Drop)]
+struct Outer {
+    tag: u8,
+    inner: Inner,
+    xs: [u32; 3],
+}
+
+fn build(k: u32) -> Outer {
+    Outer { tag: 2, inner: Inner { a: 300, b: 5 }, xs: [k, k + 1, k + 2] }
+}
+
+fn weigh(o: &Outer) -> u64 {
+    o.tag as u64 + (o.inner.a / 100) as u64 + o.inner.b + o.xs[1] as u64
+}
+
+fn main() -> u8 {
+    let mut o = build(10);
+    o.inner.b = 7;
+    o.xs[2] = 1;
+    let c = o;
+    (weigh(&c) + c.xs[2] as u64) as u8
+}

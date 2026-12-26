@@ -1,0 +1,42 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A `Bulk` copy of 0 bytes asks nothing of its pointers, while `memory.copy` checks both ranges also for a size of
+//! 0: the tool runs it only for a size above 0. Pointers far past the memory, 2^40, and a count that the optimizer
+//! can't see is 0, through `CopyNonoverlapping` and `CopyBytes`; then a count of 2 that still copies. Gives 47.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// The counts, in atomics so that the optimizer can't fold them.
+static NONE: AtomicU64 = AtomicU64::new(0);
+static TWO: AtomicU64 = AtomicU64::new(2);
+
+#[inline(never)]
+fn copy_apart(source: *const u8, target: *mut u8, count: usize) {
+    unsafe { core::ptr::copy_nonoverlapping(source, target, count) };
+}
+
+#[inline(never)]
+fn copy_any(source: *const u8, target: *mut u8, count: usize) {
+    unsafe { core::ptr::copy(source, target, count) };
+}
+
+fn main() -> u8 {
+    let far = 1_099_511_627_776 as *mut u8; // 2^40
+    let none = NONE.load(Ordering::Relaxed) as usize;
+    let mut bytes = [1u8, 2, 3, 4];
+    let p = &mut bytes as *mut [u8; 4] as *mut u8;
+    copy_apart(far, p, none);
+    copy_apart(p, far, none);
+    copy_any(far, far, none);
+    copy_any(p, far, none);
+    let two = TWO.load(Ordering::Relaxed) as usize;
+    copy_apart(p, unsafe { p.add(2) }, two);
+    copy_any(p, unsafe { p.add(1) }, two);
+    // [1, 2, 1, 2], then [1, 1, 2, 2].
+    let mut status = 47;
+    if bytes != [1, 1, 2, 2] {
+        status += 100;
+    }
+    status
+}
