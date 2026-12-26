@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Two roots, one of which calls the other, and a thread that a root starts. `roots.json` is the
+//! record.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn shared(n: u32) -> u32 {
+    if n > 2 { 1 } else { 0 }
+}
+
+/// A root that calls itself. `outer` and `main` call it too.
+fn inner(n: u32) -> u32 {
+    if n == 0 {
+        return shared(1);
+    }
+    inner(n - 1) + shared(3)
+}
+
+/// A root. The next round of its loop follows a call of the other root.
+fn outer() -> u32 {
+    let mut sum = 0;
+    for n in 0..2 {
+        sum += shared(n) + inner(n);
+    }
+    let thread = std::thread::spawn(|| shared(9));
+    sum + thread.join().unwrap()
+}
+
+fn main() {
+    let sum = outer() + inner(0) + shared(5);
+    std::env::set_current_dir("/").unwrap();
+    println!("{sum}");
+}

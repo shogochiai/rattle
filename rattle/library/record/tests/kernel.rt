@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The system calls of the programs here. It is compiled without the calls of the recorder, so none of them is a path.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+/// # Safety
+///
+/// The child has only the thread that called this, so a lock that another one held stays held.
+pub unsafe fn fork() -> isize {
+    unsafe { linux_calls::fork() }
+}
+
+/// # Safety
+///
+/// `usage` is null, or has room for what Linux writes.
+pub unsafe fn wait4(child: isize, status: &mut i32, options: u32, usage: *mut u8) -> isize {
+    unsafe { linux_calls::wait4(child as i32, status, options, usage) }
+}
+
+/// # Safety
+///
+/// The lists end with a null pointer, and each text with a zero.
+pub unsafe fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize {
+    unsafe { linux_calls::execve(path, words, variables) }
+}
+
+pub fn exit_group(status: u8) -> ! {
+    loop {
+        unsafe { linux_calls::exit_group(status) };
+    }
+}
+
+pub fn close_range(first: u32, last: u32, flags: u32) -> isize {
+    unsafe { linux_calls::close_range(first, last, flags) }
+}
+
+pub fn dup2(from: i32, to: i32) -> isize {
+    unsafe { linux_calls::dup2(from as u32, to as u32) }
+}
+
+pub fn setrlimit(resource: u32, limit: &[u64; 2]) -> isize {
+    unsafe { linux_calls::setrlimit(resource, limit.as_ptr()) }
+}
+
+pub fn getpid() -> isize {
+    unsafe { linux_calls::getpid() }
+}
+
+pub fn kill(process: isize, signal: i32) -> isize {
+    unsafe { linux_calls::kill(process as u32, signal as u32) }
+}

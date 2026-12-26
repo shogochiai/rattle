@@ -12,6 +12,10 @@ pub enum Platform {
 }
 
 impl Platform {
+    pub fn is_linux(self) -> bool {
+        matches!(self, Platform::Linux)
+    }
+
     pub fn is_windows(self) -> bool {
         matches!(self, Platform::Windows)
     }

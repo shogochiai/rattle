@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The list of the roots.
+
+use crate::text::number_in;
+use std::fs;
+
+/// The ids in a file that has one on each line, in order.
+#[unconfined]
+pub(crate) fn read(path: &str) -> Result<Vec<u64>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("can't read {path}: {error}")),
+    };
+    let mut roots = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match number_in(line) {
+            Some(id) => roots.push(id),
+            None => return Err(format!("{path} has `{line}`, which isn't a function's id")),
+        }
+    }
+    roots.sort_unstable();
+    Ok(roots)
+}

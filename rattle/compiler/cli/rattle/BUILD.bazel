@@ -49,6 +49,7 @@ rattle_binary(
         "//compiler/lemmas/goals:goal_lemmas",
         "//compiler/limits",
         "//compiler/mir",
+        "//compiler/mir/paths:mir_paths",
         "//compiler/pool",
         "//compiler/pool/parallel",
         "//compiler/proving/goals",
