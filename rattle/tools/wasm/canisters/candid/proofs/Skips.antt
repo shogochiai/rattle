@@ -1,0 +1,178 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Decoder::skip` leaves what is left after the value that the specification reads, for every message.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Skips ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Err, List, None, Ok, Result, Some, ⊤, eqb, false, inl, inr, leb, length, ltb, refl, true, ℕ, ◌-◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop
+from std.Path use ap, sym, ◌∙◌
+from Rattle.candid.crate.needs use impl-Decoder-skip-returns-in_err-skip-clause-means-goal, impl-Decoder-skip-returns-in_err-field-clause-means-goal,
+    impl-Decoder-skip-returns-in_err-skip-2-clause-means-goal, impl-Decoder-skip-returns-clause-means-goal
+from Rattle.candid.specs use shape, size_of
+from Rattle.candid.specs.Lemmas.Numbers use means-ok, rest_of
+from Rattle.candid.specs.Lemmas.Skipping use agreed, agreed-not, fields-none, fields-out, items-none, fixed-rest, means-skips, none-is, rest-is, rest-map, skips-err,
+    skips-map, skips-ok, sleb-skips, taken-rest
+from Rattle.candid.specs.Message use Skips, Tree, limit, read_bytes, read_fields, read_items, read_primitive, read_principal, read_sleb, read_text, read_uleb, read_value
+from Rattle.candid.types use Error, Shape, «Type»
+
+pub impl-Decoder-skip-returns-in_err-skip-clause-means {𝓁} : impl-Decoder-skip-returns-in_err-skip-clause-means-goal {𝓁}
+impl-Decoder-skip-returns-in_err-skip-clause-means known zero enough inside = absurd (omega (enough, known.if-depth-gt64.is))
+impl-Decoder-skip-returns-in_err-skip-clause-means known (suc f) enough inside =
+    let L = known.loop-k in
+    let i = L.invariant in
+    let n = known.in_ok-count.field-0 in
+    let W = known.args.self.old.wire in
+    let left : n - L.k ≡ suc (n - suc L.k) = omega (known.loop-k-test.is) in
+    let r = read_value f W known.in-Vec.field-0 in
+    let c = drop L.self.at L.self.input in
+    let m = rw (i.1.1) at (known.skip-in-Vec.ensures.means f (omega (enough)) (i.2 inside)) in
+    elim (skips-err known.skip-in-Vec.result known.in_err-skip.field-0 (r c) _ m known.in_err-skip.is) [
+      inl none ↦ inl (none-is _ (i.3 f (omega (enough)) inside ∙ rw left (items-none r (n - suc L.k) c none)))
+    | inr far ↦ inr far
+    ]
+
+pub impl-Decoder-skip-returns-in_err-field-clause-means {𝓁} : impl-Decoder-skip-returns-in_err-field-clause-means-goal {𝓁}
+impl-Decoder-skip-returns-in_err-field-clause-means known zero enough inside = absurd (omega (enough, known.if-depth-gt64.is))
+impl-Decoder-skip-returns-in_err-field-clause-means known (suc f) enough inside =
+    let L = known.loop-k-in-Record in
+    let i = L.invariant in
+    let first = known.in-Record.field-0 in
+    let n = known.in-Record.field-1 in
+    let W = known.args.self.old.wire in
+    let left : n - L.k ≡ suc (n - suc L.k) = omega (known.loop-k-in-Record-test.is) in
+    let out = agreed-not _ known.in_err-field.field-0 (sym known.in_err-field.is ∙ known.wire_field-field.ensures.agrees) in
+    let out2 = rw (i.1.1) at out.1 in
+    inl (none-is _ (i.3 f (omega (enough)) inside ∙ rw left (fields-out (read_value f W) W first L.k (n - suc L.k) (drop L.self.at L.self.input) out.0 out2)))
+
+pub impl-Decoder-skip-returns-in_err-skip-2-clause-means {𝓁} : impl-Decoder-skip-returns-in_err-skip-2-clause-means-goal {𝓁}
+impl-Decoder-skip-returns-in_err-skip-2-clause-means known zero enough inside = absurd (omega (enough, known.if-depth-gt64.is))
+impl-Decoder-skip-returns-in_err-skip-2-clause-means known (suc f) enough inside =
+    let L = known.loop-k-in-Record in
+    let i = L.invariant in
+    let first = known.in-Record.field-0 in
+    let n = known.in-Record.field-1 in
+    let W = known.args.self.old.wire in
+    let left : n - L.k ≡ suc (n - suc L.k) = omega (known.loop-k-in-Record-test.is) in
+    let field = known.in_ok-field.field-0 in
+    let there = rw (i.1.1) at (agreed _ field (sym known.in_ok-field.is ∙ known.wire_field-field.ensures.agrees)) in
+    let c = drop L.self.at L.self.input in
+    let m = rw (i.1.1) at (known.skip-in-Record.ensures.means f (omega (enough)) (i.2 inside)) in
+    elim (skips-err known.skip-in-Record.result known.in_err-skip-2.field-0 (read_value f W field.ty c) _ m known.in_err-skip-2.is) [
+      inl none ↦ inl (none-is _ (i.3 f (omega (enough)) inside
+        ∙ rw left (fields-none (read_value f W) W first L.k (n - suc L.k) c field there none)))
+    | inr far ↦ inr far
+    ]
+
+pub impl-Decoder-skip-returns-clause-means {𝓁} : impl-Decoder-skip-returns-clause-means-goal {𝓁}
+impl-Decoder-skip-returns-clause-means known zero enough inside = absurd (omega (enough, known.if-depth-gt64.is))
+impl-Decoder-skip-returns-clause-means known (suc f) enough inside =
+    let W = known.args.self.old.wire in
+    let ty = known.args.wire in
+    let S = known.borrow-spend.new in
+    let sk = known.spend.ensures.keeps in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let start : drop S.at S.input ≡ bs = rw (sk.3, sk.0) refl in
+    let within : S.at ≤ length S.input = rw (sk.3, sk.0) inside in
+    let known-shape : shape W ty ≡ Ok known.in_ok-wire_shape.field-0 =
+      rw (sk.1) at (agreed _ known.in_ok-wire_shape.field-0 (sym known.in_ok-wire_shape.is ∙ known.wire_shape.ensures.agrees)) in
+    let top = known.match-wire_shape in
+    elim top.branch [
+      inl way ↦
+        let sh : shape W ty ≡ Ok (Shape.Primitive way.in-Primitive.field-0) = known-shape ∙ ap (λ s. Ok s) way.in-Primitive.is in
+        rw (sh, way.value-is) (elim way.match-ty.branch [
+          inl w ↦ rw (w.value-is, w.end-self, sk.3, sk.0) (elim w.in-Null.is [ inl k ↦ rw k.is (_, refl) | inr k ↦ rw k.is (_, refl) ])
+        | inr (inl w) ↦
+            let b = means-ok w.byte.result w.in_ok-byte.field-0 _ _ w.byte.ensures.means w.in_ok-byte.is in
+            let b1 = rw start at b in
+            rw (w.in-Bool.is, b1, w.value-is) (elim w.match-byte.branch [
+              inl v ↦ rw v.value-is (elim v.in_0.is [ inl e ↦ rw e (_, refl) | inr e ↦ rw e (_, refl) ])
+            | inr v ↦
+                let big : leb w.in_ok-byte.field-0 1 ≡ false = grind (v.in_default.is) in
+                rw (v.value-is, big) (inl refl)
+            ])
+        | inr (inr (inl w)) ↦
+            let m = rw start at w.skip_number.ensures.means in
+            rw w.value-is (elim w.in-Nat.is [
+              inl k ↦ rw k.is (skips-map _ (read_uleb bs) (λ n. Tree.Nat n) _ (means-skips _ (read_uleb bs) _ m))
+            | inr k ↦ rw k.is (skips-map _ (read_sleb bs) (λ n. Tree.Int n) _ (means-skips _ (read_sleb bs) _ (sleb-skips _ bs _ m)))
+            ])
+        | inr (inr (inr (inl w))) ↦
+            let m = rw start at (w.skip_text.ensures.means within) in
+            rw (w.value-is, w.in-Text.is) (skips-map _ (read_text bs) (λ p. Tree.Text p) _ (means-skips _ (read_text bs) _ m))
+        | inr (inr (inr (inr (inl w)))) ↦
+            let m = rw start at (w.skip_principal.ensures.means within) in
+            rw (w.value-is, w.in-Principal.is) (skips-map _ (read_principal bs) (λ p. Tree.Principal p) _ (means-skips _ (read_principal bs) _ m))
+        | inr (inr (inr (inr (inr (inl w))))) ↦ rw (w.value-is, w.in-Empty.is) (inl refl)
+        | inr (inr (inr (inr (inr (inr (inl w)))))) ↦ rw (w.value-is, w.in-At.is) (inl refl)
+        | inr (inr (inr (inr (inr (inr (inr w)))))) ↦
+            let t = way.in-Primitive.field-0 in
+            let some : size_of t ≢ 0 = grind (w.in_default-ty.is) in
+            let m = rw start at (means-ok w.take.result w.in_ok-take.field-0 _ _ (w.take.ensures.means within) w.in_ok-take.is) in
+            let size : w.fixed_size.result ≡ size_of t = w.fixed_size.ensures.size in
+            rw w.value-is (rest-is _ _ (fixed-rest t bs some ∙ rw size at (taken-rest _ _ _ _ m)))
+        ])
+    | inr (inl way) ↦
+        let sh : shape W ty ≡ Ok (Shape.Opt way.in-Opt.field-0) = known-shape ∙ ap (λ s. Ok s) way.in-Opt.is in
+        let bk = way.byte-in-Opt.ensures.keeps in
+        let b = rw start at (means-ok way.byte-in-Opt.result way.in_ok-byte-2.field-0 _ _ way.byte-in-Opt.ensures.means way.in_ok-byte-2.is) in
+        rw (sh, way.value-is, b) (elim way.match-byte-in-Opt.branch [
+          inl w ↦ rw (w.value-is, w.in_0-byte.is, w.end-self) (_, refl)
+        | inr (inl w) ↦
+            let m = rw (bk.1 ∙ sk.1) at (w.skip.ensures.means f (omega (enough)) (way.byte-in-Opt.ensures.within within)) in
+            rw (w.value-is, w.in_1.is) (skips-map _ _ (λ v. Tree.Present v) _ m)
+        | inr (inr w) ↦
+            let a : eqb way.in_ok-byte-2.field-0 0 ≡ false = grind (w.in_default-byte.is) in
+            let b : eqb way.in_ok-byte-2.field-0 1 ≡ false = grind (w.in_default-byte.is) in
+            rw (w.value-is, a, b) (inl refl)
+        ])
+    | inr (inr (inl way)) ↦
+        let L = way.loop-k in
+        let i = L.invariant in
+        let done : way.in_ok-count.field-0 - L.k ≡ 0 = omega (way.loop-k-test.is) in
+        rw (way.value-is, way.end-self) (rest-is _ _ (i.3 f (omega (enough)) inside ∙ rw done refl))
+    | inr (inr (inr (inl way))) ↦
+        let L = way.loop-k-in-Record in
+        let i = L.invariant in
+        let done : way.in-Record.field-1 - L.k ≡ 0 = omega (way.loop-k-in-Record-test.is) in
+        rw (way.value-is, way.end-self) (rest-is _ _ (i.3 f (omega (enough)) inside ∙ rw done refl))
+    | inr (inr (inr (inr (inl way)))) ↦
+        let sh : shape W ty ≡ Ok (Shape.Variant way.in-Variant.field-0 way.in-Variant.field-1) = known-shape ∙ ap (λ s. Ok s) way.in-Variant.is in
+        let ik = way.size-index.ensures.keeps in
+        let k = way.in_ok-index.field-0 in
+        let u = rw start at (means-ok way.size-index.result k _ _ way.size-index.ensures.means way.in_ok-index.is) in
+        let small : ltb k way.in-Variant.field-1 ≡ true = (ltb-eq-true_iff k way.in-Variant.field-1).1 way.if-index-count.is in
+        let field = way.in_ok-field-2.field-0 in
+        let there = rw (ik.1 ∙ sk.1) at (agreed _ field (sym way.in_ok-field-2.is ∙ way.wire_field-field-in-Variant.ensures.agrees)) in
+        let m = rw (ik.1 ∙ sk.1) at (way.skip-in-Variant.ensures.means f (omega (enough)) (way.size-index.ensures.within within)) in
+        rw (sh, way.value-is, u, small, there) (skips-map _ _ (λ v. Tree.Variant k v) _ m)
+    | inr (inr (inr (inr (inr way)))) ↦
+        let sh : shape W ty ≡ Ok (Shape.Foreign way.in-Foreign.field-0) = known-shape ∙ ap (λ s. Ok s) way.in-Foreign.is in
+        rw (sh, way.value-is) (elim way.match-wire_shape-in-Foreign.branch [
+          inl w ↦
+            let m = rw start at (w.skip_principal-in-Service.ensures.means within) in
+            rw (w.value-is, w.in-Service.is) (skips-map _ (read_principal bs) (λ p. Tree.Service p) _ (means-skips _ (read_principal bs) _ m))
+        | inr (inl w) ↦
+            let flag = rw start at (means-ok w.byte-in-Func.result w.in_ok-byte-3.field-0 _ _ w.byte-in-Func.ensures.means w.in_ok-byte-3.is) in
+            let one = rw w.if-byte-ne1.is at flag in
+            let B = w.borrow-byte-in-Func.new in
+            let P = w.borrow-skip_principal-in-Func.new in
+            let b-in = w.byte-in-Func.ensures.within within in
+            let pm = means-skips _ (read_principal (drop B.at B.input)) _ (w.skip_principal-in-Func.ensures.means b-in) in
+            let p = skips-ok _ (read_principal (drop B.at B.input)) (drop P.at P.input) pm w.in_ok-skip_principal.is in
+            let m = means-skips _ (read_text (drop P.at P.input)) _ (w.skip_text-in-Func.ensures.means (w.skip_principal-in-Func.ensures.within b-in)) in
+            rw (w.value-is, w.in-Func.is, one, p.1) (skips-map _ (read_text (drop P.at P.input)) (λ t. Tree.Func) _ m)
+        | inr (inr w) ↦
+            let u = rw start at (means-ok w.size-count-in-Future.result w.in_ok-count-2.field-0 _ _ w.size-count-in-Future.ensures.means w.in_ok-count-2.is) in
+            let C = w.borrow-size-in-Future.new in
+            let N = w.borrow-skip_number-in-Future.new in
+            let c-in = w.size-count-in-Future.ensures.within within in
+            let n = skips-ok _ (read_uleb (drop C.at C.input)) (drop N.at N.input) (means-skips _ (read_uleb (drop C.at C.input)) _ w.skip_number-in-Future.ensures.means)
+                w.in_ok-skip_number.is in
+            let m = means-ok w.take-in-Future.result w.in_ok-take-2.field-0 _ _ (w.take-in-Future.ensures.means (w.skip_number-in-Future.ensures.within c-in)) w.in_ok-take-2.is in
+            rw (w.value-is, w.in-Future.is, u, n.1) (rest-is _ _ (rest-map (read_bytes w.in_ok-count-2.field-0 (drop N.at N.input)) (λ r. Tree.Future) ∙ taken-rest _ _ _ _ m))
+        ])
+    ]

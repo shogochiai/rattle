@@ -1,0 +1,21 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[derive(Drop)]
+struct Point {
+    x: u32,
+    y: u64,
+}
+
+fn make(a: u32, b: u64) -> Point {
+    Point { x: a, y: b }
+}
+
+fn sum(p: Point) -> u64 {
+    p.x as u64 + p.y
+}
+
+fn main() -> u8 {
+    let p = make(3, 4);
+    sum(p) as u8
+}

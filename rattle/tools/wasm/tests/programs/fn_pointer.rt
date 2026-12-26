@@ -1,0 +1,44 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Task T10 of step 6: `FunctionPointer`, as `library/heap` uses it, to name a function that nothing calls in a
+//! canister. In the tool's module a pointer is the index of its function's entry in the module's table, from 1 on.
+//! Calls through it are refused, and an address differs from host to host (rule R30), so this program only checks
+//! that a pointer is not null: `Option` keeps `None` as the null pointer. Gives 43.
+
+fn double(x: u32) -> u32 {
+    x * 2
+}
+
+fn triple(x: u32) -> u32 {
+    x * 3
+}
+
+fn pick<T: Copy>(x: T) -> T {
+    x
+}
+
+/// Whether there is a function.
+#[inline(never)]
+fn present<T>(f: Option<fn(T) -> T>) -> bool {
+    f.is_some()
+}
+
+fn main() -> u8 {
+    let mut status = 43;
+    if !present::<u32>(Some(double)) || !present::<u32>(Some(triple)) {
+        status += 1;
+    }
+    // Two instances of one generic function, each with its entry.
+    if !present::<u8>(Some(pick::<u8>)) || !present::<u64>(Some(pick::<u64>)) {
+        status += 2;
+    }
+    if present::<u32>(None) {
+        status += 4;
+    }
+    // The functions are still called directly.
+    if double(4) + triple(1) != 11 || pick(5u8) != 5 {
+        status += 8;
+    }
+    status
+}

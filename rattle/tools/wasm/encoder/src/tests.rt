@@ -1,0 +1,472 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{
+    Code, Custom, Data, Export, Function, Import, Memory, Module, ValType, encode, length, module, module_with,
+    module_with_table, op, signed, unsigned,
+};
+
+fn constant32(n: i32) -> Vec<u8> {
+    let mut code = Code::new();
+    code.i32_const(n);
+    code.bytes().to_vec()
+}
+
+#[test]
+fn golden_module() {
+    let mut code = Code::new();
+    code.i32_const(7);
+    let main = Function {
+        parameters: Vec::new(),
+        results: vec![ValType::I32],
+        locals: Vec::new(),
+        code,
+    };
+    let expected: [u8; 62] = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, //
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, //
+        0x03, 0x02, 0x01, 0x00, //
+        0x05, 0x03, 0x01, 0x04, 0x11, //
+        0x06, 0x09, 0x01, 0x7e, 0x01, 0x42, 0x80, 0x80, 0xc4, 0x00, 0x0b, //
+        0x07, 0x11, 0x02, 0x04, 0x6d, 0x61, 0x69, 0x6e, 0x00, 0x00, //
+        0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, //
+        0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b,
+    ];
+    assert!(module(&[main], "main", &no_data()) == Some(expected.to_vec()));
+}
+
+/// The golden canister module of section 8.8 of `SPEC-step-4.md`: two imports, and one function that calls the second.
+#[test]
+fn golden_canister_module() {
+    let import = |name: &str, parameters: Vec<ValType>| Import {
+        module: String::from("ic0"),
+        name: String::from(name),
+        parameters,
+        results: Vec::new(),
+    };
+    let imports = [import("trap", vec![ValType::I64, ValType::I64]), import("msg_reply", Vec::new())];
+    let mut code = Code::new();
+    code.call(1);
+    let greet = Function { parameters: Vec::new(), results: Vec::new(), locals: Vec::new(), code };
+    let exports = [Export { name: String::from("canister_query greet"), function: 2 }];
+    let expected: [u8; 115] = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, //
+        0x01, 0x0c, 0x03, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x00, 0x00, 0x60, 0x00, 0x00, //
+        0x02, 0x1c, 0x02, //
+        0x03, 0x69, 0x63, 0x30, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00, //
+        0x03, 0x69, 0x63, 0x30, 0x09, 0x6d, 0x73, 0x67, 0x5f, 0x72, 0x65, 0x70, 0x6c, 0x79, 0x00, 0x01, //
+        0x03, 0x02, 0x01, 0x02, //
+        0x05, 0x03, 0x01, 0x04, 0x11, //
+        0x06, 0x09, 0x01, 0x7e, 0x01, 0x42, 0x80, 0x80, 0xc4, 0x00, 0x0b, //
+        0x07, 0x21, 0x02, //
+        0x14, 0x63, 0x61, 0x6e, 0x69, 0x73, 0x74, 0x65, 0x72, 0x5f, 0x71, 0x75, 0x65, 0x72, 0x79, 0x20, 0x67, 0x72,
+        0x65, 0x65, 0x74, 0x00, 0x02, //
+        0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, //
+        0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x01, 0x0b,
+    ];
+    assert!(module_with(&imports, &[greet], &exports, &no_data()) == Some(expected.to_vec()));
+}
+
+/// The memory map of section 8.3 of `SPEC-step-2.md`, without statics.
+fn no_data() -> Memory {
+    Memory { stack_top: 1114112, data_base: 1114112, data: Vec::new() }
+}
+
+/// The module of the first test of section 8.12: it reads the first byte of the data.
+fn reads_data(data: Vec<u8>) -> Option<Vec<u8>> {
+    let mut code = Code::new();
+    code.i64_const(1114112);
+    code.memory(op::I32_LOAD8_U);
+    let main = Function { parameters: Vec::new(), results: vec![ValType::I32], locals: Vec::new(), code };
+    module(&[main], "main", &Memory { stack_top: 1114112, data_base: 1114112, data })
+}
+
+/// Section 8.12, test 1: 83 bytes, and `wasmtime` gives 42.
+#[test]
+fn module_with_data() {
+    let expected: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01,
+        0x00, 0x05, 0x03, 0x01, 0x04, 0x12, 0x06, 0x09, 0x01, 0x7e, 0x01, 0x42, 0x80, 0x80, 0xc4, 0x00, 0x0b, 0x07,
+        0x11, 0x02, 0x04, 0x6d, 0x61, 0x69, 0x6e, 0x00, 0x00, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00,
+        0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x42, 0x80, 0x80, 0xc4, 0x00, 0x2d, 0x00, 0x00, 0x0b, 0x0b, 0x0d, 0x01, 0x00,
+        0x42, 0x80, 0x80, 0xc4, 0x00, 0x0b, 0x04, 0x2a, 0x01, 0x02, 0x03,
+    ];
+    assert!(expected.len() == 83);
+    assert!(reads_data(vec![0x2a, 0x01, 0x02, 0x03]) == Some(expected));
+}
+
+/// Section 8.12, test 2: without data there is no data section, and the memory has 17 pages.
+#[test]
+fn module_without_data() {
+    let Some(bytes) = reads_data(Vec::new()) else {
+        panic!("no module");
+    };
+    assert!(bytes.len() == 83 - 15);
+    assert!(bytes[19..24].to_vec() == vec![0x05, 0x03, 0x01, 0x04, 0x11]);
+    assert!(bytes[bytes.len() - 1] == 0x0b);
+}
+
+/// The prologue and the epilogue of section 8.4, for `FP = 4` and `F = 16`.
+#[test]
+fn frame() {
+    let mut code = Code::new();
+    code.global_get(0);
+    code.i64_const(16 + 65536);
+    code.op(op::I64_LT_U);
+    code.begin(op::IF);
+    code.op(op::UNREACHABLE);
+    code.op(op::END);
+    code.global_get(0);
+    code.i64_const(16);
+    code.op(op::I64_SUB);
+    code.local_tee(4);
+    code.global_set(0);
+    let prologue: Vec<u8> = vec![
+        0x23, 0x00, 0x42, 0x90, 0x80, 0x04, 0x54, 0x04, 0x40, 0x00, 0x0b, 0x23, 0x00, 0x42, 0x10, 0x7d, 0x22, 0x04,
+        0x24, 0x00,
+    ];
+    assert!(code.bytes().to_vec() == prologue);
+
+    let mut epilogue = Code::new();
+    epilogue.local_get(4);
+    epilogue.i64_const(16);
+    epilogue.op(op::I64_ADD);
+    epilogue.global_set(0);
+    assert!(epilogue.bytes().to_vec() == vec![0x20, 0x04, 0x42, 0x10, 0x7c, 0x24, 0x00]);
+
+    code.append(&epilogue);
+    assert!(code.bytes().len() == prologue.len() + 7);
+}
+
+/// Loads, stores, copies and fills.
+#[test]
+fn memory_instructions() {
+    let mut code = Code::new();
+    code.memory(op::I64_STORE32);
+    code.memory(op::I32_LOAD16_S);
+    code.memory_copy();
+    code.memory_fill();
+    code.br_if(1);
+    code.op(op::SELECT);
+    code.op(op::DROP);
+    let expected: Vec<u8> = vec![
+        0x3e, 0x00, 0x00, 0x2e, 0x00, 0x00, 0xfc, 0x0a, 0x00, 0x00, 0xfc, 0x0b, 0x00, 0x0d, 0x01, 0x1b, 0x1a,
+    ];
+    assert!(code.bytes().to_vec() == expected);
+}
+
+#[test]
+fn constants() {
+    assert!(constant32(7) == vec![0x41, 0x07]);
+    assert!(constant32(200) == vec![0x41, 0xc8, 0x01]);
+    assert!(constant32(255) == vec![0x41, 0xff, 0x01]);
+    assert!(constant32(-1) == vec![0x41, 0x7f]);
+    let mut code = Code::new();
+    code.i64_const((1i64 << 40) + 5);
+    assert!(code.bytes().to_vec() == vec![0x42, 0x85, 0x80, 0x80, 0x80, 0x80, 0x20]);
+}
+
+#[test]
+fn numbers() {
+    let mut out = Vec::new();
+    unsigned(&mut out, 0);
+    unsigned(&mut out, 127);
+    unsigned(&mut out, 128);
+    unsigned(&mut out, 624485);
+    assert!(out == vec![0x00, 0x7f, 0x80, 0x01, 0xe5, 0x8e, 0x26]);
+
+    let mut out = Vec::new();
+    signed(&mut out, 0);
+    signed(&mut out, 63);
+    signed(&mut out, 64);
+    signed(&mut out, -64);
+    signed(&mut out, -65);
+    signed(&mut out, -123456);
+    assert!(out == vec![0x00, 0x3f, 0xc0, 0x00, 0x40, 0xbf, 0x7f, 0xc0, 0xbb, 0x78]);
+
+    let mut out = Vec::new();
+    signed(&mut out, i64::MIN);
+    assert!(out == vec![0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7f]);
+}
+
+/// The loop of the spec's `Exit` example, which counts to 10.
+#[test]
+fn counting_loop() {
+    let mut code = Code::new();
+    code.begin(op::BLOCK);
+    code.begin(op::LOOP);
+    code.local_get(0);
+    code.i32_const(10);
+    code.op(op::I32_EQ);
+    code.local_set(1);
+    code.local_get(1);
+    code.begin(op::IF);
+    code.br(2);
+    code.op(op::ELSE);
+    code.op(op::END);
+    code.local_get(0);
+    code.i32_const(1);
+    code.op(op::I32_ADD);
+    code.local_set(0);
+    code.br(0);
+    code.op(op::END);
+    code.op(op::END);
+    code.local_get(0);
+    code.op(op::RETURN);
+    code.op(op::UNREACHABLE);
+    let expected: Vec<u8> = vec![
+        0x02, 0x40, 0x03, 0x40, 0x20, 0x00, 0x41, 0x0a, 0x46, 0x21, 0x01, 0x20, 0x01, 0x04, 0x40,
+        0x0c, 0x02, 0x05, 0x0b, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x21, 0x00, 0x0c, 0x00, 0x0b, 0x0b,
+        0x20, 0x00, 0x0f, 0x00,
+    ];
+    assert!(code.bytes().to_vec() == expected);
+}
+
+#[test]
+fn lengths_fit_32_bits() {
+    let mut out = Vec::new();
+    assert!(length(&mut out, u32::MAX as usize).is_some());
+    assert_eq!(out, vec![0xff, 0xff, 0xff, 0xff, 0x0f]);
+    let mut out = Vec::new();
+    assert!(length(&mut out, u32::MAX as usize + 1).is_none());
+    assert!(out.is_empty());
+}
+
+/// Task T10 of step 6: a table of function references. Without entries the bytes are those of `module_with`. With
+/// entries there is a table section after the function section, of one more entry than given, and an element section
+/// after the export section that fills it from entry 1.
+#[test]
+fn table_of_functions() {
+    let function = || {
+        let mut code = Code::new();
+        code.i32_const(7);
+        Function { parameters: Vec::new(), results: vec![ValType::I32], locals: Vec::new(), code }
+    };
+    let functions = [function(), function()];
+    let export = || vec![Export { name: String::from("main"), function: 0 }];
+    let plain = module_with(&[], &functions, &export(), &no_data());
+    assert!(module_with_table(&[], &functions, &[], &export(), &no_data()) == plain);
+
+    let bytes = module_with_table(&[], &functions, &[1, 0], &export(), &no_data()).unwrap();
+    // Section 4: one table, funcref, no maximum, 3 entries.
+    let table = [0x04, 0x04, 0x01, 0x70, 0x00, 0x03];
+    // Section 9: one active segment in table 0 at i32.const 1, with functions 1 and 0.
+    let elements = [0x09, 0x08, 0x01, 0x00, 0x41, 0x01, 0x0b, 0x02, 0x01, 0x00];
+    let find = |part: &[u8]| bytes.windows(part.len()).position(|window| window == part);
+    let (Some(at_table), Some(at_elements)) = (find(&table), find(&elements)) else {
+        panic!("no table or no element section");
+    };
+    // The table comes before the memory section (5), and the elements before the code section (10).
+    let at_memory = find(&[0x05, 0x03, 0x01, 0x04]).unwrap();
+    assert!(at_table < at_memory && at_memory < at_elements);
+    assert!(bytes.len() == plain.unwrap().len() + table.len() + elements.len());
+}
+
+/// Step 1 of the upgrades: the parts that a module needs to keep its memory. `main` adds three bytes of memory: the
+/// two that the start function copies, and the one at the data's base.
+fn started_functions() -> Vec<Function> {
+    let mut main = Code::new();
+    for address in [1114120, 1114121, 1114112] {
+        main.i64_const(address);
+        main.memory(op::I32_LOAD8_U);
+    }
+    main.op(op::I32_ADD);
+    main.op(op::I32_ADD);
+    // Bytes 1 and 2 of the data segment, to 8 bytes after the data's base.
+    let mut start = Code::new();
+    start.i64_const(1114120);
+    start.i32_const(1);
+    start.i32_const(2);
+    start.memory_init();
+    vec![
+        Function { parameters: Vec::new(), results: vec![ValType::I32], locals: Vec::new(), code: main },
+        Function { parameters: Vec::new(), results: Vec::new(), locals: Vec::new(), code: start },
+    ]
+}
+
+fn started_memory() -> Memory {
+    Memory { stack_top: 1114112, data_base: 1114112, data: vec![0x07, 0x2a, 0x05, 0x09] }
+}
+
+fn main_export() -> Vec<Export> {
+    vec![Export { name: String::from("main"), function: 0 }]
+}
+
+/// The whole module, byte for byte: `wasm-tools parse` gives these 177 bytes for the same module as text, which is
+/// `tests/encoded.wat`. Function 1 is the start function; the data is a passive segment, with the data count section
+/// before the code; two custom sections come last, the first without contents. In `wasmtime`, `main` gives 47, which
+/// is 42 + 5 + 0: the byte at the data's base stays 0, because nothing places a passive segment, and without the
+/// start function all three would be 0. `tests/encoded.rt` writes the same module for `tests/check.sh`.
+#[test]
+fn golden_module_with_start() {
+    let custom = [
+        Custom { name: String::from("icp:private enhanced-orthogonal-persistence"), contents: Vec::new() },
+        Custom { name: String::from("note"), contents: vec![0x01, 0x02, 0x03] },
+    ];
+    let expected: [u8; 177] = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, //
+        0x01, 0x08, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, //
+        0x03, 0x03, 0x02, 0x00, 0x01, //
+        0x05, 0x03, 0x01, 0x04, 0x12, //
+        0x06, 0x09, 0x01, 0x7e, 0x01, 0x42, 0x80, 0x80, 0xc4, 0x00, 0x0b, //
+        0x07, 0x11, 0x02, 0x04, 0x6d, 0x61, 0x69, 0x6e, 0x00, 0x00, //
+        0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, //
+        // The start section: function 1.
+        0x08, 0x01, 0x01, //
+        // The data count section: one segment.
+        0x0c, 0x01, 0x01, //
+        0x0a, 0x2e, 0x02, //
+        0x1c, 0x00, 0x42, 0x88, 0x80, 0xc4, 0x00, 0x2d, 0x00, 0x00, 0x42, 0x89, 0x80, 0xc4, 0x00, 0x2d, 0x00, 0x00,
+        0x42, 0x80, 0x80, 0xc4, 0x00, 0x2d, 0x00, 0x00, 0x6a, 0x6a, 0x0b, //
+        // The start function, which ends with `memory.init` of segment 0 into memory 0.
+        0x0f, 0x00, 0x42, 0x88, 0x80, 0xc4, 0x00, 0x41, 0x01, 0x41, 0x02, 0xfc, 0x08, 0x00, 0x00, 0x0b, //
+        // The data section: one passive segment of four bytes.
+        0x0b, 0x07, 0x01, 0x01, 0x04, 0x07, 0x2a, 0x05, 0x09, //
+        // A custom section of 44 bytes: a name of 43 bytes and nothing else.
+        0x00, 0x2c, 0x2b, 0x69, 0x63, 0x70, 0x3a, 0x70, 0x72, 0x69, 0x76, 0x61, 0x74, 0x65, 0x20, 0x65, 0x6e, 0x68,
+        0x61, 0x6e, 0x63, 0x65, 0x64, 0x2d, 0x6f, 0x72, 0x74, 0x68, 0x6f, 0x67, 0x6f, 0x6e, 0x61, 0x6c, 0x2d, 0x70,
+        0x65, 0x72, 0x73, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x63, 0x65, //
+        // A custom section of 8 bytes: the name `note` and three bytes.
+        0x00, 0x08, 0x04, 0x6e, 0x6f, 0x74, 0x65, 0x01, 0x02, 0x03,
+    ];
+    let module = Module {
+        imports: &[],
+        functions: &started_functions(),
+        table: &[],
+        exports: &main_export(),
+        memory: &started_memory(),
+        start: Some(1),
+        data: Data::Passive,
+        custom: &custom,
+        pages: None,
+    };
+    assert!(encode(&module) == Some(expected.to_vec()));
+}
+
+/// Each new part alone adds its own section and nothing else, and without any of them the bytes are those of
+/// `module_with_table`.
+#[test]
+fn parts_of_a_module() {
+    let functions = started_functions();
+    let exports = main_export();
+    let memory = started_memory();
+    let plain = Module {
+        imports: &[],
+        functions: &functions,
+        table: &[],
+        exports: &exports,
+        memory: &memory,
+        start: None,
+        data: Data::Active,
+        custom: &[],
+        pages: None,
+    };
+    let base = module_with_table(&[], &functions, &[], &exports, &memory).unwrap();
+    assert!(encode(&plain) == Some(base.clone()));
+    // The active data section is the last 15 bytes, as in `module_with_data`.
+    let active = [0x0b, 0x0d, 0x01, 0x00, 0x42, 0x80, 0x80, 0xc4, 0x00, 0x0b, 0x04, 0x07, 0x2a, 0x05, 0x09];
+    assert!(base.ends_with(&active));
+    let find = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).position(|window| window == part);
+    let at_code = find(&base, &[0x0a, 0x2e, 0x02, 0x1c]).unwrap();
+
+    // A start function: three bytes between the export section and the code section.
+    let started = encode(&Module { start: Some(1), ..plain }).unwrap();
+    assert!(started.len() == base.len() + 3);
+    assert!(started[..at_code].to_vec() == base[..at_code].to_vec());
+    assert!(started[at_code..at_code + 3].to_vec() == vec![0x08, 0x01, 0x01]);
+    assert!(started[at_code + 3..].to_vec() == base[at_code..].to_vec());
+
+    // Passive data: the data count section before the code, and a segment without an offset, 6 bytes shorter.
+    let passive = encode(&Module { data: Data::Passive, ..plain }).unwrap();
+    assert!(passive.len() == base.len() + 3 - 6);
+    assert!(passive[..at_code].to_vec() == base[..at_code].to_vec());
+    assert!(passive[at_code..at_code + 3].to_vec() == vec![0x0c, 0x01, 0x01]);
+    assert!(passive.ends_with(&[0x0b, 0x07, 0x01, 0x01, 0x04, 0x07, 0x2a, 0x05, 0x09]));
+
+    // Custom sections: after everything else, in the order given.
+    let custom = [
+        Custom { name: String::from("b"), contents: vec![0xff] },
+        Custom { name: String::from("a"), contents: Vec::new() },
+    ];
+    let named = encode(&Module { custom: &custom, ..plain }).unwrap();
+    assert!(named[..base.len()].to_vec() == base);
+    assert!(named[base.len()..].to_vec() == vec![0x00, 0x03, 0x01, 0x62, 0xff, 0x00, 0x02, 0x01, 0x61]);
+}
+
+/// With a table, the start section comes before the element section, and the data count section after it. Passive
+/// data without bytes is still one segment, which `memory.init` can name; active data without bytes is no section.
+#[test]
+fn order_with_a_table() {
+    let functions = started_functions();
+    let exports = main_export();
+    let memory = Memory { stack_top: 1114112, data_base: 1114112, data: Vec::new() };
+    let module = Module {
+        imports: &[],
+        functions: &functions,
+        table: &[0],
+        exports: &exports,
+        memory: &memory,
+        start: Some(1),
+        data: Data::Passive,
+        custom: &[],
+        pages: None,
+    };
+    let bytes = encode(&module).unwrap();
+    // Start, then one element segment at index 1 with function 0, then the data count, then the code.
+    let middle = [0x08, 0x01, 0x01, 0x09, 0x07, 0x01, 0x00, 0x41, 0x01, 0x0b, 0x01, 0x00, 0x0c, 0x01, 0x01, 0x0a, 0x2e];
+    assert!(bytes.windows(middle.len()).any(|window| window == middle));
+    assert!(bytes.ends_with(&[0x0b, 0x03, 0x01, 0x01, 0x00]));
+
+    let active = encode(&Module { data: Data::Active, ..module }).unwrap();
+    assert!(active.len() == bytes.len() - 3 - 5);
+    assert!(active.ends_with(&[0xfc, 0x08, 0x00, 0x00, 0x0b]));
+}
+
+#[test]
+fn memory_init_instruction() {
+    let mut code = Code::new();
+    code.memory_init();
+    assert!(code.bytes().to_vec() == vec![0xfc, 0x08, 0x00, 0x00]);
+}
+
+#[test]
+fn memory_size_instruction() {
+    let mut code = Code::new();
+    code.memory_size();
+    assert!(code.bytes().to_vec() == vec![0x3f, 0x00]);
+}
+
+/// A first size that is given is the memory section's, whatever the data and the stack need; without one it is
+/// theirs.
+#[test]
+fn first_size_of_the_memory() {
+    let functions = started_functions();
+    let exports = main_export();
+    let memory = started_memory();
+    let plain = Module {
+        imports: &[],
+        functions: &functions,
+        table: &[],
+        exports: &exports,
+        memory: &memory,
+        start: None,
+        data: Data::Passive,
+        custom: &[],
+        pages: None,
+    };
+    // The memory section: one memory of 64 bits without a maximum, of 18 pages, then of 64, then of 300.
+    let section = |pages: &[u8]| {
+        let mut bytes = vec![0x05, 2 + pages.len() as u8, 0x01, 0x04];
+        bytes.extend_from_slice(pages);
+        bytes
+    };
+    let has = |bytes: &[u8], wanted: &[u8]| bytes.windows(wanted.len()).any(|window| window == wanted);
+    let needed = encode(&plain).unwrap();
+    assert!(has(&needed, &section(&[18])));
+    let given = encode(&Module { pages: Some(64), ..plain }).unwrap();
+    assert!(has(&given, &section(&[64])) && !has(&given, &section(&[18])));
+    assert!(given.len() == needed.len());
+    let wide = encode(&Module { pages: Some(300), ..plain }).unwrap();
+    assert!(has(&wide, &section(&[0xac, 0x02])));
+    assert!(wide.len() == needed.len() + 1);
+}

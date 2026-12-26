@@ -1,0 +1,11 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Statics of exactly 4 GiB: a data segment's length is a u32 in Wasm, so the tool refuses them before it
+// allocates the bytes.
+
+static BIG: [u8; 1 << 32] = [7; 1 << 32];
+
+fn main() -> u8 {
+    BIG[3]
+}

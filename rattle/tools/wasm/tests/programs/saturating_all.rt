@@ -1,0 +1,1002 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Step 9: `saturating_add`, `saturating_sub` and `saturating_mul` on the eight integer types, one step below, at
+//! and above each bound. Each case is a function of its operands, which `main` passes as constants, so that the optimizer of the
+//! default path keeps the operation. `main` gives the number of the first case that fails, plus one from case 73 on, or 73.
+
+/// `u8`: 253 saturating add 1
+fn case_1(a: u8, b: u8) -> bool {
+    a.saturating_add(b) == 254
+}
+
+/// `u8`: 253 saturating add 2
+fn case_2(a: u8, b: u8) -> bool {
+    a.saturating_add(b) == u8::MAX
+}
+
+/// `u8`: 253 saturating add 3
+fn case_3(a: u8, b: u8) -> bool {
+    a.saturating_add(b) == u8::MAX
+}
+
+/// `u8`: 2 saturating sub 1
+fn case_4(a: u8, b: u8) -> bool {
+    a.saturating_sub(b) == 1
+}
+
+/// `u8`: 2 saturating sub 2
+fn case_5(a: u8, b: u8) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u8`: 2 saturating sub 3
+fn case_6(a: u8, b: u8) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u8`: 2 saturating mul 127
+fn case_7(a: u8, b: u8) -> bool {
+    a.saturating_mul(b) == 254
+}
+
+/// `u8`: 15 saturating mul 17
+fn case_8(a: u8, b: u8) -> bool {
+    a.saturating_mul(b) == u8::MAX
+}
+
+/// `u8`: 16 saturating mul 16
+fn case_9(a: u8, b: u8) -> bool {
+    a.saturating_mul(b) == u8::MAX
+}
+
+/// `u8`: 255 saturating mul 255
+fn case_10(a: u8, b: u8) -> bool {
+    a.saturating_mul(b) == u8::MAX
+}
+
+/// `u16`: 65533 saturating add 1
+fn case_11(a: u16, b: u16) -> bool {
+    a.saturating_add(b) == 65534
+}
+
+/// `u16`: 65533 saturating add 2
+fn case_12(a: u16, b: u16) -> bool {
+    a.saturating_add(b) == u16::MAX
+}
+
+/// `u16`: 65533 saturating add 3
+fn case_13(a: u16, b: u16) -> bool {
+    a.saturating_add(b) == u16::MAX
+}
+
+/// `u16`: 2 saturating sub 1
+fn case_14(a: u16, b: u16) -> bool {
+    a.saturating_sub(b) == 1
+}
+
+/// `u16`: 2 saturating sub 2
+fn case_15(a: u16, b: u16) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u16`: 2 saturating sub 3
+fn case_16(a: u16, b: u16) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u16`: 2 saturating mul 32767
+fn case_17(a: u16, b: u16) -> bool {
+    a.saturating_mul(b) == 65534
+}
+
+/// `u16`: 255 saturating mul 257
+fn case_18(a: u16, b: u16) -> bool {
+    a.saturating_mul(b) == u16::MAX
+}
+
+/// `u16`: 256 saturating mul 256
+fn case_19(a: u16, b: u16) -> bool {
+    a.saturating_mul(b) == u16::MAX
+}
+
+/// `u16`: 65535 saturating mul 65535
+fn case_20(a: u16, b: u16) -> bool {
+    a.saturating_mul(b) == u16::MAX
+}
+
+/// `u32`: 4294967293 saturating add 1
+fn case_21(a: u32, b: u32) -> bool {
+    a.saturating_add(b) == 4294967294
+}
+
+/// `u32`: 4294967293 saturating add 2
+fn case_22(a: u32, b: u32) -> bool {
+    a.saturating_add(b) == u32::MAX
+}
+
+/// `u32`: 4294967293 saturating add 3
+fn case_23(a: u32, b: u32) -> bool {
+    a.saturating_add(b) == u32::MAX
+}
+
+/// `u32`: 2 saturating sub 1
+fn case_24(a: u32, b: u32) -> bool {
+    a.saturating_sub(b) == 1
+}
+
+/// `u32`: 2 saturating sub 2
+fn case_25(a: u32, b: u32) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u32`: 2 saturating sub 3
+fn case_26(a: u32, b: u32) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u32`: 2 saturating mul 2147483647
+fn case_27(a: u32, b: u32) -> bool {
+    a.saturating_mul(b) == 4294967294
+}
+
+/// `u32`: 65535 saturating mul 65537
+fn case_28(a: u32, b: u32) -> bool {
+    a.saturating_mul(b) == u32::MAX
+}
+
+/// `u32`: 65536 saturating mul 65536
+fn case_29(a: u32, b: u32) -> bool {
+    a.saturating_mul(b) == u32::MAX
+}
+
+/// `u32`: 4294967295 saturating mul 4294967295
+fn case_30(a: u32, b: u32) -> bool {
+    a.saturating_mul(b) == u32::MAX
+}
+
+/// `u64`: 18446744073709551613 saturating add 1
+fn case_31(a: u64, b: u64) -> bool {
+    a.saturating_add(b) == 18446744073709551614
+}
+
+/// `u64`: 18446744073709551613 saturating add 2
+fn case_32(a: u64, b: u64) -> bool {
+    a.saturating_add(b) == u64::MAX
+}
+
+/// `u64`: 18446744073709551613 saturating add 3
+fn case_33(a: u64, b: u64) -> bool {
+    a.saturating_add(b) == u64::MAX
+}
+
+/// `u64`: 2 saturating sub 1
+fn case_34(a: u64, b: u64) -> bool {
+    a.saturating_sub(b) == 1
+}
+
+/// `u64`: 2 saturating sub 2
+fn case_35(a: u64, b: u64) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u64`: 2 saturating sub 3
+fn case_36(a: u64, b: u64) -> bool {
+    a.saturating_sub(b) == 0
+}
+
+/// `u64`: 2 saturating mul 9223372036854775807
+fn case_37(a: u64, b: u64) -> bool {
+    a.saturating_mul(b) == 18446744073709551614
+}
+
+/// `u64`: 4294967295 saturating mul 4294967297
+fn case_38(a: u64, b: u64) -> bool {
+    a.saturating_mul(b) == u64::MAX
+}
+
+/// `u64`: 4294967296 saturating mul 4294967296
+fn case_39(a: u64, b: u64) -> bool {
+    a.saturating_mul(b) == u64::MAX
+}
+
+/// `u64`: 18446744073709551615 saturating mul 18446744073709551615
+fn case_40(a: u64, b: u64) -> bool {
+    a.saturating_mul(b) == u64::MAX
+}
+
+/// `i8`: 125 saturating add 1
+fn case_41(a: i8, b: i8) -> bool {
+    a.saturating_add(b) == 126
+}
+
+/// `i8`: 125 saturating add 2
+fn case_42(a: i8, b: i8) -> bool {
+    a.saturating_add(b) == i8::MAX
+}
+
+/// `i8`: 125 saturating add 3
+fn case_43(a: i8, b: i8) -> bool {
+    a.saturating_add(b) == i8::MAX
+}
+
+/// `i8`: -126 saturating add -1
+fn case_44(a: i8, b: i8) -> bool {
+    a.saturating_add(b) == -127
+}
+
+/// `i8`: -126 saturating add -2
+fn case_45(a: i8, b: i8) -> bool {
+    a.saturating_add(b) == i8::MIN
+}
+
+/// `i8`: -126 saturating add -3
+fn case_46(a: i8, b: i8) -> bool {
+    a.saturating_add(b) == i8::MIN
+}
+
+/// `i8`: 125 saturating sub -1
+fn case_47(a: i8, b: i8) -> bool {
+    a.saturating_sub(b) == 126
+}
+
+/// `i8`: 125 saturating sub -2
+fn case_48(a: i8, b: i8) -> bool {
+    a.saturating_sub(b) == i8::MAX
+}
+
+/// `i8`: 125 saturating sub -3
+fn case_49(a: i8, b: i8) -> bool {
+    a.saturating_sub(b) == i8::MAX
+}
+
+/// `i8`: -126 saturating sub 1
+fn case_50(a: i8, b: i8) -> bool {
+    a.saturating_sub(b) == -127
+}
+
+/// `i8`: -126 saturating sub 2
+fn case_51(a: i8, b: i8) -> bool {
+    a.saturating_sub(b) == i8::MIN
+}
+
+/// `i8`: -126 saturating sub 3
+fn case_52(a: i8, b: i8) -> bool {
+    a.saturating_sub(b) == i8::MIN
+}
+
+/// `i8`: 2 saturating mul 63
+fn case_53(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == 126
+}
+
+/// `i8`: 127 saturating mul 1
+fn case_54(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MAX
+}
+
+/// `i8`: 16 saturating mul 8
+fn case_55(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MAX
+}
+
+/// `i8`: 127 saturating mul -1
+fn case_56(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == -127
+}
+
+/// `i8`: -16 saturating mul 8
+fn case_57(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MIN
+}
+
+/// `i8`: -3 saturating mul 43
+fn case_58(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MIN
+}
+
+/// `i8`: -16 saturating mul -8
+fn case_59(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MAX
+}
+
+/// `i8`: -128 saturating mul -1
+fn case_60(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MAX
+}
+
+/// `i8`: -128 saturating mul -128
+fn case_61(a: i8, b: i8) -> bool {
+    a.saturating_mul(b) == i8::MAX
+}
+
+/// `i16`: 32765 saturating add 1
+fn case_62(a: i16, b: i16) -> bool {
+    a.saturating_add(b) == 32766
+}
+
+/// `i16`: 32765 saturating add 2
+fn case_63(a: i16, b: i16) -> bool {
+    a.saturating_add(b) == i16::MAX
+}
+
+/// `i16`: 32765 saturating add 3
+fn case_64(a: i16, b: i16) -> bool {
+    a.saturating_add(b) == i16::MAX
+}
+
+/// `i16`: -32766 saturating add -1
+fn case_65(a: i16, b: i16) -> bool {
+    a.saturating_add(b) == -32767
+}
+
+/// `i16`: -32766 saturating add -2
+fn case_66(a: i16, b: i16) -> bool {
+    a.saturating_add(b) == i16::MIN
+}
+
+/// `i16`: -32766 saturating add -3
+fn case_67(a: i16, b: i16) -> bool {
+    a.saturating_add(b) == i16::MIN
+}
+
+/// `i16`: 32765 saturating sub -1
+fn case_68(a: i16, b: i16) -> bool {
+    a.saturating_sub(b) == 32766
+}
+
+/// `i16`: 32765 saturating sub -2
+fn case_69(a: i16, b: i16) -> bool {
+    a.saturating_sub(b) == i16::MAX
+}
+
+/// `i16`: 32765 saturating sub -3
+fn case_70(a: i16, b: i16) -> bool {
+    a.saturating_sub(b) == i16::MAX
+}
+
+/// `i16`: -32766 saturating sub 1
+fn case_71(a: i16, b: i16) -> bool {
+    a.saturating_sub(b) == -32767
+}
+
+/// `i16`: -32766 saturating sub 2
+fn case_72(a: i16, b: i16) -> bool {
+    a.saturating_sub(b) == i16::MIN
+}
+
+/// `i16`: -32766 saturating sub 3
+fn case_73(a: i16, b: i16) -> bool {
+    a.saturating_sub(b) == i16::MIN
+}
+
+/// `i16`: 2 saturating mul 16383
+fn case_74(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == 32766
+}
+
+/// `i16`: 32767 saturating mul 1
+fn case_75(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MAX
+}
+
+/// `i16`: 256 saturating mul 128
+fn case_76(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MAX
+}
+
+/// `i16`: 32767 saturating mul -1
+fn case_77(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == -32767
+}
+
+/// `i16`: -256 saturating mul 128
+fn case_78(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MIN
+}
+
+/// `i16`: -3 saturating mul 10923
+fn case_79(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MIN
+}
+
+/// `i16`: -256 saturating mul -128
+fn case_80(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MAX
+}
+
+/// `i16`: -32768 saturating mul -1
+fn case_81(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MAX
+}
+
+/// `i16`: -32768 saturating mul -32768
+fn case_82(a: i16, b: i16) -> bool {
+    a.saturating_mul(b) == i16::MAX
+}
+
+/// `i32`: 2147483645 saturating add 1
+fn case_83(a: i32, b: i32) -> bool {
+    a.saturating_add(b) == 2147483646
+}
+
+/// `i32`: 2147483645 saturating add 2
+fn case_84(a: i32, b: i32) -> bool {
+    a.saturating_add(b) == i32::MAX
+}
+
+/// `i32`: 2147483645 saturating add 3
+fn case_85(a: i32, b: i32) -> bool {
+    a.saturating_add(b) == i32::MAX
+}
+
+/// `i32`: -2147483646 saturating add -1
+fn case_86(a: i32, b: i32) -> bool {
+    a.saturating_add(b) == -2147483647
+}
+
+/// `i32`: -2147483646 saturating add -2
+fn case_87(a: i32, b: i32) -> bool {
+    a.saturating_add(b) == i32::MIN
+}
+
+/// `i32`: -2147483646 saturating add -3
+fn case_88(a: i32, b: i32) -> bool {
+    a.saturating_add(b) == i32::MIN
+}
+
+/// `i32`: 2147483645 saturating sub -1
+fn case_89(a: i32, b: i32) -> bool {
+    a.saturating_sub(b) == 2147483646
+}
+
+/// `i32`: 2147483645 saturating sub -2
+fn case_90(a: i32, b: i32) -> bool {
+    a.saturating_sub(b) == i32::MAX
+}
+
+/// `i32`: 2147483645 saturating sub -3
+fn case_91(a: i32, b: i32) -> bool {
+    a.saturating_sub(b) == i32::MAX
+}
+
+/// `i32`: -2147483646 saturating sub 1
+fn case_92(a: i32, b: i32) -> bool {
+    a.saturating_sub(b) == -2147483647
+}
+
+/// `i32`: -2147483646 saturating sub 2
+fn case_93(a: i32, b: i32) -> bool {
+    a.saturating_sub(b) == i32::MIN
+}
+
+/// `i32`: -2147483646 saturating sub 3
+fn case_94(a: i32, b: i32) -> bool {
+    a.saturating_sub(b) == i32::MIN
+}
+
+/// `i32`: 2 saturating mul 1073741823
+fn case_95(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == 2147483646
+}
+
+/// `i32`: 2147483647 saturating mul 1
+fn case_96(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MAX
+}
+
+/// `i32`: 65536 saturating mul 32768
+fn case_97(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MAX
+}
+
+/// `i32`: 2147483647 saturating mul -1
+fn case_98(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == -2147483647
+}
+
+/// `i32`: -65536 saturating mul 32768
+fn case_99(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MIN
+}
+
+/// `i32`: -3 saturating mul 715827883
+fn case_100(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MIN
+}
+
+/// `i32`: -65536 saturating mul -32768
+fn case_101(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MAX
+}
+
+/// `i32`: -2147483648 saturating mul -1
+fn case_102(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MAX
+}
+
+/// `i32`: -2147483648 saturating mul -2147483648
+fn case_103(a: i32, b: i32) -> bool {
+    a.saturating_mul(b) == i32::MAX
+}
+
+/// `i64`: 9223372036854775805 saturating add 1
+fn case_104(a: i64, b: i64) -> bool {
+    a.saturating_add(b) == 9223372036854775806
+}
+
+/// `i64`: 9223372036854775805 saturating add 2
+fn case_105(a: i64, b: i64) -> bool {
+    a.saturating_add(b) == i64::MAX
+}
+
+/// `i64`: 9223372036854775805 saturating add 3
+fn case_106(a: i64, b: i64) -> bool {
+    a.saturating_add(b) == i64::MAX
+}
+
+/// `i64`: -9223372036854775806 saturating add -1
+fn case_107(a: i64, b: i64) -> bool {
+    a.saturating_add(b) == (-9223372036854775807)
+}
+
+/// `i64`: -9223372036854775806 saturating add -2
+fn case_108(a: i64, b: i64) -> bool {
+    a.saturating_add(b) == i64::MIN
+}
+
+/// `i64`: -9223372036854775806 saturating add -3
+fn case_109(a: i64, b: i64) -> bool {
+    a.saturating_add(b) == i64::MIN
+}
+
+/// `i64`: 9223372036854775805 saturating sub -1
+fn case_110(a: i64, b: i64) -> bool {
+    a.saturating_sub(b) == 9223372036854775806
+}
+
+/// `i64`: 9223372036854775805 saturating sub -2
+fn case_111(a: i64, b: i64) -> bool {
+    a.saturating_sub(b) == i64::MAX
+}
+
+/// `i64`: 9223372036854775805 saturating sub -3
+fn case_112(a: i64, b: i64) -> bool {
+    a.saturating_sub(b) == i64::MAX
+}
+
+/// `i64`: -9223372036854775806 saturating sub 1
+fn case_113(a: i64, b: i64) -> bool {
+    a.saturating_sub(b) == (-9223372036854775807)
+}
+
+/// `i64`: -9223372036854775806 saturating sub 2
+fn case_114(a: i64, b: i64) -> bool {
+    a.saturating_sub(b) == i64::MIN
+}
+
+/// `i64`: -9223372036854775806 saturating sub 3
+fn case_115(a: i64, b: i64) -> bool {
+    a.saturating_sub(b) == i64::MIN
+}
+
+/// `i64`: 2 saturating mul 4611686018427387903
+fn case_116(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == 9223372036854775806
+}
+
+/// `i64`: 9223372036854775807 saturating mul 1
+fn case_117(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MAX
+}
+
+/// `i64`: 4294967296 saturating mul 2147483648
+fn case_118(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MAX
+}
+
+/// `i64`: 9223372036854775807 saturating mul -1
+fn case_119(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == (-9223372036854775807)
+}
+
+/// `i64`: -4294967296 saturating mul 2147483648
+fn case_120(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MIN
+}
+
+/// `i64`: -3 saturating mul 3074457345618258603
+fn case_121(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MIN
+}
+
+/// `i64`: -4294967296 saturating mul -2147483648
+fn case_122(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MAX
+}
+
+/// `i64`: -9223372036854775808 saturating mul -1
+fn case_123(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MAX
+}
+
+/// `i64`: -9223372036854775808 saturating mul -9223372036854775808
+fn case_124(a: i64, b: i64) -> bool {
+    a.saturating_mul(b) == i64::MAX
+}
+
+fn main() -> u8 {
+    if !case_1(253, 1) {
+        return 1;
+    }
+    if !case_2(253, 2) {
+        return 2;
+    }
+    if !case_3(253, 3) {
+        return 3;
+    }
+    if !case_4(2, 1) {
+        return 4;
+    }
+    if !case_5(2, 2) {
+        return 5;
+    }
+    if !case_6(2, 3) {
+        return 6;
+    }
+    if !case_7(2, 127) {
+        return 7;
+    }
+    if !case_8(15, 17) {
+        return 8;
+    }
+    if !case_9(16, 16) {
+        return 9;
+    }
+    if !case_10(u8::MAX, u8::MAX) {
+        return 10;
+    }
+    if !case_11(65533, 1) {
+        return 11;
+    }
+    if !case_12(65533, 2) {
+        return 12;
+    }
+    if !case_13(65533, 3) {
+        return 13;
+    }
+    if !case_14(2, 1) {
+        return 14;
+    }
+    if !case_15(2, 2) {
+        return 15;
+    }
+    if !case_16(2, 3) {
+        return 16;
+    }
+    if !case_17(2, 32767) {
+        return 17;
+    }
+    if !case_18(255, 257) {
+        return 18;
+    }
+    if !case_19(256, 256) {
+        return 19;
+    }
+    if !case_20(u16::MAX, u16::MAX) {
+        return 20;
+    }
+    if !case_21(4294967293, 1) {
+        return 21;
+    }
+    if !case_22(4294967293, 2) {
+        return 22;
+    }
+    if !case_23(4294967293, 3) {
+        return 23;
+    }
+    if !case_24(2, 1) {
+        return 24;
+    }
+    if !case_25(2, 2) {
+        return 25;
+    }
+    if !case_26(2, 3) {
+        return 26;
+    }
+    if !case_27(2, 2147483647) {
+        return 27;
+    }
+    if !case_28(65535, 65537) {
+        return 28;
+    }
+    if !case_29(65536, 65536) {
+        return 29;
+    }
+    if !case_30(u32::MAX, u32::MAX) {
+        return 30;
+    }
+    if !case_31(18446744073709551613, 1) {
+        return 31;
+    }
+    if !case_32(18446744073709551613, 2) {
+        return 32;
+    }
+    if !case_33(18446744073709551613, 3) {
+        return 33;
+    }
+    if !case_34(2, 1) {
+        return 34;
+    }
+    if !case_35(2, 2) {
+        return 35;
+    }
+    if !case_36(2, 3) {
+        return 36;
+    }
+    if !case_37(2, 9223372036854775807) {
+        return 37;
+    }
+    if !case_38(4294967295, 4294967297) {
+        return 38;
+    }
+    if !case_39(4294967296, 4294967296) {
+        return 39;
+    }
+    if !case_40(u64::MAX, u64::MAX) {
+        return 40;
+    }
+    if !case_41(125, 1) {
+        return 41;
+    }
+    if !case_42(125, 2) {
+        return 42;
+    }
+    if !case_43(125, 3) {
+        return 43;
+    }
+    if !case_44(-126, -1) {
+        return 44;
+    }
+    if !case_45(-126, -2) {
+        return 45;
+    }
+    if !case_46(-126, -3) {
+        return 46;
+    }
+    if !case_47(125, -1) {
+        return 47;
+    }
+    if !case_48(125, -2) {
+        return 48;
+    }
+    if !case_49(125, -3) {
+        return 49;
+    }
+    if !case_50(-126, 1) {
+        return 50;
+    }
+    if !case_51(-126, 2) {
+        return 51;
+    }
+    if !case_52(-126, 3) {
+        return 52;
+    }
+    if !case_53(2, 63) {
+        return 53;
+    }
+    if !case_54(i8::MAX, 1) {
+        return 54;
+    }
+    if !case_55(16, 8) {
+        return 55;
+    }
+    if !case_56(i8::MAX, -1) {
+        return 56;
+    }
+    if !case_57(-16, 8) {
+        return 57;
+    }
+    if !case_58(-3, 43) {
+        return 58;
+    }
+    if !case_59(-16, -8) {
+        return 59;
+    }
+    if !case_60(i8::MIN, -1) {
+        return 60;
+    }
+    if !case_61(i8::MIN, i8::MIN) {
+        return 61;
+    }
+    if !case_62(32765, 1) {
+        return 62;
+    }
+    if !case_63(32765, 2) {
+        return 63;
+    }
+    if !case_64(32765, 3) {
+        return 64;
+    }
+    if !case_65(-32766, -1) {
+        return 65;
+    }
+    if !case_66(-32766, -2) {
+        return 66;
+    }
+    if !case_67(-32766, -3) {
+        return 67;
+    }
+    if !case_68(32765, -1) {
+        return 68;
+    }
+    if !case_69(32765, -2) {
+        return 69;
+    }
+    if !case_70(32765, -3) {
+        return 70;
+    }
+    if !case_71(-32766, 1) {
+        return 71;
+    }
+    if !case_72(-32766, 2) {
+        return 72;
+    }
+    if !case_73(-32766, 3) {
+        return 74;
+    }
+    if !case_74(2, 16383) {
+        return 75;
+    }
+    if !case_75(i16::MAX, 1) {
+        return 76;
+    }
+    if !case_76(256, 128) {
+        return 77;
+    }
+    if !case_77(i16::MAX, -1) {
+        return 78;
+    }
+    if !case_78(-256, 128) {
+        return 79;
+    }
+    if !case_79(-3, 10923) {
+        return 80;
+    }
+    if !case_80(-256, -128) {
+        return 81;
+    }
+    if !case_81(i16::MIN, -1) {
+        return 82;
+    }
+    if !case_82(i16::MIN, i16::MIN) {
+        return 83;
+    }
+    if !case_83(2147483645, 1) {
+        return 84;
+    }
+    if !case_84(2147483645, 2) {
+        return 85;
+    }
+    if !case_85(2147483645, 3) {
+        return 86;
+    }
+    if !case_86(-2147483646, -1) {
+        return 87;
+    }
+    if !case_87(-2147483646, -2) {
+        return 88;
+    }
+    if !case_88(-2147483646, -3) {
+        return 89;
+    }
+    if !case_89(2147483645, -1) {
+        return 90;
+    }
+    if !case_90(2147483645, -2) {
+        return 91;
+    }
+    if !case_91(2147483645, -3) {
+        return 92;
+    }
+    if !case_92(-2147483646, 1) {
+        return 93;
+    }
+    if !case_93(-2147483646, 2) {
+        return 94;
+    }
+    if !case_94(-2147483646, 3) {
+        return 95;
+    }
+    if !case_95(2, 1073741823) {
+        return 96;
+    }
+    if !case_96(i32::MAX, 1) {
+        return 97;
+    }
+    if !case_97(65536, 32768) {
+        return 98;
+    }
+    if !case_98(i32::MAX, -1) {
+        return 99;
+    }
+    if !case_99(-65536, 32768) {
+        return 100;
+    }
+    if !case_100(-3, 715827883) {
+        return 101;
+    }
+    if !case_101(-65536, -32768) {
+        return 102;
+    }
+    if !case_102(i32::MIN, -1) {
+        return 103;
+    }
+    if !case_103(i32::MIN, i32::MIN) {
+        return 104;
+    }
+    if !case_104(9223372036854775805, 1) {
+        return 105;
+    }
+    if !case_105(9223372036854775805, 2) {
+        return 106;
+    }
+    if !case_106(9223372036854775805, 3) {
+        return 107;
+    }
+    if !case_107((-9223372036854775806), -1) {
+        return 108;
+    }
+    if !case_108((-9223372036854775806), -2) {
+        return 109;
+    }
+    if !case_109((-9223372036854775806), -3) {
+        return 110;
+    }
+    if !case_110(9223372036854775805, -1) {
+        return 111;
+    }
+    if !case_111(9223372036854775805, -2) {
+        return 112;
+    }
+    if !case_112(9223372036854775805, -3) {
+        return 113;
+    }
+    if !case_113((-9223372036854775806), 1) {
+        return 114;
+    }
+    if !case_114((-9223372036854775806), 2) {
+        return 115;
+    }
+    if !case_115((-9223372036854775806), 3) {
+        return 116;
+    }
+    if !case_116(2, 4611686018427387903) {
+        return 117;
+    }
+    if !case_117(i64::MAX, 1) {
+        return 118;
+    }
+    if !case_118(4294967296, 2147483648) {
+        return 119;
+    }
+    if !case_119(i64::MAX, -1) {
+        return 120;
+    }
+    if !case_120(-4294967296, 2147483648) {
+        return 121;
+    }
+    if !case_121(-3, 3074457345618258603) {
+        return 122;
+    }
+    if !case_122(-4294967296, -2147483648) {
+        return 123;
+    }
+    if !case_123(i64::MIN, -1) {
+        return 124;
+    }
+    if !case_124(i64::MIN, i64::MIN) {
+        return 125;
+    }
+    73
+}

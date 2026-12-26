@@ -1,0 +1,11 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let mut a: u32 = 3;
+    let mut b: u32 = 4;
+    core::mem::swap(&mut a, &mut b);
+    let first = a * 10 + b;
+    let old = core::mem::replace(&mut a, 9);
+    (first + old + a) as u8
+}

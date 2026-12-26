@@ -1,0 +1,38 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Candid's round trip: a message that `candid::encode` writes, `candid::Decoder` reads back as values written as the
+//! same bytes. A crate of its own, so that no canister that uses `candid` has a second caller of its functions.
+
+#![total]
+
+use alloc::vec::Vec;
+use candid::{encode, Decoder, Error, Type, Types, Values};
+
+/// Writes the values at `nodes` as a message with arguments of the types `arguments`, and reads the message back into
+/// `back`: the round trip that the contracts of `encode`, `Decoder::new` and `Decoder::arguments` give together. Its
+/// contract is what they prove together: where the values have a Candid form, and the message is within 16 MiB and the
+/// decoder's budget, the values read back are written as the same bytes, and are the same through every getter: `same`.
+pub fn round_trip(types: &Types, arguments: &[Type], values: &Values, nodes: &[usize], back: &mut Values)
+    -> Result<Vec<usize>, Error>
+    ensures back {
+        (hb vb : List ℕ) (cost : ℕ) → length nodes.now ≡ length arguments.now
+          → specs.header_bytes types.now arguments.now ≡ Some hb
+          → specs.args_from types.now arguments.now values.now nodes.now 0 (length arguments.now) ≡ Some (vb, cost)
+          → length (hb ++ vb) ≤ 16777216 → cost ≤ length (hb ++ vb) * 4 + 1024
+          → (read : List ℕ) × (result ≡ Ok read) × (length read ≡ length arguments.now)
+            × (specs.args_from types.now arguments.now back.new read 0 (length arguments.now) ≡ Some (vb, cost))
+    }
+    ensures same {
+        (hb vb : List ℕ) (cost : ℕ) → length nodes.now ≡ length arguments.now
+          → specs.header_bytes types.now arguments.now ≡ Some hb
+          → specs.args_from types.now arguments.now values.now nodes.now 0 (length arguments.now) ≡ Some (vb, cost)
+          → length (hb ++ vb) ≤ 16777216 → cost ≤ length (hb ++ vb) * 4 + 1024
+          → (read : List ℕ) × (result ≡ Ok read)
+            × specs.ArgsSame types.now arguments.now values.now nodes.now back.new read
+    }
+{
+    let bytes = encode(types, arguments, values, nodes)?;
+    let mut decoder = Decoder::new(bytes)?;
+    decoder.arguments(types, arguments, back)
+}

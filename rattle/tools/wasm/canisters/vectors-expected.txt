@@ -1,0 +1,10 @@
+6329 agree: both refuse
+1968 agree: the same value
+154 costly, so either is allowed: read
+159 costly, so either is allowed: refused
+2153 not run: func expected
+174 not run: future expected
+315 not run: service expected
+19 refused, and Candid reads it: a number out of range
+116 refused, and Candid reads it: an unsupported type
+1 refused, and Candid reads it: types nest too deep

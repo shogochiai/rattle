@@ -1,0 +1,30 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: a vector that grows several times. Gives 10, the sum of 0 to 999
+//! modulo 251.
+
+use alloc::vec::Vec;
+use bump::PerThread;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+fn main() -> u8 {
+    let mut v: Vec<u32> = Vec::new();
+    let mut i = 0;
+    while i < 1000 {
+        v.push(i);
+        i += 1;
+    }
+    let mut sum = 0u32;
+    let mut j = 0;
+    while j < v.len() {
+        sum += v[j];
+        j += 1;
+    }
+    if v.len() != 1000 || v.capacity() < 1000 {
+        return 1;
+    }
+    (sum % 251) as u8
+}

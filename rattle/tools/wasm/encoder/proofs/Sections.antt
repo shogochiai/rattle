@@ -1,0 +1,32 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the loops and the last step of `encode` need about the module's spec.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Option, Some, ℕ, ◌+◌, ◌++◌, ◌≡◌, ⊤, []
+from Rattle.wasm_encoder.specs.Module use both, indices, outcome
+from Rattle.wasm_encoder.specs.Numbers use uleb
+from std.List use append-nil, append_assoc
+
+-- One index more, at the end.
+pub indices-next : (first count : ℕ) → indices first (suc count) ≡ indices first count ++ uleb (first + count)
+indices-next first zero = grind (append-nil)
+indices-next first (suc count) = grind (append_assoc, indices-next (first + 1) count)
+
+-- One part more: what a function's `outcome` says once it has given `Some`.
+pub written : {so_far part : Option (List ℕ)} {old new : List ℕ} {result : Option ⊤} {unit : ⊤}
+    → so_far ≡ Some old
+    → outcome result new ≡ both (Some old) part
+    → result ≡ Some unit
+    → both so_far part ≡ Some new
+written before wrote gave = grind (before, wrote, gave)
+
+-- The same where the part is known under another form.
+pub written_as : {so_far part other : Option (List ℕ)} {old new : List ℕ} {result : Option ⊤} {unit : ⊤}
+    → so_far ≡ Some old
+    → part ≡ other
+    → outcome result new ≡ both (Some old) other
+    → result ≡ Some unit
+    → both so_far part ≡ Some new
+written_as before same wrote gave = grind (before, same, wrote, gave)

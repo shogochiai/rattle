@@ -1,0 +1,49 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.round_trip.crate.needs use round_trip-returns-clause-back-goal, round_trip-returns-clause-same-goal
+from native.List use drop_left, length-append
+from std.Path use ap, ◌∙◌
+from RattleGenerated.Prelude use inl, length, ◌++◌, ◌≡◌, ◌≤◌, ◌*◌, ◌+◌
+
+-- A message written and read back gives values written as the same bytes.
+pub round_trip-returns-clause-back {𝓁} : round_trip-returns-clause-back-goal {𝓁}
+round_trip-returns-clause-back known hb vb cost hn hh ha hlen hcost =
+    let T = known.args.types.now in
+    let e = known.encode-bytes.ensures.message hb vb cost hn hh ha in
+    let bq : known.in_ok-bytes.field-0 ≡ hb ++ vb = grind (e, known.in_ok-bytes.is) in
+    let d = known.new-decoder.ensures.reads T known.args.arguments.now hb vb hh bq in
+    let dq : known.in_ok-decoder.field-0 ≡ d.0 = grind (d.1, known.in_ok-decoder.is) in
+    let D = known.in_ok-decoder.field-0 in
+    let at : D.at ≡ length hb = ap (λ x. x.at) dq ∙ d.4 in
+    let input : D.input ≡ hb ++ vb = ap (λ x. x.input) dq ∙ d.5 ∙ bq in
+    let small : length known.in_ok-bytes.field-0 ≤ 16777216 = rw bq hlen in
+    let budget : D.budget ≡ length known.in_ok-bytes.field-0 * 4 + 1024 = ap (λ x. x.budget) dq ∙ d.6 small in
+    let ar = known.arguments.ensures.reads known.args.values.now known.args.nodes.now vb cost
+      (ap (λ x. x.wire) dq ∙ d.2) (ap (λ x. x.arguments) dq ∙ d.3) d.7 ha
+      (omega (at, ap length input, length-append hb vb)) (rw (at, input) (drop_left hb vb))
+      (omega (budget, ap length bq, hcost)) in
+    (ar.0, ar.1, ar.2, ar.3)
+
+-- And as values that are the same through the getters.
+pub round_trip-returns-clause-same {𝓁} : round_trip-returns-clause-same-goal {𝓁}
+round_trip-returns-clause-same known hb vb cost hn hh ha hlen hcost =
+    let T = known.args.types.now in
+    let e = known.encode-bytes.ensures.message hb vb cost hn hh ha in
+    let bq : known.in_ok-bytes.field-0 ≡ hb ++ vb = grind (e, known.in_ok-bytes.is) in
+    let d = known.new-decoder.ensures.reads T known.args.arguments.now hb vb hh bq in
+    let dq : known.in_ok-decoder.field-0 ≡ d.0 = grind (d.1, known.in_ok-decoder.is) in
+    let D = known.in_ok-decoder.field-0 in
+    let at : D.at ≡ length hb = ap (λ x. x.at) dq ∙ d.4 in
+    let input : D.input ≡ hb ++ vb = ap (λ x. x.input) dq ∙ d.5 ∙ bq in
+    let small : length known.in_ok-bytes.field-0 ≤ 16777216 = rw bq hlen in
+    let budget : D.budget ≡ length known.in_ok-bytes.field-0 * 4 + 1024 = ap (λ x. x.budget) dq ∙ d.6 small in
+    let ar = known.arguments.ensures.same known.args.values.now known.args.nodes.now vb cost
+      (ap (λ x. x.wire) dq ∙ d.2) (ap (λ x. x.arguments) dq ∙ d.3) d.7 ha
+      (omega (at, ap length input, length-append hb vb)) (rw (at, input) (drop_left hb vb))
+      (omega (budget, ap length bq, hcost)) in
+    (ar.0, ar.1, ar.2)

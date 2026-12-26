@@ -1,0 +1,196 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Reading signed LEB128 back: what one byte of `sleb` is, and the two's complement the bits read come to.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, inl, inr, length, ltb, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌,
+    ◌≡◌, ◌≤◌, ◌⊎◌, ◌++◌, []
+from std.Path use ap, sym, ◌∙◌
+from native.Bits use bit_laws, two-pow-le-two-pow, two-pow-pos
+from native.List use drop, get_or
+from native.Nat use add-mul-mod_self_right, div-add-mod', mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-sub, mul_comm,
+    pow-add
+from RattleGenerated.Prelude use bit_and, bit_or
+from RattleIntegers.Integer use floor_div, modulo, negsuc, pos, ℤ
+from Rattle.candid.specs use fits64, sleb
+from Rattle.core.specs.Numbers.Int use signed
+from native.Nat use div-eq_of_lt
+from Rattle.candid.specs.Lemmas.Leb use div-seven, drop-cons, or-add, sleb-neg-large, sleb-neg-small, sleb-pos-large,
+    sleb-pos-small
+
+-- Whether `sleb` of a number is one byte: from -64 to 63.
+abbrev pub small : ℤ → Bool
+small (pos n) = ltb n 64
+small (negsuc n) = ltb n 64
+
+-- The first byte of `sleb z` is `z`'s low seven bits, with the flag of more to come unless it is the last.
+pub sleb-last : (z : ℤ) → small z ≡ true → sleb z ≡ [ modulo z 128 ]
+sleb-last (pos n) p = let lt : n < 64 = grind p in sleb-pos-small n lt ∙ ap (λ x. [ x ]) (sym (mod-eq_of_lt (omega lt)))
+sleb-last (negsuc n) p =
+    let lt : n < 64 = grind p in
+    let same : 127 - n % 128 ≡ modulo (negsuc n) 128 = omega in
+    sleb-neg-small n lt ∙ ap (λ x. [ x ]) same
+
+pub sleb-more : (z : ℤ) → small z ≡ false → sleb z ≡ (modulo z 128 + 128) ∷ sleb (floor_div z 128)
+sleb-more (pos n) p = let ge : 64 ≤ n = grind p in sleb-pos-large n ge
+sleb-more (negsuc n) p =
+    let ge : 64 ≤ n = grind p in
+    let same : 127 - n % 128 ≡ modulo (negsuc n) 128 = omega in
+    sleb-neg-large n ge ∙ ap (λ x. (x + 128) ∷ sleb (negsuc (n / 128))) same
+
+pub sread-last : (l rest : List ℕ) (at : ℕ) (z : ℤ) → small z ≡ true → drop at l ≡ sleb z ++ rest
+    → (at < length l) × (get_or l at 0 ≡ modulo z 128) × (drop (suc at) l ≡ rest)
+sread-last l rest at z p q = drop-cons l rest at (modulo z 128) (q ∙ ap (λ u. u ++ rest) (sleb-last z p))
+
+pub sread-more : (l rest : List ℕ) (at : ℕ) (z : ℤ) → small z ≡ false → drop at l ≡ sleb z ++ rest
+    → (at < length l) × (get_or l at 0 ≡ modulo z 128 + 128) × (drop (suc at) l ≡ sleb (floor_div z 128) ++ rest)
+sread-more l rest at z p q =
+    drop-cons l (sleb (floor_div z 128) ++ rest) at (modulo z 128 + 128) (q ∙ ap (λ u. u ++ rest) (sleb-more z p))
+
+pub length-sleb-last : (z : ℤ) → small z ≡ true → length (sleb z) ≡ 1
+length-sleb-last z p = ap length (sleb-last z p)
+
+pub length-sleb-more : (z : ℤ) → small z ≡ false → length (sleb z) ≡ suc (length (sleb (floor_div z 128)))
+length-sleb-more z p = ap length (sleb-more z p)
+
+pub modulo-lt : (z : ℤ) (k : ℕ) → 0 < k → modulo z k < k
+modulo-lt (pos n) k p = mod-lt n p
+modulo-lt (negsuc n) k p = omega p
+
+-- ---- Seven more bits
+
+-- `m % 2 ^ (s + 7)`: the low `s` bits, and seven more above them.
+pub mod-split : (m s : ℕ) → m % 2 ^ (s + 7) ≡ m % 2 ^ s + m / 2 ^ s % 128 * 2 ^ s
+mod-split m s =
+    let a = m / 2 ^ s in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    let whole : a * 2 ^ s + m % 2 ^ s ≡ m = div-add-mod' m (2 ^ s) in
+    let digits : a / 128 * 128 + a % 128 ≡ a = div-add-mod' a 128 in
+    let r = m % 2 ^ s + a % 128 * 2 ^ s in
+    let parts : r + m / 2 ^ (s + 7) * 2 ^ (s + 7) ≡ m = grind (whole, digits, next, div-seven m s) in
+    let low : m % 2 ^ s < 2 ^ s = mod-lt m (two-pow-pos s) in
+    let most : a % 128 * 2 ^ s ≤ 127 * 2 ^ s = mul-le-mul_right (2 ^ s) (omega (mod-lt a {m = 128} (omega))) in
+    let below : r < 2 ^ (s + 7) = omega (low, most, next) in
+    ap (λ x. x % 2 ^ (s + 7)) (sym parts) ∙ add-mul-mod_self_right r (m / 2 ^ (s + 7)) (2 ^ (s + 7)) ∙ mod-eq_of_lt below
+
+pub floor_div-step : (z : ℤ) (s : ℕ) → floor_div (floor_div z (2 ^ s)) 128 ≡ floor_div z (2 ^ (s + 7))
+floor_div-step (pos m) s = ap pos (div-seven m s)
+floor_div-step (negsuc m) s = ap negsuc (div-seven m s)
+
+pub modulo-step : (z : ℤ) (s : ℕ)
+    → modulo z (2 ^ s) + modulo (floor_div z (2 ^ s)) 128 * 2 ^ s ≡ modulo z (2 ^ (s + 7))
+modulo-step (pos m) s = sym (mod-split m s)
+modulo-step (negsuc m) s =
+    let r = m % 2 ^ s in
+    let c = m / 2 ^ s % 128 in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    let low : r < 2 ^ s = mod-lt m (two-pow-pos s) in
+    let small-c : c < 128 = mod-lt (m / 2 ^ s) {m = 128} (omega) in
+    let most : c * 2 ^ s ≤ 127 * 2 ^ s = mul-le-mul_right (2 ^ s) (omega small-c) in
+    let spread : (128 - suc c) * 2 ^ s ≡ 128 * 2 ^ s - suc c * 2 ^ s =
+      mul_comm (128 - suc c) (2 ^ s) ∙ mul-sub (2 ^ s) 128 (suc c) ∙ grind in
+    let split = mod-split m s in
+    omega (next, low, most, spread, split)
+
+-- ---- The value read
+
+pub byte-bits : (b : ℕ) → b < 128
+    → (bit_and b 127 ≡ b) × (bit_and b 128 ≡ 0) × (bit_and (b + 128) 127 ≡ b) × (bit_and (b + 128) 128 ≡ 128)
+byte-bits b p = (grind bit_laws, grind bit_laws, grind bit_laws, grind bit_laws)
+
+-- Seven bits more, above the `s` read: the two's complement of `z` to `s + 7` bits.
+pub value-or : (z : ℤ) (s W : ℕ) → s + 7 ≤ 64
+    → W ≡ bit_or (modulo z (2 ^ s)) (modulo (floor_div z (2 ^ s)) 128 * 2 ^ s % 2 ^ 64)
+    → W ≡ modulo z (2 ^ (s + 7))
+value-or z s W p q =
+    let c = modulo (floor_div z (2 ^ s)) 128 in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    let most : c * 2 ^ s ≤ 127 * 2 ^ s = mul-le-mul_right (2 ^ s) (omega (modulo-lt (floor_div z (2 ^ s)) 128 (omega))) in
+    let room : 2 ^ (s + 7) ≤ 2 ^ 64 = two-pow-le-two-pow (s + 7) 64 p in
+    let fits : c * 2 ^ s % 2 ^ 64 ≡ c * 2 ^ s = mod-eq_of_lt (omega (most, next, room)) in
+    q ∙ ap (bit_or (modulo z (2 ^ s))) fits ∙ or-add s (modulo z (2 ^ s)) c (modulo-lt z (2 ^ s) (two-pow-pos s))
+    ∙ modulo-step z s
+
+-- The last byte, of a number from 0 to 63 after `s` bits: nothing more to set.
+pub last-pos : (z : ℤ) (s : ℕ) → s + 7 ≤ 64 → small (floor_div z (2 ^ s)) ≡ true
+    → bit_and (modulo (floor_div z (2 ^ s)) 128) 64 ≡ 0 → modulo z (2 ^ (s + 7)) ≡ modulo z (2 ^ 64)
+last-pos (pos m) s p q r =
+    let n = m / 2 ^ s in
+    let lt : n < 64 = grind q in
+    let whole : n * 2 ^ s + m % 2 ^ s ≡ m = div-add-mod' m (2 ^ s) in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    let most : n * 2 ^ s ≤ 63 * 2 ^ s = mul-le-mul_right (2 ^ s) (omega lt) in
+    let low : m % 2 ^ s < 2 ^ s = mod-lt m (two-pow-pos s) in
+    let room : 2 ^ (s + 7) ≤ 2 ^ 64 = two-pow-le-two-pow (s + 7) 64 p in
+    let below : m < 2 ^ (s + 7) = omega (whole, next, most, low) in
+    mod-eq_of_lt below ∙ sym (mod-eq_of_lt {n = m} {m = 2 ^ 64} (omega (below, room)))
+last-pos (negsuc m) s p q r =
+    let n = m / 2 ^ s in
+    let lt : n < 64 = grind q in
+    absurd (grind (r, lt, bit_laws))
+
+-- The last byte, of a number from -64 to -1 after `s` bits: the bits above it are all ones.
+pub last-neg : (z : ℤ) (s : ℕ) → s + 7 ≤ 64 → small (floor_div z (2 ^ s)) ≡ true
+    → ¬ (bit_and (modulo (floor_div z (2 ^ s)) 128) 64 ≡ 0)
+    → bit_or (modulo z (2 ^ (s + 7))) (18446744073709551615 * 2 ^ (s + 7) % 2 ^ 64) ≡ modulo z (2 ^ 64)
+last-neg (pos m) s p q r =
+    let n = m / 2 ^ s in
+    let lt : n < 64 = grind q in
+    absurd (r (grind (lt, bit_laws)))
+last-neg (negsuc m) s p q r =
+    let t = s + 7 in
+    let n = m / 2 ^ s in
+    let lt : n < 64 = grind q in
+    let whole : n * 2 ^ s + m % 2 ^ s ≡ m = div-add-mod' m (2 ^ s) in
+    let next : 2 ^ t ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    let most : n * 2 ^ s ≤ 63 * 2 ^ s = mul-le-mul_right (2 ^ s) (omega lt) in
+    let low : m % 2 ^ s < 2 ^ s = mod-lt m (two-pow-pos s) in
+    let room : 2 ^ t ≤ 2 ^ 64 = two-pow-le-two-pow t 64 p in
+    let below : m < 2 ^ t = omega (whole, next, most, low) in
+    let k = 64 - t in
+    let sum : 64 ≡ k + t = omega p in
+    let parts : 2 ^ 64 ≡ 2 ^ k * 2 ^ t = ap (λ e. 2 ^ e) sum ∙ pow-add 2 k t in
+    let spread : (2 ^ k - 1) * 2 ^ t ≡ 2 ^ k * 2 ^ t - 2 ^ t =
+      mul_comm (2 ^ k - 1) (2 ^ t) ∙ mul-sub (2 ^ t) (2 ^ k) 1 ∙ grind in
+    let ones : 18446744073709551615 * 2 ^ t % 2 ^ 64 ≡ (2 ^ k - 1) * 2 ^ t =
+      let split : 18446744073709551615 * 2 ^ t ≡ (2 ^ 64 - 2 ^ t) + (2 ^ t - 1) * 2 ^ 64 =
+        grind (two-pow-pos t, room) in
+      ap (λ x. x % 2 ^ 64) split ∙ add-mul-mod_self_right (2 ^ 64 - 2 ^ t) (2 ^ t - 1) (2 ^ 64)
+      ∙ mod-eq_of_lt (omega (two-pow-pos t)) ∙ omega (parts, spread) in
+    let w : modulo (negsuc m) (2 ^ t) < 2 ^ t = modulo-lt (negsuc m) (2 ^ t) (two-pow-pos t) in
+    ap (bit_or (modulo (negsuc m) (2 ^ t))) ones ∙ or-add t (modulo (negsuc m) (2 ^ t)) (2 ^ k - 1) w
+    ∙ omega (spread, parts, below, room, mod-eq_of_lt below, mod-eq_of_lt {n = m} {m = 2 ^ 64} (omega (below, room)))
+
+-- At shift 63 only the sign is left: one last byte, 0 or 127.
+pub at-63 : (z : ℤ) → fits64 z
+    → (small (floor_div z (2 ^ 63)) ≡ true)
+      × ((modulo (floor_div z (2 ^ 63)) 128 ≡ 0) ⊎ (modulo (floor_div z (2 ^ 63)) 128 ≡ 127))
+      × (bit_or (modulo z (2 ^ 63)) (modulo (floor_div z (2 ^ 63)) 128 * 2 ^ 63 % 2 ^ 64) ≡ modulo z (2 ^ 64))
+at-63 (pos m) p =
+    let none : m / 2 ^ 63 ≡ 0 = div-eq_of_lt p in
+    let low : m % 2 ^ 63 ≡ m = mod-eq_of_lt p in
+    let all : m % 2 ^ 64 ≡ m = mod-eq_of_lt {n = m} {m = 2 ^ 64} (omega p) in
+    rw none (refl, inl refl, grind (low, all, bit_laws))
+at-63 (negsuc m) p =
+    let none : m / 2 ^ 63 ≡ 0 = div-eq_of_lt p in
+    let low : m % 2 ^ 63 ≡ m = mod-eq_of_lt p in
+    let all : m % 2 ^ 64 ≡ m = mod-eq_of_lt {n = m} {m = 2 ^ 64} (omega p) in
+    let top : 127 * 2 ^ 63 % 2 ^ 64 ≡ 1 * 2 ^ 63 = grind in
+    let a = 2 ^ 63 - suc (m % 2 ^ 63) in
+    let sum = or-add 63 a 1 (omega) in
+    rw none (refl, inr refl, ap (bit_or a) top ∙ sum ∙ omega (low, all, p))
+
+-- The 64 bits read, as an `i64`, are `z`.
+pub cast-back : (z : ℤ) → fits64 z → signed 64 (modulo z (2 ^ 64)) ≡ z
+cast-back (pos m) p =
+    let all : m % 2 ^ 64 ≡ m = mod-eq_of_lt {n = m} {m = 2 ^ 64} (omega p) in
+    grind (all, p)
+cast-back (negsuc m) p =
+    let all : m % 2 ^ 64 ≡ m = mod-eq_of_lt {n = m} {m = 2 ^ 64} (omega p) in
+    grind (all, p)
+
+pub bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl

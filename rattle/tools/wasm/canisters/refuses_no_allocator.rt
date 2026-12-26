@@ -1,0 +1,14 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.4 of `SPEC-step-6.md`: a canister that pushes into a vector but names no allocator, so that
+//! `global::allocate` has no definition.
+
+use alloc::vec::Vec;
+
+#[unsafe(export_name = "canister_update_push")]
+pub extern "C" fn push() {
+    let mut bytes = Vec::new();
+    bytes.push(1u8);
+    ic0::reply(bytes.as_slice());
+}

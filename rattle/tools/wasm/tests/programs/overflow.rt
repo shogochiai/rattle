@@ -1,0 +1,19 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn touch(x: &mut u64) {
+    *x += 1;
+}
+
+fn down(n: u64, total: &mut u64) {
+    let mut buf: [u64; 512] = [n; 512];
+    touch(&mut buf[0]);
+    down(n + 1, total);
+    *total += buf[0];
+}
+
+fn main() -> u8 {
+    let mut t: u64 = 0;
+    down(0, &mut t);
+    1
+}

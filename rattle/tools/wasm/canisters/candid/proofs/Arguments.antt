@@ -1,0 +1,232 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Decoder::arguments` gives what the specification reads and fits, for every message; and the tables: a header's is
+-- `WellFormed`, and what `Types` adds keeps a table `Closed`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Arguments ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, [], inl, inr, length, refl, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from native.List use drop, get_elem?, length-drop, take
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.crate.needs use impl-Types-opt-returns-clause-closed-goal, impl-Types-vec-returns-clause-closed-goal,
+    impl-Types-blob-returns-clause-closed-goal, impl-Types-record-returns-clause-closed-goal, impl-Types-variant-returns-clause-closed-goal,
+    impl-Decoder-new-returns-clause-formed-goal,
+    impl-Decoder-arguments-returns-in_err-node-clause-gives-goal, impl-Decoder-arguments-returns-in_err-node-2-clause-gives-goal,
+    impl-Decoder-arguments-loop-k-2-init-goal, impl-Decoder-arguments-returns-in_err-skip-clause-gives-goal,
+    impl-Decoder-arguments-loop-k-2-preserved-goal, impl-Decoder-arguments-returns-then-at-len-clause-gives-goal,
+    impl-Decoder-arguments-returns-clause-gives-goal
+from Rattle.candid.specs use Known, WellFormed, args_from
+from Rattle.candid.specs.Lemmas.Fitting use gives-err, ok-inj, stands-err
+from Rattle.candid.specs.Lemmas.Reading use reads-ok
+from Rattle.candid.specs.Lemmas.Skipping use skips-err, skips-ok
+from Rattle.candid.specs.Lemmas.Sound use closed-entry, closed-fields, header-formed, known-more
+from Rattle.candid.specs.Lemmas.Taking use left-end, left-expected, left-extra, left-extra-fail, left-fail, left-lost, left-trailing
+from Rattle.candid.specs.Message use taken
+from Rattle.candid.types use Entry, Shape, «Type»
+
+-- ---- Tables
+
+abbrev inner-of : «Type» → Entry → «Type»
+inner-of t (Entry.Opt inner) = inner
+inner-of t (Entry.Vec inner) = inner
+inner-of t _ = t
+
+pub impl-Types-opt-returns-clause-closed {𝓁} : impl-Types-opt-returns-clause-closed-goal {𝓁}
+impl-Types-opt-returns-clause-closed known c k =
+    let a = known.add.ensures.value in
+    let O = known.args.self.old in
+    let N = known.args.self.new in
+    let e = Entry.Opt known.args.inner in
+    closed-entry O N e a.1 c
+      (λ inner g. subst (Known N) (elim g [ inl x ↦ ap (inner-of known.args.inner) x | inr y ↦ ap (inner-of known.args.inner) y ]) k)
+      (λ i f h. known-more O N (e ∷ []) a.1 f.ty (c.1 i f (rw a.2 at h)))
+
+pub impl-Types-vec-returns-clause-closed {𝓁} : impl-Types-vec-returns-clause-closed-goal {𝓁}
+impl-Types-vec-returns-clause-closed known c k =
+    let a = known.add.ensures.value in
+    let O = known.args.self.old in
+    let N = known.args.self.new in
+    let e = Entry.Vec known.args.inner in
+    closed-entry O N e a.1 c
+      (λ inner g. subst (Known N) (elim g [ inl x ↦ ap (inner-of known.args.inner) x | inr y ↦ ap (inner-of known.args.inner) y ]) k)
+      (λ i f h. known-more O N (e ∷ []) a.1 f.ty (c.1 i f (rw a.2 at h)))
+
+pub impl-Types-blob-returns-clause-closed {𝓁} : impl-Types-blob-returns-clause-closed-goal {𝓁}
+impl-Types-blob-returns-clause-closed known c =
+    let a = known.add.ensures.value in
+    let O = known.args.self.old in
+    let N = known.args.self.new in
+    let e = Entry.Vec «Type».Nat8 in
+    closed-entry O N e a.1 c
+      (λ inner g. subst (Known N) (elim g [ inl x ↦ ap (inner-of «Type».Nat8) x | inr y ↦ ap (inner-of «Type».Nat8) y ]) (Shape.Primitive «Type».Nat8, refl))
+      (λ i f h. known-more O N (e ∷ []) a.1 f.ty (c.1 i f (rw a.2 at h)))
+
+pub impl-Types-record-returns-clause-closed {𝓁} : impl-Types-record-returns-clause-closed-goal {𝓁}
+impl-Types-record-returns-clause-closed known c kn =
+    let af = known.add_fields-first.ensures.value in
+    let a = known.add.ensures.value in
+    let O = known.args.self.old in
+    let N = known.args.self.new in
+    let B = known.borrow-add_fields.new in
+    let e = Entry.Record (length O.fields) (length known.args.fields.now) in
+    let he : N.entries ≡ O.entries ++ (e ∷ []) = grind (a.1, af.1, af.0, known.len.ensures.value) in
+    let ht : take (length O.fields) N.fields ≡ O.fields = grind (a.2, af.0, af.3) in
+    closed-fields O N e known.args.fields.now he c (λ inner g. elim g [ inl x ↦ cc x | inr y ↦ cc y ]) ht
+      (ap (λ l. drop (length O.fields) l) a.2 ∙ ap (λ r. drop r B.fields) (sym af.0) ∙ af.6) kn
+
+pub impl-Types-variant-returns-clause-closed {𝓁} : impl-Types-variant-returns-clause-closed-goal {𝓁}
+impl-Types-variant-returns-clause-closed known c kn =
+    let af = known.add_fields-first.ensures.value in
+    let a = known.add.ensures.value in
+    let O = known.args.self.old in
+    let N = known.args.self.new in
+    let B = known.borrow-add_fields.new in
+    let e = Entry.Variant (length O.fields) (length known.args.fields.now) in
+    let he : N.entries ≡ O.entries ++ (e ∷ []) = grind (a.1, af.1, af.0, known.len.ensures.value) in
+    let ht : take (length O.fields) N.fields ≡ O.fields = grind (a.2, af.0, af.3) in
+    closed-fields O N e known.args.fields.now he c (λ inner g. elim g [ inl x ↦ cc x | inr y ↦ cc y ]) ht
+      (ap (λ l. drop (length O.fields) l) a.2 ∙ ap (λ r. drop r B.fields) (sym af.0) ∙ af.6) kn
+
+pub impl-Decoder-new-returns-clause-formed {𝓁} : impl-Decoder-new-returns-clause-formed-goal {𝓁}
+impl-Decoder-new-returns-clause-formed known d hd =
+    let tn = known.new.ensures.value in
+    let m = known.header.ensures.means tn.0 tn.1 known.new-2.ensures.value in
+    let r = reads-ok _ _ _ _ _ m known.in_ok-header.is in
+    let same : r.0.0 ≡ d.wire = r.2.0 ∙ ap (λ x. x.wire) (ok-inj _ d hd) in
+    subst WellFormed same (header-formed known.args.input (r.0, _) r.1)
+
+-- ---- `Decoder::arguments`
+
+pub impl-Decoder-arguments-returns-in_err-node-clause-gives {𝓁} : impl-Decoder-arguments-returns-in_err-node-clause-gives-goal {𝓁}
+impl-Decoder-arguments-returns-in_err-node-clause-gives known fuel hf wf sound kn h =
+    let L = known.loop-k in
+    let W = known.args.self.old.wire in
+    let A = known.args.self.old.arguments in
+    let T = known.args.types.now in
+    let E = known.args.expected.now in
+    let whole = taken fuel W T A E (drop known.args.self.old.at known.args.self.old.input) in
+    let run = L.invariant.4 fuel hf wf sound kn h in
+    let u = known.in-Some.field-0.now in
+    let hu : get_elem? E L.k ≡ Some u = grind (known.get.ensures.value, known.in-Some.is) in
+    let bs = drop L.self.at L.self.input in
+    let t = known.in-Some-get.field-0.now in
+    let ht : get_elem? A L.k ≡ Some t = grind (known.get-2.ensures.value, known.in-Some-get.is, known.deref.ensures.value, L.invariant.2.2) in
+    let g = rw (L.invariant.2.1) at (known.decode-node.ensures.gives fuel fuel (omega (hf)) (omega (hf)) (rw (L.invariant.2.1) wf) sound
+      (kn L.k u hu) (L.invariant.3 h)) in
+    left-fail whole fuel W T A E L.k t u bs run.0 known.in_err-node.field-0 run.1 ht hu (gives-err _ _ _ _ _ _ g known.in_err-node.is)
+
+pub impl-Decoder-arguments-returns-in_err-node-2-clause-gives {𝓁} : impl-Decoder-arguments-returns-in_err-node-2-clause-gives-goal {𝓁}
+impl-Decoder-arguments-returns-in_err-node-2-clause-gives known fuel hf wf sound kn h =
+    let L = known.loop-k in
+    let W = known.args.self.old.wire in
+    let A = known.args.self.old.arguments in
+    let T = known.args.types.now in
+    let E = known.args.expected.now in
+    let whole = taken fuel W T A E (drop known.args.self.old.at known.args.self.old.input) in
+    let run = L.invariant.4 fuel hf wf sound kn h in
+    let u = known.in-Some.field-0.now in
+    let hu : get_elem? E L.k ≡ Some u = grind (known.get.ensures.value, known.in-Some.is) in
+    let bs = drop L.self.at L.self.input in
+    let past : length A ≤ L.k = grind (known.get-2.ensures.value, known.in-None-get.is, known.deref.ensures.value, L.invariant.2.2) in
+    let e = stands-err _ _ _ _ known.default-node.ensures.gives known.in_err-node-2.is in
+    inl (left-lost whole fuel W T A E L.k u bs run.0 run.1 past hu (elim e [ inl s ↦ inl s.1 | inr n ↦ inr n ]))
+
+pub impl-Decoder-arguments-loop-k-2-init {𝓁} : impl-Decoder-arguments-loop-k-2-init-goal {𝓁}
+impl-Decoder-arguments-loop-k-2-init known =
+    let L = known.loop-k in
+    let T = known.args.types.now in
+    let E = known.args.expected.now in
+    let end : length E ≤ L.k = omega (known.loop-k-test.is, known.len.ensures.value) in
+    (λ vs nodes0 bs cost h1 h2 h3 h4 h5 h6 h7.
+       let iv = L.invariant.1 vs nodes0 bs cost h1 h2 h3 h4 h5 h6 h7 in
+       let ek : L.k ≡ length E = omega (end, L.invariant.0) in
+       let z : length E - L.k ≡ 0 = omega (end) in
+       let none = rw z at iv.5 in
+       let hq : [] ≡ iv.1 = ap (λ o. elim o [ None ↦ [] | Some x ↦ x.0 ]) none in
+       let hc : 0 ≡ iv.3 = ap (λ o. elim o [ None ↦ 0 | Some x ↦ x.1 ]) none in
+       let hp : iv.0 ≡ bs = sym (append-nil iv.0) ∙ ap (λ q. iv.0 ++ q) hq ∙ iv.6 in
+       let hcost : iv.2 ≡ cost = omega (iv.7, hc) in
+       (ek ∙ sym (known.len-total.ensures.value ∙ ap length iv.13),
+        ap (λ k. args_from T E L.values L.nodes 0 k) (sym ek) ∙ iv.4 ∙ ap (λ p. Some (p, iv.2)) hp ∙ ap (λ c. Some (bs, c)) hcost,
+        iv.8 ∙ ek, omega (iv.10, ap length hq), iv.14),
+     L.invariant.2, L.invariant.3,
+     λ fuel hf wf sound kn h.
+       let run = L.invariant.4 fuel hf wf sound kn h in
+       (run.0, left-expected _ fuel known.args.self.old.wire T (drop L.k known.args.self.old.arguments) E L.k
+          (drop L.self.at L.self.input) run.0 run.1 end, run.2))
+
+pub impl-Decoder-arguments-returns-in_err-skip-clause-gives {𝓁} : impl-Decoder-arguments-returns-in_err-skip-clause-gives-goal {𝓁}
+impl-Decoder-arguments-returns-in_err-skip-clause-gives known fuel hf wf sound kn h =
+    let L = known.loop-k in
+    let W = known.args.self.old.wire in
+    let A = known.args.self.old.arguments in
+    let T = known.args.types.now in
+    let E = known.args.expected.now in
+    let whole = taken fuel W T A E (drop known.args.self.old.at known.args.self.old.input) in
+    let M = known.loop-k-2 in
+    let run = M.invariant.3 fuel hf wf sound kn h in
+    let bs = drop M.self.at M.self.input in
+    let t = known.in-Some-get-2.field-0.now in
+    let ht : get_elem? A M.k ≡ Some t = grind (known.get-3.ensures.value, known.in-Some-get-2.is, known.deref-2.ensures.value, M.invariant.1.2) in
+    let m = rw (M.invariant.1.1) at (known.skip.ensures.means fuel (omega (hf)) (M.invariant.2 h)) in
+    elim (skips-err _ known.in_err-skip.field-0 _ _ m known.in_err-skip.is) [
+        inl none ↦ inl (left-extra-fail whole fuel W T A M.k t bs run.0 run.1 ht none)
+      | inr far ↦ inr far
+      ]
+
+pub impl-Decoder-arguments-loop-k-2-preserved {𝓁} : impl-Decoder-arguments-loop-k-2-preserved-goal {𝓁}
+impl-Decoder-arguments-loop-k-2-preserved known =
+    let M = known.loop-k-2 in
+    let sk = known.skip.ensures.keeps in
+    (λ vs nodes0 bs cost h1 h2 h3 h4 h5 h6 h7.
+       absurd (omega (known.loop-k-2-test.is, (M.invariant.0 vs nodes0 bs cost h1 h2 h3 h4 h5 h6 h7).0)),
+     (sk.0 ∙ M.invariant.1.0, sk.1 ∙ M.invariant.1.1, sk.2 ∙ M.invariant.1.2),
+     (λ h. known.skip.ensures.within (M.invariant.2 h)),
+     λ fuel hf wf sound kn h.
+       let L = known.loop-k in
+       let W = known.args.self.old.wire in
+       let A = known.args.self.old.arguments in
+       let T = known.args.types.now in
+       let E = known.args.expected.now in
+       let whole = taken fuel W T A E (drop known.args.self.old.at known.args.self.old.input) in
+       let run = M.invariant.3 fuel hf wf sound kn h in
+       let bs = drop M.self.at M.self.input in
+       let t = known.in-Some-get-2.field-0.now in
+       let ht : get_elem? A M.k ≡ Some t = grind (known.get-3.ensures.value, known.in-Some-get-2.is, known.deref-2.ensures.value, M.invariant.1.2) in
+       let m = rw (M.invariant.1.1) at (known.skip.ensures.means fuel (omega (hf)) (M.invariant.2 h)) in
+       let ok = skips-ok _ _ _ m known.in_ok-skip.is in
+       let kk : known.k.result ≡ suc M.k = omega (known.k.is) in
+       rw kk (run.0, left-extra whole fuel W T A M.k t bs _ run.0 ok.0 run.1 ht ok.1, run.2))
+
+pub impl-Decoder-arguments-returns-then-at-len-clause-gives {𝓁} : impl-Decoder-arguments-returns-then-at-len-clause-gives-goal {𝓁}
+impl-Decoder-arguments-returns-then-at-len-clause-gives known fuel hf wf sound kn h =
+    let L = known.loop-k in
+    let W = known.args.self.old.wire in
+    let A = known.args.self.old.arguments in
+    let T = known.args.types.now in
+    let E = known.args.expected.now in
+    let whole = taken fuel W T A E (drop known.args.self.old.at known.args.self.old.input) in
+    let M = known.loop-k-2 in
+    let run = M.invariant.3 fuel hf wf sound kn h in
+    let bs = drop M.self.at M.self.input in
+    let past : length A ≤ M.k = omega (known.loop-k-2-test.is, known.len-total.ensures.value, ap length L.invariant.2.2) in
+    inl (left-trailing whole fuel W T A M.k bs run.0 run.1 past (λ none.
+      known.if-at-len.is (omega (none, length-drop M.self.at M.self.input, M.invariant.2 h, known.len-2.ensures.value))))
+
+pub impl-Decoder-arguments-returns-clause-gives {𝓁} : impl-Decoder-arguments-returns-clause-gives-goal {𝓁}
+impl-Decoder-arguments-returns-clause-gives known fuel hf wf sound kn h =
+    let L = known.loop-k in
+    let W = known.args.self.old.wire in
+    let A = known.args.self.old.arguments in
+    let T = known.args.types.now in
+    let E = known.args.expected.now in
+    let whole = taken fuel W T A E (drop known.args.self.old.at known.args.self.old.input) in
+    let M = known.loop-k-2 in
+    let run = M.invariant.3 fuel hf wf sound kn h in
+    let bs = drop M.self.at M.self.input in
+    let past : length A ≤ M.k = omega (known.loop-k-2-test.is, known.len-total.ensures.value, ap length L.invariant.2.2) in
+    let none : length bs ≡ 0 = omega (length-drop M.self.at M.self.input, known.if-at-len.is, known.len-2.ensures.value) in
+    (run.0, left-end whole fuel W T A M.k bs run.0 run.1 past none, rw known.end-values run.2)

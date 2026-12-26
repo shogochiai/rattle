@@ -1,0 +1,117 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the encoder writes has bytes in the spec: `Written` of a whole from `Written` of its parts, for the converse of
+-- the writers' contracts.
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, cond, false, true, length, leb,
+    refl, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ◌^◌
+from std.Path use ap, ◌∙◌
+from native.List use get_elem?
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌≤ℤ◌
+from Rattle.candid.specs use Written, fits, args_from, cat, code_bytes, codes_from, enc, enc_items, enc_rest,
+    enc_value, entries_from, entry_bytes, field_at, fields_from, header_parts, item_of, join, magic, node_at, shape,
+    sleb, type_code, uleb
+from Rattle.candid.types use Entry, Error, Field, Shape, Types, Value, Values, «Type»
+from Rattle.candid.specs.Lemmas.Tables use enc-step, lt-ltb
+
+pub enc-written : (depth : ℕ) (types : Types) (ty : «Type») (values : Values) (node : ℕ) (s : Shape) (v : Value)
+  → depth ≤ 64 → shape types ty ≡ Ok s → node_at values node ≡ Some v
+  → Written (enc_value (λ t n. enc (64 - depth) types t values n) types values node (Ok s) (Some v))
+  → Written (enc (65 - depth) types ty values node)
+enc-written depth types ty values node s v p q r w = (w.0, enc-step depth types ty values node s v p q r ∙ w.1)
+
+-- A primitive's bytes, and the one value that they cost.
+abbrev pub one : Option (List ℕ) → Option (List ℕ × ℕ)
+one None = None
+one (Some bs) = Some (bs, 1)
+
+-- A number that is in range has the bytes that the test on its range guards.
+pub guarded : (b : Bool) (x : List ℕ) → b ≡ true → Written (one (cond b (Some x) None))
+guarded true x h = ((x, 1), refl)
+guarded false x h = absurd (cc h)
+
+pub join-written : (a b : Option (List ℕ × ℕ)) → Written a → Written b → Written (join a b)
+join-written a b p q = ((p.0.0 ++ q.0.0, p.0.1 + q.0.1), rw (p.1, q.1) refl)
+
+pub cat-written : (a b : Option (List ℕ)) → Written a → Written b → Written (cat a b)
+cat-written a b p q = (p.0 ++ q.0, rw (p.1, q.1) refl)
+
+pub rest-written : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (types : Types) (values : Values) (node first k left : ℕ)
+    (f : Field) (n : ℕ)
+  → field_at types first k ≡ Ok f → item_of values (node_at values node) k ≡ Some n → Written (e f.ty n)
+  → Written (enc_rest e types values node first (suc k) left) → Written (enc_rest e types values node first k (suc left))
+rest-written e types values node first k left f n p q a b =
+    let j = join-written (e f.ty n) (enc_rest e types values node first (suc k) left) a b in
+    (j.0, rw (p, q) j.1)
+
+pub items-written : (e : «Type» → ℕ → Option (List ℕ × ℕ)) (values : Values) (inner : «Type») (node k left n : ℕ)
+  → item_of values (node_at values node) k ≡ Some n → Written (e inner n)
+  → Written (enc_items e values inner node (suc k) left) → Written (enc_items e values inner node k (suc left))
+items-written e values inner node k left n q a b =
+    let j = join-written (e inner n) (enc_items e values inner node (suc k) left) a b in
+    (j.0, rw q j.1)
+
+pub args-written : (types : Types) (args : List «Type») (values : Values) (nodes : List ℕ) (k left : ℕ) (t : «Type») (n : ℕ)
+  → get_elem? args k ≡ Some t → get_elem? nodes k ≡ Some n → Written (enc 65 types t values n)
+  → Written (args_from types args values nodes (suc k) left) → Written (args_from types args values nodes k (suc left))
+args-written types args values nodes k left t n p q a b =
+    let j = join-written (enc 65 types t values n) (args_from types args values nodes (suc k) left) a b in
+    (j.0, rw (p, q) j.1)
+
+pub code-written : (types : Types) (t : «Type») (z : ℤ) → type_code types t ≡ Some z → Written (code_bytes types t)
+code-written types t z h = (sleb z, rw h refl)
+
+pub codes-written : (types : Types) (args : List «Type») (k left : ℕ) (t : «Type») (z : ℤ)
+  → get_elem? args k ≡ Some t → type_code types t ≡ Some z → Written (codes_from types args (suc k) left)
+  → Written (codes_from types args k (suc left))
+codes-written types args k left t z p h b =
+    let c = cat-written (code_bytes types t) (codes_from types args (suc k) left) (code-written types t z h) b in
+    (c.0, rw p c.1)
+
+field-get : (types : Types) (first k : ℕ) (f : Field) → field_at types first k ≡ Ok f
+  → get_elem? types.fields (first + k) ≡ Some f
+field-get types first k f h = go (get_elem? types.fields (first + k)) refl
+  where
+    got : Result Field Error → Option Field
+    got (Err _) = None
+    got (Ok x) = Some x
+
+    go : (o : Option Field) → get_elem? types.fields (first + k) ≡ o → get_elem? types.fields (first + k) ≡ Some f
+    go None e = absurd (cc (rw e at h))
+    go (Some g) e = e ∙ ap got (rw e at h)
+
+pub fields-written : (types : Types) (first k left : ℕ) (f : Field) (z : ℤ)
+  → field_at types first k ≡ Ok f → type_code types f.ty ≡ Some z → Written (fields_from types first (suc k) left)
+  → Written (fields_from types first k (suc left))
+fields-written types first k left f z p h b =
+    let own = cat-written (Some (uleb f.id)) (code_bytes types f.ty) (uleb f.id, refl) (code-written types f.ty z h) in
+    let c = cat-written (cat (Some (uleb f.id)) (code_bytes types f.ty)) (fields_from types first (suc k) left) own b in
+    (c.0, rw (field-get types first k f p) c.1)
+
+pub entries-written : (types : Types) (k left : ℕ) (e : Entry) → get_elem? types.entries k ≡ Some e
+  → Written (entry_bytes types e) → Written (entries_from types (suc k) left) → Written (entries_from types k (suc left))
+entries-written types k left e p a b =
+    let c = cat-written (entry_bytes types e) (entries_from types (suc k) left) a b in
+    (c.0, rw p c.1)
+
+pub header-written : (types : Types) (args : List «Type») → Written (entries_from types 0 (length types.entries))
+  → Written (codes_from types args 0 (length args)) → Written (header_parts types args)
+header-written types args a b =
+    let t = cat-written (Some (uleb (length args))) (codes_from types args 0 (length args)) (uleb (length args), refl) b in
+    let m = cat-written (entries_from types 0 (length types.entries))
+      (cat (Some (uleb (length args))) (codes_from types args 0 (length args))) a t in
+    cat-written (Some (magic ++ uleb (length types.entries)))
+      (cat (entries_from types 0 (length types.entries))
+        (cat (Some (uleb (length args))) (codes_from types args 0 (length args))))
+      (magic ++ uleb (length types.entries), refl) m
+
+-- ---- The signed numbers: half the range of a size, on each side of zero
+
+pub fits-up : (bits high : ℕ) (n : ℤ) → pos 0 ≤ℤ n → leb (positive_part n) high ≡ true → high + 1 ≤ 2 ^ bits
+  → fits bits n ≡ true
+fits-up bits high (pos m) z h l =
+    let le : m ≤ high = grind (h) in
+    lt-ltb m (2 ^ bits) (omega (le, l))
+fits-up bits high (negsuc m) z h l = absurd (omega (z.by_parts))

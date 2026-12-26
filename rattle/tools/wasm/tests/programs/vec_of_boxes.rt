@@ -1,0 +1,39 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: a vector of 500 boxes, summed, dropped, and built again. Gives 39.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use bump::PerThread;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+/// The sum of the boxes of 0 to 499: 124,750.
+fn build_and_sum() -> u64 {
+    let mut v: Vec<Box<u64>> = Vec::new();
+    let mut i = 0u64;
+    while i < 500 {
+        v.push(Box::new(i));
+        i += 1;
+    }
+    let mut sum = 0;
+    let mut j = 0;
+    while j < v.len() {
+        sum += *v[j];
+        j += 1;
+    }
+    sum
+}
+
+fn main() -> u8 {
+    let mut status = 39;
+    if build_and_sum() != 124_750 {
+        status += 1;
+    }
+    if build_and_sum() != 124_750 {
+        status += 2;
+    }
+    status
+}

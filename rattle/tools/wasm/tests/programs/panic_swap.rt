@@ -1,0 +1,14 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn pick(xs: &[u32], i: usize) -> u32 {
+    xs[i]
+}
+
+fn main() -> u8 {
+    let mut xs: [u32; 3] = [1, 2, 3];
+    // An index that is out of range, and that the compiler does not see as a constant: `swap` checks it.
+    let n = pick(&xs, 0) as usize + 4;
+    xs.swap(0, n);
+    xs[0] as u8
+}

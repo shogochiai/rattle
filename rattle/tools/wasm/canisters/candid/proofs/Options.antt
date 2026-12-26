@@ -1,0 +1,203 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Decoder::attempt` and `Decoder::decode_opt` give what the specification reads and fits to an `opt`, for every message:
+-- the value, or `null` where it is a misfit, and only there. Also `default` and `Types::find`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Options ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Err, List, None, Ok, Result, Some, ⊤, eqb, false, inl, inr, length, refl, true, ℕ, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop
+from std.Path use ap, sym, subst, ◌∙◌
+from Rattle.candid.crate.needs use impl-Decoder-attempt-returns-in_err-skip-clause-grew-goal, impl-Decoder-attempt-returns-clause-gives-goal,
+    impl-Decoder-attempt-returns-clause-grew-goal, impl-Decoder-decode_opt-returns-clause-gives-goal, default-returns-clause-gives-goal,
+    impl-Types-find-returns-in-None-clause-agrees-goal, impl-Types-find-returns-in-None-2-clause-agrees-goal
+from Rattle.candid.specs use Grows, field_at, node_at, shape
+from Rattle.candid.specs.Lemmas.Fitting use field-cases, find-err, gives-as, gives-err, gives-map, gives-ok, plain-missing, plain-opt
+from Rattle.candid.specs.Lemmas.Header use some-inj
+from Rattle.candid.specs.Lemmas.Holding use cut-back, holds-grows
+from Rattle.candid.specs.Lemmas.Numbers use means-ok
+from Rattle.candid.specs.Lemmas.Skipping use skips-ok
+from Rattle.candid.specs.Lemmas.Tables use field_at-in, grows-node, grows-trans, node-last
+from Rattle.candid.specs.Message use Fit, Tree, fit, limit, missing, optional, read_value, soft
+from Rattle.candid.types use Error, Shape, Value, Values, «Type»
+
+pub impl-Decoder-attempt-returns-in_err-skip-clause-grew {𝓁} : impl-Decoder-attempt-returns-in_err-skip-clause-grew-goal {𝓁}
+impl-Decoder-attempt-returns-in_err-skip-clause-grew known =
+    let z = known.size-size.ensures.value in
+    let c = known.cut.ensures.value in
+    rw known.end-values (cut-back known.args.values.old known.borrow-decode-2.new known.borrow-cut.new known.decode.ensures.grew
+      (rw z.0 at c.0) (rw z.1 at c.1) (rw z.2 at c.2))
+
+pub impl-Decoder-attempt-returns-clause-grew {𝓁} : impl-Decoder-attempt-returns-clause-grew-goal {𝓁}
+impl-Decoder-attempt-returns-clause-grew known =
+    let vals = known.args.values in
+    let mid = known.borrow-decode-2.new in
+    elim known.after-match-decode.branch [
+      inl way ↦
+        let ad = way.some.ensures.value in
+        grows-trans vals.old mid vals.new known.decode.ensures.grew (grows-node mid vals.new (Value.Present way.in-Ok.field-0) ad.1 ad.2 ad.3)
+    | inr (inl way) ↦ rw way.end-values known.decode.ensures.grew
+    | inr (inr way) ↦
+        let z = known.size-size.ensures.value in
+        let c = way.cut.ensures.value in
+        let ad = way.add.ensures.value in
+        grows-trans vals.old way.borrow-cut.new vals.new
+          (cut-back vals.old mid way.borrow-cut.new known.decode.ensures.grew (rw z.0 at c.0) (rw z.1 at c.1) (rw z.2 at c.2))
+          (grows-node way.borrow-cut.new vals.new Value.Absent ad.1 ad.2 ad.3)
+    ]
+
+pub impl-Decoder-attempt-returns-clause-gives {𝓁} : impl-Decoder-attempt-returns-clause-gives-goal {𝓁}
+impl-Decoder-attempt-returns-clause-gives known r f hr hf wf sound want inside =
+    let old = known.args.self.old in
+    let W = old.wire in
+    let wire = known.args.wire in
+    let read = read_value r W wire (drop old.at old.input) in
+    let fitted : Tree → Fit Tree = fit f W known.args.types.now wire known.args.inner in
+    let vals = known.args.values in
+    let mid = known.borrow-decode-2.new in
+    let kp = known.decode.ensures.keeps in
+    let D = known.decode.ensures.gives r f (omega (hr)) (omega (hf)) wf sound want inside in
+    elim known.after-match-decode.branch [
+      inl way ↦
+        let m = gives-ok known.decode.result way.in-Ok.field-0 read fitted mid _ D way.in-Ok.is in
+        let ad = way.some.ensures.value in
+        let v = Value.Present way.in-Ok.field-0 in
+        rw (way.value-is, way.end-self)
+          (m.0, Tree.Present m.1, m.2, rw m.3 refl,
+           (way.in-Ok.field-0, rw ad.0 (node-last mid vals.new v ad.1),
+            holds-grows mid vals.new way.in-Ok.field-0 m.1 (grows-node mid vals.new v ad.1 ad.2 ad.3) m.4))
+    | inr (inl way) ↦
+        let hard : soft way.in-Err.field-0 ≡ false = grind (way.in_default.is) in
+        rw way.value-is (elim (gives-err known.decode.result way.in-Err.field-0 read fitted mid _ D way.in-Err.is) [
+          inl none ↦ inl none
+        | inr (inl far) ↦ inr (inl far)
+        | inr (inr m) ↦ absurd (cc (sym hard ∙ m.0))
+        ])
+    | inr (inr way) ↦
+        let near : limit way.in-Err.field-0 ≡ false = elim way.after-match-decode-2.branch [
+            inl w ↦ rw w.in-Mismatch.is refl | inr w ↦ rw w.in-Missing.is refl
+          ] in
+        let s = rw (kp.0, kp.1) at (skips-ok way.skip.result _ _ (way.skip.ensures.means r hr (rw kp.0 inside)) way.in_ok-skip.is) in
+        let ad = way.add.ensures.value in
+        rw way.value-is (elim (gives-err known.decode.result way.in-Err.field-0 read fitted mid _ D way.in-Err.is) [
+          inl none ↦ absurd (cc (sym none ∙ s.1))
+        | inr (inl far) ↦ absurd (cc (sym near ∙ far))
+        | inr (inr m) ↦
+            let same : m.1 ≡ s.0 = ap (λ p. p.0) (some-inj (m.1, m.2) (s.0, _) (sym m.3 ∙ s.1)) in
+            (s.0, Tree.Absent, s.1, rw (rw same at m.4) refl, rw ad.0 (node-last way.borrow-cut.new vals.new Value.Absent ad.1))
+        ])
+    ]
+
+pub default-returns-clause-gives {𝓁} : default-returns-clause-gives-goal {𝓁}
+default-returns-clause-gives known =
+    let vals = known.args.values in
+    let sh : shape known.args.types.now known.args.want ≡ Ok known.in_ok-shape.field-0 = sym known.shape.ensures.value ∙ known.in_ok-shape.is in
+    elim known.after-match-shape.branch [
+      inl way ↦
+        let ad = way.add.ensures.value in
+        rw (way.value-is, sh, way.in-Opt.is) (Tree.Absent, refl, rw ad.0 (node-last vals.old vals.new Value.Absent ad.1))
+    | inr (inl way) ↦
+        let ad = way.null.ensures.value in
+        rw (way.value-is, sh, way.in-Primitive.is, way.in-Null.is) (Tree.Null, refl, rw ad.0 (node-last vals.old vals.new Value.Null ad.1))
+    | inr (inr (inl way)) ↦
+        let ad = way.add-in-Reserved.ensures.value in
+        rw (way.value-is, sh, way.in-Primitive.is, way.in-Reserved.is)
+          (Tree.Reserved, refl, rw ad.0 (node-last vals.old vals.new Value.Reserved ad.1))
+    | inr (inr (inr way)) ↦
+        rw (way.value-is, sh) (inl (refl, plain-missing known.in_ok-shape.field-0
+          (λ x e. elim way.match-shape.branch [ inl w ↦ absurd (cc (sym w.in-Primitive.is ∙ e)) | inr w ↦ grind (w.in_default-shape.is, e) ])
+          (λ e. elim way.match-shape.branch [ inl w ↦ grind (w.in_default.is, w.in-Primitive.is, e) | inr w ↦ grind (w.in_default-shape.is, e) ])
+          (λ e. elim way.match-shape.branch [ inl w ↦ grind (w.in_default.is, w.in-Primitive.is, e) | inr w ↦ grind (w.in_default-shape.is, e) ])))
+    ]
+
+pub impl-Types-find-returns-in-None-clause-agrees {𝓁} : impl-Types-find-returns-in-None-clause-agrees-goal {𝓁}
+impl-Types-find-returns-in-None-clause-agrees known =
+    let t = known.args.self.now in
+    let first = known.args.first in
+    let k = known.loop-k.k in
+    let left : known.args.count - k ≡ suc (known.args.count - suc k) = omega (known.loop-k-test.is) in
+    elim (field-cases (field_at t first k)) [
+      inl e ↦ sym (known.loop-k.invariant.2 ∙ rw left (find-err t first k (known.args.count - suc k) known.args.id e.0 e.1))
+    | inr f ↦
+        let inside = field_at-in t first k f.0 f.1 in
+        absurd (grind (known.checked_add.ensures.value, known.in-None.is, inside, known.ranges, known.target-width))
+    ]
+
+pub impl-Types-find-returns-in-None-2-clause-agrees {𝓁} : impl-Types-find-returns-in-None-2-clause-agrees-goal {𝓁}
+impl-Types-find-returns-in-None-2-clause-agrees known =
+    let t = known.args.self.now in
+    let first = known.args.first in
+    let k = known.loop-k.k in
+    let left : known.args.count - k ≡ suc (known.args.count - suc k) = omega (known.loop-k-test.is) in
+    elim (field-cases (field_at t first k)) [
+      inl e ↦ sym (known.loop-k.invariant.2 ∙ rw left (find-err t first k (known.args.count - suc k) known.args.id e.0 e.1))
+    | inr f ↦
+        let inside = field_at-in t first k f.0 f.1 in
+        absurd (grind (known.checked_add.ensures.value, known.in-Some.is, known.get.ensures.value, known.deref.ensures.value,
+          known.in-None-get.is, inside))
+    ]
+
+pub impl-Decoder-decode_opt-returns-clause-gives {𝓁} : impl-Decoder-decode_opt-returns-clause-gives-goal {𝓁}
+impl-Decoder-decode_opt-returns-clause-gives known r f hr hf wf sound want inside sh =
+    let old = known.args.self.old in
+    let W = old.wire in
+    let vals = known.args.values in
+    let bs = drop old.at old.input in
+    let up : r + 1 ≡ suc r = omega in
+    elim known.after-match-wire_shape.branch [
+      inl way ↦
+        let ad = way.add.ensures.value in
+        let node : node_at vals.new way.add.result ≡ Some Value.Absent = rw ad.0 (node-last vals.old vals.new Value.Absent ad.1) in
+        elim way.after-match-wire_shape-in-Primitive.branch [
+          inl w ↦
+            let is : known.args.wire_shape ≡ Shape.Primitive «Type».Null = way.in-Primitive.is ∙ ap Shape.Primitive w.in-Null.is in
+            rw (up, sh, is, way.value-is, way.end-self) (Tree.Null, Tree.Absent, refl, refl, node)
+        | inr w ↦
+            let is : known.args.wire_shape ≡ Shape.Primitive «Type».Reserved = way.in-Primitive.is ∙ ap Shape.Primitive w.in-Reserved.is in
+            rw (up, sh, is, way.value-is, way.end-self) (Tree.Reserved, Tree.Absent, refl, refl, node)
+        ]
+    | inr (inl way) ↦
+        let is : known.args.wire_shape ≡ Shape.Opt way.in-Opt.field-0 = way.in-Opt.is in
+        let kb = way.byte.ensures.keeps in
+        let b = means-ok way.byte.result way.in_ok-byte.field-0 _ _ way.byte.ensures.means way.in_ok-byte.is in
+        rw (up, sh, is, way.value-is) (elim way.match-byte.branch [
+          inl w ↦
+            let ad = w.add-in_0.ensures.value in
+            rw (w.value-is, w.end-self)
+              (Tree.Absent, Tree.Absent, rw (b, w.in_0.is) refl, refl, rw ad.0 (node-last vals.old vals.new Value.Absent ad.1))
+        | inr (inl w) ↦
+            let A = rw kb.1 at (w.attempt.ensures.gives r f hr hf (rw kb.1 wf) sound want (way.byte.ensures.within inside)) in
+            rw (w.value-is, b, w.in_1.is) (gives-map w.attempt.result _
+              (λ v. optional (fit f W known.args.types.now way.in-Opt.field-0 known.args.inner v)) _ vals.new _ Tree.Present A (λ v. refl))
+        | inr (inr w) ↦
+            let a : eqb way.in_ok-byte.field-0 0 ≡ false = grind (w.in_default-byte.is) in
+            let c : eqb way.in_ok-byte.field-0 1 ≡ false = grind (w.in_default-byte.is) in
+            rw w.value-is (inl (rw (b, a, c) refl))
+        ])
+    | inr (inr way) ↦
+        let s = known.args.wire_shape in
+        let c = λ (a b : «Type») (v : Tree). fit f W known.args.types.now a b v in
+        let A = way.attempt-2.ensures.gives (r + 1) f (omega (hr)) hf wf sound want inside in
+        rw way.value-is (gives-as way.attempt-2.result _ (λ v. optional (c known.args.wire known.args.inner v)) _ vals.new _ A
+          (λ v. plain-opt c s known.args.wire known.args.inner v
+            (λ x e. elim way.match-wire_shape.branch [
+                inl w ↦ absurd (cc (sym w.in-Primitive.is ∙ e))
+              | inr w ↦ grind (w.in_default-wire_shape-4.is, e)
+              ])
+            (λ e. elim way.match-wire_shape.branch [
+                inl w ↦ elim w.not-in-Primitive-in-Primitive.branch [
+                    inl u ↦ grind (u.in_default.is, e)
+                  | inr u ↦ grind (u.in_default-wire_shape.is, u.in-Primitive-wire_shape.is, e)
+                  ]
+              | inr w ↦ grind (w.in_default-wire_shape-4.is, e)
+              ])
+            (λ e. elim way.match-wire_shape.branch [
+                inl w ↦ elim w.not-in-Primitive.branch [
+                    inl u ↦ grind (u.in_default-wire_shape-2.is, e)
+                  | inr u ↦ grind (u.in_default-wire_shape-3.is, u.in-Primitive-wire_shape-2.is, e)
+                  ]
+              | inr w ↦ grind (w.in_default-wire_shape-4.is, e)
+              ])))
+    ]

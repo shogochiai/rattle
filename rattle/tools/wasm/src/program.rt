@@ -1,0 +1,450 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The instances that `main` reaches, and their numbers, by section 8.2 of `SPEC-step-3.md`. In a canister, the
+//! instances that its entry points reach, by section 8.5 of `SPEC-step-4.md`.
+
+use crate::owned;
+use base::ItemId;
+use codegen::{Named, Unit};
+use layout::{Concrete, Environment, Types};
+use mir::{Body, FunctionRef, GenericArg, Intrinsic, List, PackedFunction, Rvalue, Statement};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub type Functions<'u> = BTreeMap<ItemId, &'u Named<PackedFunction>>;
+
+/// Every function of every unit, by its id.
+pub fn index(units: &[Unit]) -> Functions<'_> {
+    let mut functions = BTreeMap::new();
+    for unit in units {
+        for it in unit.functions() {
+            functions.insert(it.id(), it);
+        }
+    }
+    functions
+}
+
+/// What the `interpret` step accepts as `main`.
+fn can_be_main(function: &mir::Function<'_>) -> bool {
+    function.generics.parameter_count == 0
+        && function.parameters.len() == 0
+        && matches!(function.result, mir::Ty::Int(mir::IntTy::U8))
+}
+
+/// The program's `main`, or the error that it has none.
+pub fn find_main<'u>(functions: &Functions<'u>, name: &str) -> Result<&'u Named<PackedFunction>, String> {
+    let error = || format!("error: {name}::main isn't a function that can be main");
+    let it = *functions.get(&crate::main_id(name)).ok_or_else(error)?;
+    if can_be_main(&it.item().get()) {
+        Ok(it)
+    } else {
+        Err(error())
+    }
+}
+
+/// The most instances a program may have: the Internet Computer refuses a module with more functions.
+pub const MAX_INSTANCES: usize = 50000;
+
+/// One function with closed generic arguments.
+#[derive(Clone, Drop, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub id: ItemId,
+    pub arguments: Vec<Concrete>,
+}
+
+/// An instance that the walk reached.
+pub struct Instance<'u> {
+    pub key: Key,
+    pub function: &'u Named<PackedFunction>,
+    /// For errors and for `dump`: the function's name, and its arguments if it has any.
+    pub name: String,
+}
+
+/// The instances in the order of their numbers, which is the order in which they are reached.
+pub struct Instances<'u> {
+    /// An instance's number is its position here. It is its Wasm function index.
+    pub order: Vec<Instance<'u>>,
+    /// For lookups only. Never iterate it.
+    pub numbers: HashMap<Key, u32>,
+    pub errors: Vec<String>,
+    /// The rows of the table of the system API that the walk reached through an import function.
+    pub rows: BTreeSet<u32>,
+    /// Whether the walk stopped at `MAX_INSTANCES`. Then its error is the program's only one.
+    pub too_many: bool,
+    /// The instances that a `FunctionPointer` names, by number, in the order the walk first meets them: the Wasm
+    /// table's entries. A function pointer's value is its position here (task T10 of step 6).
+    pub table: Vec<u32>,
+    /// By number: whether the instance is one of the page runtime's, which its two functions reach through calls
+    /// and function pointers, the two included (`BRIEF-step-7.md` section 4.1).
+    pub runtime: Vec<bool>,
+}
+
+impl<'u> Instances<'u> {
+    /// Each distinct function once, in the order of its first instance.
+    pub fn functions(&self) -> Vec<&'u Named<PackedFunction>> {
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for it in &self.order {
+            if seen.insert(it.key.id) {
+                found.push(it.function);
+            }
+        }
+        found
+    }
+}
+
+/// The import functions of a canister, by id: the row of the table of the system API that each fits, or the
+/// error that the walk reports when it reaches one. A program has none.
+pub type Imports = BTreeMap<ItemId, Result<u32, String>>;
+
+/// What a call names.
+pub enum Target {
+    Instance(Key),
+    /// An import function, which is no instance: its body is never read.
+    Import(ItemId),
+}
+
+/// The crate of the page runtime, `tools/wasm/runtime` (`BRIEF-step-7.md` section 3).
+pub const RUNTIME: &str = "wasm_runtime";
+
+/// The page runtime's function that a page intrinsic reaches: `map_pages` for `MapPages`, `unmap_pages` for
+/// `UnmapPages`. `RemapPages` and every other intrinsic reach nothing. The walk, the lowering and the dump learn it
+/// here (rule R14).
+pub fn page_function(intrinsic: Intrinsic<'_>) -> Option<&'static str> {
+    match intrinsic {
+        Intrinsic::MapPages => Some("map_pages"),
+        Intrinsic::UnmapPages => Some("unmap_pages"),
+        _ => None,
+    }
+}
+
+/// The id of a function of the page runtime.
+pub fn runtime_id(function: &str) -> ItemId {
+    ItemId::root(RUNTIME).child(function)
+}
+
+/// The page runtime's two functions that are among the units, as roots for the optimizer (section 4.3).
+pub fn runtime_roots(functions: &Functions<'_>) -> Vec<ItemId> {
+    let mut roots = Vec::new();
+    for name in ["map_pages", "unmap_pages"] {
+        let id = runtime_id(name);
+        if functions.contains_key(&id) {
+            roots.push(id);
+        }
+    }
+    roots
+}
+
+/// After the optimizer: each root of the page runtime is found again by its id, or the error that it was dropped.
+pub fn check_runtime(functions: &Functions<'_>, roots: &[ItemId]) -> Result<(), String> {
+    for name in ["map_pages", "unmap_pages"] {
+        let id = runtime_id(name);
+        if roots.contains(&id) && !functions.contains_key(&id) {
+            return Err(format!("error: the optimizer dropped the page runtime's {name}"));
+        }
+    }
+    Ok(())
+}
+
+/// What a call names, under the caller's environment: an instance, or an import function (rule R14 of
+/// `SPEC-step-4.md`). The walk, the lowering and the dump use this, and nothing else.
+pub fn resolve(
+    types: &mut Types<'_>,
+    environment: &Environment,
+    imports: &Imports,
+    target: FunctionRef<'_>,
+) -> Result<Target, String> {
+    let key = callee(types, environment, target)?;
+    if imports.contains_key(&key.id) {
+        Ok(Target::Import(key.id))
+    } else {
+        Ok(Target::Instance(key))
+    }
+}
+
+/// The instance that a call names, under the caller's environment, whether or not it is an import function.
+fn callee(types: &mut Types<'_>, environment: &Environment, target: FunctionRef<'_>) -> Result<Key, String> {
+    match target {
+        FunctionRef::Function(id, arguments) => Ok(Key { id, arguments: known(environment, arguments)? }),
+        FunctionRef::Method(source, trait_id, index, own) => {
+            let GenericArg::Known(term) = source else {
+                return Err(String::from("a method call through a table"));
+            };
+            let witness = environment
+                .lookup(term)
+                .map_err(|error| format!("the witness Term({term}): {error:?}"))?;
+            let (id, mut arguments) = owned::method(types, witness, trait_id, index)
+                .map_err(|error| format!("method {index} of the witness Term({term}): {error:?}"))?;
+            arguments.extend(known(environment, own)?);
+            Ok(Key { id, arguments })
+        }
+        FunctionRef::Indirect(_) => Err(String::from("an indirect call")),
+        FunctionRef::IndirectC(_) => Err(String::from("an indirect C call")),
+    }
+}
+
+/// The values of generic arguments, which all have to be `Known`.
+fn known(environment: &Environment, arguments: List<'_, GenericArg>) -> Result<Vec<Concrete>, String> {
+    let mut found = Vec::new();
+    for argument in arguments {
+        let GenericArg::Known(term) = argument else {
+            return Err(String::from("a generic argument that comes from a table"));
+        };
+        found.push(
+            environment
+                .lookup(term)
+                .map_err(|error| format!("the generic argument Term({term}): {error:?}"))?,
+        );
+    }
+    Ok(found)
+}
+
+/// The environment of an instance.
+pub fn environment(types: &mut Types<'_>, it: &Instance<'_>) -> Result<Environment, String> {
+    owned::instantiate(types, &it.function.item().get().generics, &it.key.arguments)
+        .map_err(|error| format!("its generic arguments: {error:?}"))
+}
+
+/// Walks from `main`, which gets number 0.
+pub fn instances<'u>(
+    functions: &Functions<'u>,
+    main: &'u Named<PackedFunction>,
+    types: &mut Types<'_>,
+    names: &BTreeMap<ItemId, String>,
+) -> Instances<'u> {
+    walk(functions, &[main], &BTreeMap::new(), types, names)
+}
+
+/// Walks from the roots, which get the numbers 0, 1, 2, … in their order and have no generic arguments. A
+/// callee gets the next number when it is first seen, with a body read in statement order and nested bodies in
+/// place. An import function gets no number, and its body is not read.
+pub fn walk<'u>(
+    functions: &Functions<'u>,
+    roots: &[&'u Named<PackedFunction>],
+    imports: &Imports,
+    types: &mut Types<'_>,
+    names: &BTreeMap<ItemId, String>,
+) -> Instances<'u> {
+    let mut found = Instances {
+        order: Vec::new(),
+        numbers: HashMap::new(),
+        errors: Vec::new(),
+        rows: BTreeSet::new(),
+        too_many: false,
+        table: Vec::new(),
+        runtime: Vec::new(),
+    };
+    // By number: the instances that each one calls or names by a function pointer, for the marking at the end.
+    let mut edges: Vec<Vec<u32>> = Vec::new();
+    for root in roots {
+        if found.order.len() >= MAX_INSTANCES {
+            found.errors = vec![format!("error: more than {MAX_INSTANCES} instances")];
+            found.too_many = true;
+            return found;
+        }
+        let key = Key { id: root.id(), arguments: Vec::new() };
+        found.numbers.insert(key.clone(), found.order.len() as u32);
+        found.order.push(Instance { key, function: *root, name: String::from(root.name().as_str()) });
+    }
+    // Each import function's error is reported once, where the walk first reaches it.
+    let mut seen_imports = BTreeSet::new();
+
+    let mut next = 0;
+    while next < found.order.len() {
+        let Some(it) = found.order.get(next) else {
+            break;
+        };
+        let (function, name) = (it.function, it.name.clone());
+        let arguments = it.key.arguments.clone();
+        next += 1;
+        let environment = match owned::instantiate(types, &function.item().get().generics, &arguments) {
+            Ok(environment) => environment,
+            Err(error) => {
+                found.errors.push(format!("error: {name}: unsupported MIR: its generic arguments: {error:?}"));
+                continue;
+            }
+        };
+
+        let mut targets = Vec::new();
+        reached(function.item().get().body, &mut targets);
+        let mut lacks = false;
+        let mut lacks_runtime = false;
+        let mut out = Vec::new();
+        for reach in targets {
+            let (resolved, pointer, page) = match reach {
+                Reach::Target(target, pointer) => (resolve(types, &environment, imports, target), pointer, false),
+                Reach::Pages(name) => {
+                    (Ok(Target::Instance(Key { id: runtime_id(name), arguments: Vec::new() })), false, true)
+                }
+            };
+            // An error here is reported by the lowering of this instance, which asks the same function.
+            let key = match resolved {
+                Ok(Target::Instance(key)) => key,
+                Ok(Target::Import(id)) => {
+                    if seen_imports.insert(id) {
+                        match imports.get(&id) {
+                            Some(Ok(row)) => {
+                                found.rows.insert(*row);
+                            }
+                            Some(Err(line)) => found.errors.push(line.clone()),
+                            None => {}
+                        }
+                    }
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            if let Some(&number) = found.numbers.get(&key) {
+                if pointer && !found.table.contains(&number) {
+                    found.table.push(number);
+                }
+                if !page {
+                    out.push(number);
+                }
+                continue;
+            }
+            let Some(callee) = functions.get(&key.id).copied() else {
+                if page {
+                    lacks_runtime = true;
+                } else {
+                    lacks = true;
+                }
+                continue;
+            };
+            if found.order.len() >= MAX_INSTANCES {
+                found.errors = vec![format!("error: more than {MAX_INSTANCES} instances")];
+                found.too_many = true;
+                return found;
+            }
+            let name = instance_name(types, names, callee, &key.arguments);
+            let number = found.order.len() as u32;
+            found.numbers.insert(key.clone(), number);
+            found.order.push(Instance { key, function: callee, name });
+            if pointer {
+                found.table.push(number);
+            }
+            if !page {
+                out.push(number);
+            }
+        }
+        if lacks {
+            found.errors.push(format!("error: {name}: calls a function that has no MIR"));
+        }
+        if lacks_runtime {
+            found.errors.push(format!("error: {name}: maps pages without the page runtime among the MIR files"));
+        }
+        // An instance whose environment failed has no edges.
+        while edges.len() + 1 < next {
+            edges.push(Vec::new());
+        }
+        edges.push(out);
+    }
+    found.runtime = runtime_instances(&found, &edges);
+    found
+}
+
+/// By number: the instances that the page runtime's two functions reach through calls and function pointers, the
+/// two included.
+fn runtime_instances(found: &Instances<'_>, edges: &[Vec<u32>]) -> Vec<bool> {
+    let mut marked = vec![false; found.order.len()];
+    let mut work = Vec::new();
+    for name in ["map_pages", "unmap_pages"] {
+        let key = Key { id: runtime_id(name), arguments: Vec::new() };
+        if let Some(&number) = found.numbers.get(&key) {
+            work.push(number);
+        }
+    }
+    while let Some(number) = work.pop() {
+        let Some(slot) = marked.get_mut(number as usize) else {
+            continue;
+        };
+        if *slot {
+            continue;
+        }
+        *slot = true;
+        if let Some(callees) = edges.get(number as usize) {
+            work.extend(callees.iter().copied());
+        }
+    }
+    marked
+}
+
+/// The function's name, and then ` with [` and the names of its arguments.
+pub fn instance_name(
+    types: &Types<'_>,
+    names: &BTreeMap<ItemId, String>,
+    it: &Named<PackedFunction>,
+    arguments: &[Concrete],
+) -> String {
+    let name = String::from(it.name().as_str());
+    if arguments.is_empty() {
+        return name;
+    }
+    let mut words = Vec::new();
+    for argument in arguments {
+        words.push(crate::dump::concrete_name(types, names, *argument, 0));
+    }
+    format!("{name} with [{}]", words.join(", "))
+}
+
+/// What a statement reaches: what a call or a `FunctionPointer` names, with whether it is a pointer's, or the
+/// function of the page runtime that a page intrinsic reaches.
+pub enum Reach<'b> {
+    Target(FunctionRef<'b>, bool),
+    Pages(&'static str),
+}
+
+/// What a body reaches, in statement order. A body without a `FunctionPointer` or a page intrinsic gives the
+/// targets of [`calls`], in the same order.
+pub fn reached<'b>(body: Body<'b>, out: &mut Vec<Reach<'b>>) {
+    for statement in body {
+        match statement {
+            Statement::Call(_, target, _) => out.push(Reach::Target(target, false)),
+            Statement::Assign(_, Rvalue::FunctionPointer(target)) => out.push(Reach::Target(target, true)),
+            Statement::Assign(_, Rvalue::Intrinsic(intrinsic, _)) => {
+                if let Some(name) = page_function(intrinsic) {
+                    out.push(Reach::Pages(name));
+                }
+            }
+            Statement::WithStorage(_, _, inner)
+            | Statement::WithWitness(_, _, _, _, inner)
+            | Statement::Block(inner)
+            | Statement::Loop(inner) => reached(inner, out),
+            Statement::Cond(_, on_true, on_false) => {
+                reached(on_true, out);
+                reached(on_false, out);
+            }
+            Statement::Switch(_, arms, otherwise) => {
+                for mir::Arm { keys: _, body } in arms {
+                    reached(body, out);
+                }
+                reached(otherwise, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The targets of calls, in statement order.
+pub fn calls<'b>(body: Body<'b>, out: &mut Vec<FunctionRef<'b>>) {
+    for statement in body {
+        match statement {
+            Statement::Call(_, target, _) => out.push(target),
+            Statement::WithStorage(_, _, inner)
+            | Statement::WithWitness(_, _, _, _, inner)
+            | Statement::Block(inner)
+            | Statement::Loop(inner) => calls(inner, out),
+            Statement::Cond(_, on_true, on_false) => {
+                calls(on_true, out);
+                calls(on_false, out);
+            }
+            Statement::Switch(_, arms, otherwise) => {
+                for mir::Arm { keys: _, body } in arms {
+                    calls(body, out);
+                }
+                calls(otherwise, out);
+            }
+            _ => {}
+        }
+    }
+}

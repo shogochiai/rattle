@@ -1,0 +1,96 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `add_fields`' insertion sort: what a swap of two fields does, and that it keeps the ids distinct and of 32 bits.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], length, refl, ℕ, ◌+◌, ◌++◌, ◌≡◌, ◌∷◌, ◌≤◌, ◌-◌, ◌<◌, ◌⊎◌, inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_elem?, length-set, set
+from native.Decide use dec_lt
+from Rattle.candid.specs use Distinct, Narrow, Rises, id_of
+from Rattle.candid.types use Field
+from Rattle.candid.specs.Lemmas.Tables use get-append-right, get-lt, get-set-other, get-set-same
+
+-- Two numbers are in one of three orders.
+pub trich : (a b : ℕ) → (a < b) ⊎ ((a ≡ b) ⊎ (b < a))
+trich a b = elim (dec_lt a b) [
+    yes l ↦ inl l
+  | no n ↦ elim (dec_lt b a) [ yes l ↦ inr (inr l) | no m ↦ inr (inl (omega (n, m))) ]
+  ]
+
+-- A swap of `i` and `j`: each takes the other's field, and the rest stay.
+pub swap-get : (l : List Field) (i j : ℕ) (x y : Field) → (i ≡ j → ⊥) → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y
+  → (get_elem? (set (set l i y) j x) i ≡ Some y) × (get_elem? (set (set l i y) j x) j ≡ Some x)
+    × ((a : ℕ) → (a ≡ i → ⊥) → (a ≡ j → ⊥) → get_elem? (set (set l i y) j x) a ≡ get_elem? l a)
+swap-get l i j x y ne hi hj =
+    let li = get-lt l i x hi in
+    let lj = get-lt l j y hj in
+    let ls = length-set l i y in
+    (get-set-other (set l i y) j i x (λ e. ne (sym e)) ∙ get-set-same l i y li,
+     get-set-same (set l i y) j x (omega (lj, ls)),
+     λ a na nb. get-set-other (set l i y) j a x (λ e. nb (sym e)) ∙ get-set-other l i a y (λ e. na (sym e)))
+
+-- Where a position of the swapped list takes its field from.
+abbrev pub From : ℕ → ℕ → ℕ → ℕ → Type 0
+From i j a b = ((a ≡ i) × (b ≡ j)) ⊎ (((a ≡ j) × (b ≡ i)) ⊎ ((a ≡ i → ⊥) × (a ≡ j → ⊥) × (b ≡ a)))
+
+pub swap-from : (l : List Field) (i j : ℕ) (x y : Field) → (i ≡ j → ⊥) → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y
+  → (a : ℕ) → (b : ℕ) × (get_elem? (set (set l i y) j x) a ≡ get_elem? l b) × From i j a b
+swap-from l i j x y ne hi hj a =
+    let s = swap-get l i j x y ne hi hj in
+    elim (trich a i) [
+      inl lt ↦ elim (trich a j) [
+          inl lt2 ↦ (a, s.2 a (λ e. absurd (omega (e, lt))) (λ e. absurd (omega (e, lt2))), inr (inr (λ e. absurd (omega (e, lt)), λ e. absurd (omega (e, lt2)), refl)))
+        | inr (inl e) ↦ (i, rw e (s.1 ∙ sym hi), inr (inl (e, refl)))
+        | inr (inr gt) ↦ (a, s.2 a (λ e. absurd (omega (e, lt))) (λ e. absurd (omega (e, gt))), inr (inr (λ e. absurd (omega (e, lt)), λ e. absurd (omega (e, gt)), refl)))
+        ]
+    | inr (inl e) ↦ (j, rw e (s.0 ∙ sym hj), inl (e, refl))
+    | inr (inr gt) ↦ elim (trich a j) [
+          inl lt2 ↦ (a, s.2 a (λ e. absurd (omega (e, gt))) (λ e. absurd (omega (e, lt2))), inr (inr (λ e. absurd (omega (e, gt)), λ e. absurd (omega (e, lt2)), refl)))
+        | inr (inl e) ↦ (i, rw e (s.1 ∙ sym hi), inr (inl (e, refl)))
+        | inr (inr gt2) ↦ (a, s.2 a (λ e. absurd (omega (e, gt))) (λ e. absurd (omega (e, gt2))), inr (inr (λ e. absurd (omega (e, gt)), λ e. absurd (omega (e, gt2)), refl)))
+        ]
+    ]
+
+pub tau-ge : (first i j a b : ℕ) → first ≤ i → first ≤ j → first ≤ a → From i j a b → first ≤ b
+tau-ge first i j a b fi fj fa (inl p) = omega (p.1, fj)
+tau-ge first i j a b fi fj fa (inr (inl p)) = omega (p.1, fi)
+tau-ge first i j a b fi fj fa (inr (inr p)) = omega (p.2, fa)
+
+-- Two positions apart take their fields from two positions apart.
+pub tau-inj : (i j a c b d : ℕ) → (i ≡ j → ⊥) → From i j a b → From i j c d → b ≡ d → a ≡ c
+tau-inj i j a c b d ne (inl p) (inl q) e = omega (p.0, q.0)
+tau-inj i j a c b d ne (inl p) (inr (inl q)) e = absurd (ne (omega (p.1, q.1, e)))
+tau-inj i j a c b d ne (inl p) (inr (inr q)) e = absurd (q.1 (omega (p.1, q.2, e)))
+tau-inj i j a c b d ne (inr (inl p)) (inl q) e = absurd (ne (omega (p.1, q.1, e)))
+tau-inj i j a c b d ne (inr (inl p)) (inr (inl q)) e = omega (p.0, q.0)
+tau-inj i j a c b d ne (inr (inl p)) (inr (inr q)) e = absurd (q.0 (omega (p.1, q.2, e)))
+tau-inj i j a c b d ne (inr (inr p)) (inl q) e = absurd (p.1 (omega (p.2, q.1, e)))
+tau-inj i j a c b d ne (inr (inr p)) (inr (inl q)) e = absurd (p.0 (omega (p.2, q.1, e)))
+tau-inj i j a c b d ne (inr (inr p)) (inr (inr q)) e = omega (p.2, q.2, e)
+
+-- A swap within the fields from `first` keeps their ids distinct, and of 32 bits.
+pub distinct-swap : (l : List Field) (first i j : ℕ) (x y : Field) → first ≤ i → first ≤ j → (i ≡ j → ⊥)
+  → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y → Distinct l first → Distinct (set (set l i y) j x) first
+distinct-swap l first i j x y fi fj ne hi hj dl a c u v fa fc nac ga gc eq =
+    let s = swap-from l i j x y ne hi hj a in
+    let t = swap-from l i j x y ne hi hj c in
+    dl s.0 t.0 u v (tau-ge first i j a s.0 fi fj fa s.2) (tau-ge first i j c t.0 fi fj fc t.2)
+      (λ e. nac (tau-inj i j a c s.0 t.0 ne s.2 t.2 e)) (sym s.1 ∙ ga) (sym t.1 ∙ gc) eq
+
+pub narrow-swap : (l : List Field) (first i j : ℕ) (x y : Field) → first ≤ i → first ≤ j → (i ≡ j → ⊥)
+  → get_elem? l i ≡ Some x → get_elem? l j ≡ Some y → Narrow l first → Narrow (set (set l i y) j x) first
+narrow-swap l first i j x y fi fj ne hi hj nl a z fa ga =
+    let s = swap-from l i j x y ne hi hj a in
+    nl s.0 z (tau-ge first i j a s.0 fi fj fa s.2) (sym s.1 ∙ ga)
+
+-- The id of a field that is there.
+pub id-of-some : (l : List Field) (i : ℕ) (x : Field) → get_elem? l i ≡ Some x → id_of l i ≡ x.id
+id-of-some l i x h = rw h refl
+
+-- A position from `first` on, past the table's fields, is one of the new fields.
+pub appended : (o n : List Field) (first a : ℕ) → first ≡ length o → first ≤ a → get_elem? (o ++ n) a ≡ get_elem? n (a - first)
+appended o n first a e le =
+    let p : length o + (a - first) ≡ a = omega (e, le) in
+    subst (λ q. get_elem? (o ++ n) q ≡ get_elem? n (a - first)) p (get-append-right o n (a - first))

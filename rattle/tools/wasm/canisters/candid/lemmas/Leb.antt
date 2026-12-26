@@ -1,0 +1,322 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- LEB128 and little-endian numbers: the specs' unfolding lemmas, and the arithmetic of reading them back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, inl, inr, ltb, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, []
+from std.Path use ap, sym, ◌∙◌
+from native.Bits use bit_laws
+from RattleGenerated.Prelude use bit_and, bit_or
+from Rattle.candid.specs use le, sleb, sleb_neg, sleb_pos, uleb, uleb_go
+from RattleIntegers.Integer use floor_div, modulo, neg_ℤ, negsuc, pos, ℤ
+from native.Nat use div-div-eq-div-mul, div-mul-le_self, le-div_iff_mul-le, mod-add-div', mod-eq_of_lt, mul-le-mul_right, pow-add
+from native.Bits use bit_and_comm, bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos
+from native.List use drop, drop-drop, drop_left, get_elem?, get_or, length-append, length-drop, take, take_left
+from std.Option use Option, none, some
+from std.List use append_assoc
+from native.Nat use div-eq_of_lt, mul-le-mul_left, mul_comm
+from native.Bits use bit_or_comm
+from RattleGenerated.Prelude use length, ◌++◌
+from RattleGenerated.Prelude use ◌-◌, ◌^◌
+
+-- Any bound of at least `n` on the number of bytes gives the same bytes.
+pub uleb_go-fuel : (f g n : ℕ) → n ≤ f → n ≤ g → uleb_go f n ≡ uleb_go g n
+uleb_go-fuel zero zero n _ _ = refl
+uleb_go-fuel zero (suc g) n p _ = let small : ltb n 128 ≡ true = grind in rw small
+uleb_go-fuel (suc f) zero n _ q = let small : ltb n 128 ≡ true = grind in rw small
+uleb_go-fuel (suc f) (suc g) n p q =
+    let cases : (ltb n 128 ≡ true) ⊎ (ltb n 128 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦
+        let big : 128 ≤ n = grind in
+        rw (large, uleb_go-fuel f g (n / 128) (omega) (omega))
+    ]
+
+pub uleb-step : (n : ℕ) → uleb n ≡ cond (ltb n 128) [ n ] ((n % 128 + 128) ∷ uleb (n / 128))
+uleb-step zero = refl
+uleb-step (suc m) =
+    let cases : (ltb (suc m) 128 ≡ true) ⊎ (ltb (suc m) 128 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦
+        let big : 128 ≤ suc m = grind in
+        rw (large, uleb_go-fuel m (suc m / 128) (suc m / 128) (omega) (omega))
+    ]
+
+pub uleb-small : (n : ℕ) → n < 128 → uleb n ≡ [ n ]
+uleb-small n p = let small : ltb n 128 ≡ true = grind in uleb-step n ∙ rw small
+
+pub uleb-large : (n : ℕ) → 128 ≤ n → uleb n ≡ (n % 128 + 128) ∷ uleb (n / 128)
+uleb-large n p = let large : ltb n 128 ≡ false = grind in uleb-step n ∙ rw large
+
+-- The low seven bits, and the flag of a byte that more follow.
+pub low7 : (n : ℕ) → bit_and n 127 ≡ n % 128
+low7 n = grind bit_laws
+
+pub flag128 : (x : ℕ) → x < 128 → bit_or x 128 ≡ x + 128
+flag128 x p = grind bit_laws
+
+pub low8 : (n : ℕ) → bit_and n 255 ≡ n % 256
+low8 n = grind bit_laws
+
+pub le-step : (k n : ℕ) → 0 < k → le k n ≡ n % 256 ∷ le (k - 1) (n / 256)
+le-step zero n p = absurd (omega p)
+le-step (suc k) n p = let back : suc k - 1 ≡ k = omega in rw back
+
+-- The next byte up: `n / 2 ^ (8 i) / 256` is `n / 2 ^ (8 (i + 1))`.
+pub div-byte : (n i : ℕ) → n / 2 ^ (8 * i) / 256 ≡ n / 2 ^ (8 * (i + 1))
+div-byte n i =
+    div-div-eq-div-mul n (2 ^ (8 * i)) 256
+    ∙ ap (λ x. n / x) (sym (pow-add 2 (8 * i) 8) ∙ ap (λ e. 2 ^ e) (omega))
+
+-- ---- Signed LEB128
+
+sleb_pos-fuel : (f g n : ℕ) → n ≤ f → n ≤ g → sleb_pos f n ≡ sleb_pos g n
+sleb_pos-fuel zero zero n _ _ = refl
+sleb_pos-fuel zero (suc g) n p _ = let small : ltb n 64 ≡ true = grind in rw small
+sleb_pos-fuel (suc f) zero n _ q = let small : ltb n 64 ≡ true = grind in rw small
+sleb_pos-fuel (suc f) (suc g) n p q =
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦ rw (large, sleb_pos-fuel f g (n / 128) (omega) (omega))
+    ]
+
+sleb_neg-fuel : (f g n : ℕ) → n ≤ f → n ≤ g → sleb_neg f n ≡ sleb_neg g n
+sleb_neg-fuel zero zero n _ _ = refl
+sleb_neg-fuel zero (suc g) n p _ = let small : ltb n 64 ≡ true = grind in rw small
+sleb_neg-fuel (suc f) zero n _ q = let small : ltb n 64 ≡ true = grind in rw small
+sleb_neg-fuel (suc f) (suc g) n p q =
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦ rw small
+    | inr large ↦ rw (large, sleb_neg-fuel f g (n / 128) (omega) (omega))
+    ]
+
+pub sleb-pos-small : (n : ℕ) → n < 64 → sleb (pos n) ≡ [ n ]
+sleb-pos-small zero _ = refl
+sleb-pos-small (suc m) p = let small : ltb (suc m) 64 ≡ true = grind in rw small
+
+pub sleb-pos-large : (n : ℕ) → 64 ≤ n → sleb (pos n) ≡ (n % 128 + 128) ∷ sleb (pos (n / 128))
+sleb-pos-large zero p = absurd (omega p)
+sleb-pos-large (suc m) p =
+    let large : ltb (suc m) 64 ≡ false = grind in
+    rw (large, sleb_pos-fuel m (suc m / 128) (suc m / 128) (omega) (omega))
+
+pub sleb-neg-small : (n : ℕ) → n < 64 → sleb (negsuc n) ≡ [ 127 - n % 128 ]
+sleb-neg-small zero _ = refl
+sleb-neg-small (suc m) p = let small : ltb (suc m) 64 ≡ true = grind in rw small
+
+pub sleb-neg-large : (n : ℕ) → 64 ≤ n → sleb (negsuc n) ≡ (127 - n % 128 + 128) ∷ sleb (negsuc (n / 128))
+sleb-neg-large zero p = absurd (omega p)
+sleb-neg-large (suc m) p =
+    let large : ltb (suc m) 64 ≡ false = grind in
+    rw (large, sleb_neg-fuel m (suc m / 128) (suc m / 128) (omega) (omega))
+
+-- Bit 6 of a byte's low seven bits.
+pub bit64 : (x : ℕ) → x < 128 → bit_and x 64 ≡ cond (ltb x 64) 0 64
+bit64 x p = grind bit_laws
+
+-- One step of `put_signed`: the low seven bits of the two's complement and the rest shifted, by the sign.
+pub low-of-pos : (n u : ℕ) → u ≡ modulo (pos n) (2 ^ 64) → bit_and u 127 ≡ n % 128
+low-of-pos n u p = grind (bit_laws, p)
+
+pub low-of-negsuc : (n u : ℕ) → u ≡ modulo (negsuc n) (2 ^ 64) → bit_and u 127 ≡ 127 - n % 128
+low-of-negsuc n u p = grind (bit_laws, p)
+
+-- The step that stops: its byte is the last of `sleb z`.
+pub sleb-done : (z r : ℤ) (u l : ℕ) → u ≡ modulo z (2 ^ 64) → l ≡ bit_and u 127 → r ≡ floor_div z (2 ^ 7)
+    → ((r ≡ pos 0) × (bit_and l 64 ≡ 0)) ⊎ ((r ≡ neg_ℤ (pos 1)) × ¬ (bit_and l 64 ≡ 0))
+    → sleb z ≡ [ l ]
+sleb-done (pos n) r u l p pl q d =
+    let low : l ≡ n % 128 = pl ∙ low-of-pos n u p in
+    let bit = bit64 (n % 128) (omega) in
+    elim d [
+      inl w ↦
+        let small : n < 64 = grind (w, q, low, bit) in
+        rw (low, sleb-pos-small n small) (ap (λ x. [ x ]) (omega))
+    | inr w ↦ absurd (cc (w.0, q))
+    ]
+sleb-done (negsuc n) r u l p pl q d =
+    let low : l ≡ 127 - n % 128 = pl ∙ low-of-negsuc n u p in
+    let bit = bit64 (127 - n % 128) (omega) in
+    elim d [
+      inl w ↦ absurd (cc (w.0, q))
+    | inr w ↦
+        let none : n / 128 ≡ 0 = cc (w.0, q) in
+        let small : n < 64 = grind (w, low, bit, none) in
+        rw (low, sleb-neg-small n small)
+    ]
+
+-- The step that goes on: its byte, with the flag of more to come, and then `sleb` of the rest.
+pub sleb-more : (z r : ℤ) (u l : ℕ) → u ≡ modulo z (2 ^ 64) → l ≡ bit_and u 127 → r ≡ floor_div z (2 ^ 7)
+    → (¬ (r ≡ pos 0)) ⊎ ((r ≡ pos 0) × ¬ (bit_and l 64 ≡ 0))
+    → (¬ (r ≡ neg_ℤ (pos 1))) ⊎ ((r ≡ neg_ℤ (pos 1)) × (bit_and l 64 ≡ 0))
+    → sleb z ≡ bit_or l 128 ∷ sleb r
+sleb-more (pos n) r u l p pl q a b =
+    let low : l ≡ n % 128 = pl ∙ low-of-pos n u p in
+    let bit = bit64 (n % 128) (omega) in
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦
+        let zero-rest : r ≡ pos 0 = grind (q, small) in
+        elim a [ inl w ↦ absurd (w zero-rest) | inr w ↦ absurd (grind (w, low, bit, small)) ]
+    | inr large ↦
+        let big : 64 ≤ n = grind large in
+        rw (low, flag128 (n % 128) (omega), q, sleb-pos-large n big)
+    ]
+sleb-more (negsuc n) r u l p pl q a b =
+    let low : l ≡ 127 - n % 128 = pl ∙ low-of-negsuc n u p in
+    let bit = bit64 (127 - n % 128) (omega) in
+    let cases : (ltb n 64 ≡ true) ⊎ (ltb n 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦
+        let minus-one : r ≡ neg_ℤ (pos 1) = grind (q, small) in
+        elim b [ inl w ↦ absurd (w minus-one) | inr w ↦ absurd (grind (w, low, bit, small)) ]
+    | inr large ↦
+        let big : 64 ≤ n = grind large in
+        rw (low, flag128 (127 - n % 128) (omega), q, sleb-neg-large n big)
+    ]
+
+-- ---- Reading unsigned LEB128
+
+-- Where `drop at l` starts with `b`, `b` is at `at`.
+pub drop-cons : (l t : List ℕ) (at b : ℕ) → drop at l ≡ b ∷ t
+    → (at < length l) × (get_or l at 0 ≡ b) × (drop (suc at) l ≡ t)
+drop-cons [] t zero b p = absurd (cc p)
+drop-cons [] t (suc a) b p = absurd (cc p)
+drop-cons (y ∷ ys) t zero b p = (grind, cc p, cc p)
+drop-cons (y ∷ ys) t (suc a) b p = let r = drop-cons ys t a b p in (grind r.0, r.1, r.2)
+
+pub read-last : (l rest : List ℕ) (at x : ℕ) → x < 128 → drop at l ≡ uleb x ++ rest
+    → (at < length l) × (get_or l at 0 ≡ x) × (drop (suc at) l ≡ rest)
+read-last l rest at x p q = drop-cons l rest at x (q ∙ ap (λ u. u ++ rest) (uleb-small x p))
+
+pub read-more : (l rest : List ℕ) (at x : ℕ) → 128 ≤ x → drop at l ≡ uleb x ++ rest
+    → (at < length l) × (get_or l at 0 ≡ x % 128 + 128) × (drop (suc at) l ≡ uleb (x / 128) ++ rest)
+read-more l rest at x p q = drop-cons l (uleb (x / 128) ++ rest) at (x % 128 + 128) (q ∙ ap (λ u. u ++ rest) (uleb-large x p))
+
+pub length-uleb-small : (x : ℕ) → x < 128 → length (uleb x) ≡ 1
+length-uleb-small x p = ap length (uleb-small x p)
+
+pub length-uleb-large : (x : ℕ) → 128 ≤ x → length (uleb x) ≡ suc (length (uleb (x / 128)))
+length-uleb-large x p = ap length (uleb-large x p)
+
+pub bit128 : (b : ℕ) → b < 256 → bit_and b 128 ≡ cond (ltb b 128) 0 128
+bit128 b p = grind bit_laws
+
+-- Seven more bits, above the `s` there are: an `or` that is a sum.
+pub or-add : (s a y : ℕ) → a < 2 ^ s → bit_or a (y * 2 ^ s) ≡ a + y * 2 ^ s
+or-add s a y p = bit_or-eq-add a (y * 2 ^ s) (bit_and_comm a (y * 2 ^ s) ∙ mul-two-pow-bit_and s y a p)
+
+pub shifted-fits : (s v y : ℕ) → v < 2 ^ 64 → y ≤ v / 2 ^ s → y * 2 ^ s % 2 ^ 64 ≡ y * 2 ^ s
+shifted-fits s v y p q =
+    let below : y * 2 ^ s ≤ v / 2 ^ s * 2 ^ s = mul-le-mul_right (2 ^ s) q in
+    let whole : v / 2 ^ s * 2 ^ s ≤ v = div-mul-le_self v (2 ^ s) in
+    mod-eq_of_lt (omega (below, whole, p))
+
+pub below-next : (s a y : ℕ) → a < 2 ^ s → y < 128 → a + y * 2 ^ s < 2 ^ (s + 7)
+below-next s a y p q =
+    let most : y * 2 ^ s ≤ 127 * 2 ^ s = mul-le-mul_right (2 ^ s) (omega q) in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    omega (p, most, next)
+
+-- A byte that isn't the last, at shift `s`, leaves room for seven more bits below 64.
+pub room : (v s : ℕ) → v < 2 ^ 64 → 128 ≤ v / 2 ^ s → s + 7 < 64
+room v s p q =
+    let at-least : 128 * 2 ^ s ≤ v = (le-div_iff_mul-le (two-pow-pos s)).0 q in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    let cases : (ltb (s + 7) 64 ≡ true) ⊎ (ltb (s + 7) 64 ≡ false) = grind in
+    elim cases [
+      inl small ↦ grind small
+    | inr large ↦ absurd (omega (two-pow-le-two-pow 64 (s + 7) (grind large), at-least, next, p))
+    ]
+
+pub div-seven : (n s : ℕ) → n / 2 ^ s / 128 ≡ n / 2 ^ (s + 7)
+div-seven n s = div-div-eq-div-mul n (2 ^ s) 128 ∙ ap (λ x. n / x) (sym (pow-add 2 s 7))
+
+-- What the bits read so far and the number still to read come to.
+pub step-sum : (v s a : ℕ) → a + v / 2 ^ s * 2 ^ s ≡ v
+    → a + v / 2 ^ s % 128 * 2 ^ s + v / 2 ^ (s + 7) * 2 ^ (s + 7) ≡ v
+step-sum v s a p =
+    let x = v / 2 ^ s in
+    let split : x % 128 + x / 128 * 128 ≡ x = mod-add-div' x 128 in
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    grind (p, split, next, div-seven v s)
+
+-- ---- Reading little-endian numbers
+
+pub none-or-some : {A : Type 0} (o : Option A) → (o ≡ none) ⊎ ((it : A) × (o ≡ some it))
+none-or-some none = inl refl
+none-or-some (some it) = inr (it, refl)
+
+pub length-le : (size n : ℕ) → length (le size n) ≡ size
+length-le zero n = refl
+length-le (suc size) n = ap suc (length-le size (n / 256))
+
+-- (`n / 256 / 2 ^ (8 j)` and `n / 2 ^ (8 j) / 256` are both `n / 2 ^ (8 (j + 1))`)
+pub div-byte' : (n j : ℕ) → n / 256 / 2 ^ (8 * j) ≡ n / 2 ^ (8 * (j + 1))
+div-byte' n j =
+    div-div-eq-div-mul n 256 (2 ^ (8 * j)) ∙ ap (λ x. n / x) (mul_comm 256 (2 ^ (8 * j)))
+    ∙ sym (div-div-eq-div-mul n (2 ^ (8 * j)) 256) ∙ div-byte n j
+
+pub le-at : (size n i : ℕ) → i < size → get_elem? (le size n) i ≡ some (n / 2 ^ (8 * i) % 256)
+le-at zero n i p = absurd (omega p)
+le-at (suc size) n zero p = let one : n / 2 ^ (8 * 0) ≡ n = grind in rw one
+le-at (suc size) n (suc j) p =
+    le-at size (n / 256) j (omega p) ∙ ap (λ x. some (x % 256)) (div-byte' n j ∙ ap (λ e. n / 2 ^ e) (omega))
+
+pub take-le : (size v : ℕ) (rest : List ℕ) → take size (le size v ++ rest) ≡ le size v
+take-le size v rest = ap (λ k. take k (le size v ++ rest)) (sym (length-le size v)) ∙ take_left (le size v) rest
+
+-- Where a read of `n` bytes starts, there are `n` of them.
+pub room-at : (l s t : List ℕ) (at : ℕ) → drop at l ≡ s ++ t → 0 < length s → at + length s ≤ length l
+room-at l s t at p q = omega (length-drop at l, ap length p, length-append s t, q)
+
+-- One byte more, below those read: `v / 2 ^ (8 (j + 1))`, shifted up a byte, with byte `j`.
+pub byte-below : (v j : ℕ) → v / 2 ^ (8 * (j + 1)) * 256 + v / 2 ^ (8 * j) % 256 ≡ v / 2 ^ (8 * j)
+byte-below v j =
+    let x = v / 2 ^ (8 * j) in
+    rw (sym (div-byte v j)) (omega (mod-add-div' x 256))
+
+pub or-byte : (y b : ℕ) → b < 256 → bit_or (y * 256) b ≡ y * 256 + b
+or-byte y b p = let sum : b + y * 2 ^ 8 ≡ y * 256 + b = grind in bit_or_comm (y * 256) b ∙ or-add 8 b y p ∙ sum
+
+-- The bytes read so far, shifted up a byte, still fit in 64 bits.
+pub shifted-byte-fits : (v size j : ℕ) → size ≤ 8 → j < size → v < 2 ^ (8 * size)
+    → v / 2 ^ (8 * (j + 1)) * 256 % 2 ^ 64 ≡ v / 2 ^ (8 * (j + 1)) * 256
+shifted-byte-fits v size j p q r =
+    let big : 256 ≤ 2 ^ (8 * (j + 1)) = two-pow-le-two-pow 8 (8 * (j + 1)) (omega) in
+    let below : v / 2 ^ (8 * (j + 1)) * 256 ≤ v / 2 ^ (8 * (j + 1)) * 2 ^ (8 * (j + 1)) =
+      mul-le-mul_left (v / 2 ^ (8 * (j + 1))) big in
+    let whole : v / 2 ^ (8 * (j + 1)) * 2 ^ (8 * (j + 1)) ≤ v = div-mul-le_self v (2 ^ (8 * (j + 1))) in
+    let most : 2 ^ (8 * size) ≤ 2 ^ 64 = two-pow-le-two-pow (8 * size) 64 (omega) in
+    mod-eq_of_lt (omega (below, whole, r, most))
+
+pub all-read : (v size : ℕ) → v < 2 ^ (8 * size) → v / 2 ^ (8 * size) ≡ 0
+all-read v size p = div-eq_of_lt p
+
+-- ---- Reading what `put_bytes` wrote
+
+pub length-uleb-pos : (n : ℕ) → 0 < length (uleb n)
+length-uleb-pos n =
+    let cases : (ltb n 128 ≡ true) ⊎ (ltb n 128 ≡ false) = grind in
+    elim cases [
+      inl small ↦ omega (length-uleb-small n (grind small))
+    | inr large ↦ omega (length-uleb-large n (grind large))
+    ]
+
+-- After the count, the `length bs` bytes are `bs`, and they are there.
+pub counted-bytes : (l bs rest : List ℕ) (at : ℕ) → drop at l ≡ uleb (length bs) ++ bs ++ rest
+    → (take (length bs) (drop (at + length (uleb (length bs))) l) ≡ bs)
+      × (at + length (uleb (length bs)) + length bs ≤ length l)
+counted-bytes l bs rest at p =
+    let k = length (uleb (length bs)) in
+    let after : drop (at + k) l ≡ bs ++ rest =
+      sym (drop-drop k at l) ∙ ap (drop k) (p ∙ append_assoc (uleb (length bs)) bs rest) ∙ drop_left (uleb (length bs)) (bs ++ rest) in
+    (ap (take (length bs)) after ∙ take_left bs rest,
+     omega (length-drop (at + k) l, ap length after, length-append bs rest,
+       room-at l (uleb (length bs)) (bs ++ rest) at (p ∙ append_assoc (uleb (length bs)) bs rest) (length-uleb-pos (length bs))))

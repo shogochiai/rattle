@@ -1,0 +1,30 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn w8(a: u8, b: u8) -> u8 {
+    a.wrapping_add(b).wrapping_mul(3)
+}
+
+fn s8(a: i8, b: i8) -> i8 {
+    a.wrapping_sub(b)
+}
+
+fn w16(a: u16) -> u16 {
+    a.wrapping_mul(a)
+}
+
+fn main() -> u8 {
+    if w8(200, 100) != 132 {
+        return 1;
+    }
+    if s8(-100, 100) != 56 {
+        return 2;
+    }
+    if w16(300) != 24464 {
+        return 3;
+    }
+    if s8(100, -100) != -56 {
+        return 4;
+    }
+    99
+}

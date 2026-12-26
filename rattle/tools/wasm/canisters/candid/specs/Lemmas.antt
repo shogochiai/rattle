@@ -1,0 +1,26 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The lemmas of `lemmas/`, which the proofs of a crate that uses `candid` can import too: about the numbers (`Leb`,
+-- `Sleb`), the values (`Tables`: `enc-…`; `Same`: `enc-same`), the table (`Header`, `Sort`, `Build`) and fields with
+-- different ids (`Distinct`). `Numbers`: numbers of any length.
+-- `Reading`: a header read step by step. `Skipping`: what a reader leaves, without what it reads. `Table`: the test of a
+-- table that `encode` makes. `Sound`: tables that a decoder can use. `Taking`: a message's arguments one by one.
+
+pub mod Leb
+pub mod Sleb
+pub mod Tables
+pub mod Header
+pub mod Sort
+pub mod Build
+pub mod Same
+pub mod Distinct
+pub mod Numbers
+pub mod Reading
+pub mod Skipping
+pub mod Holding
+pub mod Fitting
+pub mod Shapes
+pub mod Table
+pub mod Sound
+pub mod Taking

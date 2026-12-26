@@ -1,0 +1,122 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A function's frame, by section 8.4 of `SPEC-step-2.md`: a slot for each local of class `Memory`, in the
+//! order of the locals, and then one for each `WithStorage`, in the order a walk of the body meets them.
+
+use crate::types::{self, Class};
+use layout::{Environment, Types};
+use mir::{Body, Statement, Ty};
+
+/// The largest frame. A larger one could never fit on the stack.
+pub const MAX_FRAME: u64 = 1048576;
+
+/// Frames are rounded up to this, so that the stack pointer stays a multiple of it.
+const FRAME_ALIGN: u64 = 16;
+
+pub struct Plan {
+    /// By MIR local: the offset of its slot, if it has one.
+    pub local_slots: Vec<Option<u64>>,
+    /// By `WithStorage`, in the order of the walk: the offset of its slot.
+    pub storage: Vec<u64>,
+    /// The frame's size, a multiple of 16. It is 0 only for a function with no slot at all.
+    pub size: u64,
+}
+
+/// The size and the alignment of a value of this class in memory.
+pub fn size_and_align(class: Class) -> (u64, u64) {
+    match class {
+        Class::Unit | Class::Never => (0, 1),
+        Class::Bool => (1, 1),
+        Class::Int(it) => {
+            let bytes = (it.width() / 8) as u64;
+            (bytes, bytes)
+        }
+        Class::Pointer => (8, 8),
+        Class::Memory(aggregate) => (aggregate.size, aggregate.align),
+    }
+}
+
+/// Rounds `n` up to a multiple of `align`, which is a power of two.
+pub fn round_up(n: u64, align: u64) -> Option<u64> {
+    let mask = align.checked_sub(1)?;
+    Some(n.checked_add(mask)? & !mask)
+}
+
+struct Planner {
+    end: u64,
+}
+
+impl Planner {
+    fn take(&mut self, class: Class) -> Result<u64, String> {
+        let (size, align) = size_and_align(class);
+        let too_large = || String::from("a frame above the stack's size");
+        let offset = round_up(self.end, align).ok_or_else(too_large)?;
+        self.end = offset.checked_add(size).ok_or_else(too_large)?;
+        if self.end > MAX_FRAME {
+            return Err(too_large());
+        }
+        Ok(offset)
+    }
+}
+
+/// Plans the frame. `classes` are those of the function's locals; a local whose type isn't supported has none.
+pub fn plan(
+    table: &mut Types<'_>,
+    environment: &Environment,
+    classes: &[Result<Class, String>],
+    body: Body<'_>,
+) -> Result<Plan, String> {
+    let mut planner = Planner { end: 0 };
+    let mut local_slots = Vec::new();
+    for class in classes {
+        match class {
+            Ok(class @ Class::Memory(_)) => local_slots.push(Some(planner.take(*class)?)),
+            _ => local_slots.push(None),
+        }
+    }
+    let mut types = Vec::new();
+    storage_types(body, &mut types);
+    let mut storage = Vec::new();
+    for ty in types {
+        let class = types::class(table, environment, ty)?;
+        storage.push(planner.take(class)?);
+    }
+    let mut size = round_up(planner.end, FRAME_ALIGN).ok_or_else(|| String::from("a frame above the stack's size"))?;
+    // A slot of size 0 still needs a real address: the interpreter gives every storage one, and the null niche
+    // of a reference to it reads the address 0 as `None`. So a function with any slot has a frame (section 8.4).
+    let has_slot = !storage.is_empty() || local_slots.iter().any(|slot| slot.is_some());
+    if has_slot && size == 0 {
+        size = FRAME_ALIGN;
+    }
+    if size > MAX_FRAME {
+        return Err(String::from("a frame above the stack's size"));
+    }
+    Ok(Plan { local_slots, storage, size })
+}
+
+/// The type of each `WithStorage`, a statement before the statements inside it.
+fn storage_types(body: Body<'_>, out: &mut Vec<Ty>) {
+    for statement in body {
+        match statement {
+            Statement::WithStorage(_, ty, inner) => {
+                out.push(ty);
+                storage_types(inner, out);
+            }
+            Statement::WithWitness(_, _, _, _, inner) | Statement::Block(inner) | Statement::Loop(inner) => {
+                storage_types(inner, out)
+            }
+            Statement::Cond(_, on_true, on_false) => {
+                storage_types(on_true, out);
+                storage_types(on_false, out);
+            }
+            Statement::Switch(_, arms, otherwise) => {
+                for mir::Arm { keys: _, body } in arms {
+                    storage_types(body, out);
+                }
+                storage_types(otherwise, out);
+            }
+            _ => {}
+        }
+    }
+}

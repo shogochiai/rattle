@@ -1,0 +1,40 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn both(a: bool, b: bool) -> bool {
+    a && b
+}
+
+fn either(a: bool, b: bool) -> bool {
+    a || b
+}
+
+fn score(t: bool, f: bool) -> u8 {
+    let mut found: u8 = 0;
+    if both(t, t) {
+        found += 1;
+    }
+    if both(t, f) {
+        found += 2;
+    }
+    if either(f, t) {
+        found += 4;
+    }
+    if either(f, f) {
+        found += 8;
+    }
+    if !f {
+        found += 16;
+    }
+    if t != f {
+        found += 32;
+    }
+    if (t & f) | (t ^ f) {
+        found += 64;
+    }
+    found
+}
+
+fn main() -> u8 {
+    score(true, false)
+}

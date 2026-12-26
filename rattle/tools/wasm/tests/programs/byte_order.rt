@@ -1,0 +1,310 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Step 9: `swap_bytes` and `reverse_bits` on the eight integer types, `to_be` and `from_be`, and `to_be_bytes`,
+//! `from_be_bytes` and `to_le_bytes` on `u16`, `u32` and `u64`. Each case is a function of its operands, which `main` passes as constants, so that the optimizer of the
+//! default path keeps the operation. `main` gives the number of the first case that fails, or 75.
+
+/// `u8`: 18 with its bytes swapped and its bits reversed
+fn case_1(a: u8) -> bool {
+    a.swap_bytes() == 18 && a.reverse_bits() == 72
+}
+
+/// `u8`: 129 with its bytes swapped and its bits reversed
+fn case_2(a: u8) -> bool {
+    a.swap_bytes() == 129 && a.reverse_bits() == 129
+}
+
+/// `i8`: 18 with its bytes swapped and its bits reversed
+fn case_3(a: i8) -> bool {
+    a.swap_bytes() == 18 && a.reverse_bits() == 72
+}
+
+/// `i8`: -127 with its bytes swapped and its bits reversed
+fn case_4(a: i8) -> bool {
+    a.swap_bytes() == -127 && a.reverse_bits() == -127
+}
+
+/// `i8`: -2 with its bytes swapped and its bits reversed
+fn case_5(a: i8) -> bool {
+    a.swap_bytes() == -2 && a.reverse_bits() == i8::MAX
+}
+
+/// `u16`: 4660 with its bytes swapped and its bits reversed
+fn case_6(a: u16) -> bool {
+    a.swap_bytes() == 13330 && a.reverse_bits() == 11336
+}
+
+/// `u16`: 32769 with its bytes swapped and its bits reversed
+fn case_7(a: u16) -> bool {
+    a.swap_bytes() == 384 && a.reverse_bits() == 32769
+}
+
+/// `u16`: 4641 with its bytes swapped and its bits reversed
+fn case_8(a: u16) -> bool {
+    a.swap_bytes() == 8466 && a.reverse_bits() == 33864
+}
+
+/// `i16`: 4660 with its bytes swapped and its bits reversed
+fn case_9(a: i16) -> bool {
+    a.swap_bytes() == 13330 && a.reverse_bits() == 11336
+}
+
+/// `i16`: -32767 with its bytes swapped and its bits reversed
+fn case_10(a: i16) -> bool {
+    a.swap_bytes() == 384 && a.reverse_bits() == -32767
+}
+
+/// `i16`: 4641 with its bytes swapped and its bits reversed
+fn case_11(a: i16) -> bool {
+    a.swap_bytes() == 8466 && a.reverse_bits() == -31672
+}
+
+/// `i16`: -2 with its bytes swapped and its bits reversed
+fn case_12(a: i16) -> bool {
+    a.swap_bytes() == -257 && a.reverse_bits() == i16::MAX
+}
+
+/// `u32`: 305419896 with its bytes swapped and its bits reversed
+fn case_13(a: u32) -> bool {
+    a.swap_bytes() == 2018915346 && a.reverse_bits() == 510274632
+}
+
+/// `u32`: 2147483649 with its bytes swapped and its bits reversed
+fn case_14(a: u32) -> bool {
+    a.swap_bytes() == 16777344 && a.reverse_bits() == 2147483649
+}
+
+/// `u32`: 305414945 with its bytes swapped and its bits reversed
+fn case_15(a: u32) -> bool {
+    a.swap_bytes() == 558052370 && a.reverse_bits() == 2227317832
+}
+
+/// `u32`: 305411090 with its bytes swapped and its bits reversed
+fn case_16(a: u32) -> bool {
+    a.swap_bytes() == 305411090 && a.reverse_bits() == 1210854472
+}
+
+/// `i32`: 305419896 with its bytes swapped and its bits reversed
+fn case_17(a: i32) -> bool {
+    a.swap_bytes() == 2018915346 && a.reverse_bits() == 510274632
+}
+
+/// `i32`: -2147483647 with its bytes swapped and its bits reversed
+fn case_18(a: i32) -> bool {
+    a.swap_bytes() == 16777344 && a.reverse_bits() == -2147483647
+}
+
+/// `i32`: 305414945 with its bytes swapped and its bits reversed
+fn case_19(a: i32) -> bool {
+    a.swap_bytes() == 558052370 && a.reverse_bits() == -2067649464
+}
+
+/// `i32`: 305411090 with its bytes swapped and its bits reversed
+fn case_20(a: i32) -> bool {
+    a.swap_bytes() == 305411090 && a.reverse_bits() == 1210854472
+}
+
+/// `i32`: -2 with its bytes swapped and its bits reversed
+fn case_21(a: i32) -> bool {
+    a.swap_bytes() == -16777217 && a.reverse_bits() == i32::MAX
+}
+
+/// `u64`: 81985529216486895 with its bytes swapped and its bits reversed
+fn case_22(a: u64) -> bool {
+    a.swap_bytes() == 17279655951921914625 && a.reverse_bits() == 17848844570815808640
+}
+
+/// `u64`: 9223372036854775809 with its bytes swapped and its bits reversed
+fn case_23(a: u64) -> bool {
+    a.swap_bytes() == 72057594037928064 && a.reverse_bits() == 9223372036854775809
+}
+
+/// `u64`: 81985528891978256 with its bytes swapped and its bits reversed
+fn case_24(a: u64) -> bool {
+    a.swap_bytes() == 1167088120957838081 && a.reverse_bits() == 597899506337629312
+}
+
+/// `u64`: 1311768467139281697 with its bytes swapped and its bits reversed
+fn case_25(a: u64) -> bool {
+    a.swap_bytes() == 2396871059205141522 && a.reverse_bits() == 9566392044296481864
+}
+
+/// `i64`: 81985529216486895 with its bytes swapped and its bits reversed
+fn case_26(a: i64) -> bool {
+    a.swap_bytes() == -1167088121787636991 && a.reverse_bits() == -597899502893742976
+}
+
+/// `i64`: -9223372036854775807 with its bytes swapped and its bits reversed
+fn case_27(a: i64) -> bool {
+    a.swap_bytes() == 72057594037928064 && a.reverse_bits() == (-9223372036854775807)
+}
+
+/// `i64`: 81985528891978256 with its bytes swapped and its bits reversed
+fn case_28(a: i64) -> bool {
+    a.swap_bytes() == 1167088120957838081 && a.reverse_bits() == 597899506337629312
+}
+
+/// `i64`: 1311768467139281697 with its bytes swapped and its bits reversed
+fn case_29(a: i64) -> bool {
+    a.swap_bytes() == 2396871059205141522 && a.reverse_bits() == (-8880352029413069752)
+}
+
+/// `i64`: -2 with its bytes swapped and its bits reversed
+fn case_30(a: i64) -> bool {
+    a.swap_bytes() == -72057594037927937 && a.reverse_bits() == i64::MAX
+}
+
+/// `u16`: 4660 to and from big-endian
+fn case_31(a: u16) -> bool {
+    a.to_be() == 13330 && u16::from_be(a) == 13330
+}
+
+/// `i32`: 305419896 to and from big-endian
+fn case_32(a: i32) -> bool {
+    a.to_be() == 2018915346 && i32::from_be(a) == 2018915346
+}
+
+/// `u64`: 81985529216486895 to and from big-endian
+fn case_33(a: u64) -> bool {
+    a.to_be() == 17279655951921914625 && u64::from_be(a) == 17279655951921914625
+}
+
+/// `u16`: the bytes of 0x1234
+fn case_34(a: u16) -> bool {
+    let big = a.to_be_bytes();
+    let little = a.to_le_bytes();
+    big[0] == 18 && big[1] == 52
+        && little[0] == 52 && little[1] == 18
+        && u16::from_be_bytes(big) == a
+}
+
+/// `u32`: the bytes of 0x12345678
+fn case_35(a: u32) -> bool {
+    let big = a.to_be_bytes();
+    let little = a.to_le_bytes();
+    big[0] == 18 && big[1] == 52 && big[2] == 86 && big[3] == 120
+        && little[0] == 120 && little[1] == 86 && little[2] == 52 && little[3] == 18
+        && u32::from_be_bytes(big) == a
+}
+
+/// `u64`: the bytes of 0x123456789abcdef
+fn case_36(a: u64) -> bool {
+    let big = a.to_be_bytes();
+    let little = a.to_le_bytes();
+    big[0] == 1 && big[1] == 35 && big[2] == 69 && big[3] == 103 && big[4] == 137 && big[5] == 171 && big[6] == 205 && big[7] == 239
+        && little[0] == 239 && little[1] == 205 && little[2] == 171 && little[3] == 137 && little[4] == 103 && little[5] == 69 && little[6] == 35 && little[7] == 1
+        && u64::from_be_bytes(big) == a
+}
+
+fn main() -> u8 {
+    if !case_1(18) {
+        return 1;
+    }
+    if !case_2(129) {
+        return 2;
+    }
+    if !case_3(18) {
+        return 3;
+    }
+    if !case_4(-127) {
+        return 4;
+    }
+    if !case_5(-2) {
+        return 5;
+    }
+    if !case_6(4660) {
+        return 6;
+    }
+    if !case_7(32769) {
+        return 7;
+    }
+    if !case_8(4641) {
+        return 8;
+    }
+    if !case_9(4660) {
+        return 9;
+    }
+    if !case_10(-32767) {
+        return 10;
+    }
+    if !case_11(4641) {
+        return 11;
+    }
+    if !case_12(-2) {
+        return 12;
+    }
+    if !case_13(305419896) {
+        return 13;
+    }
+    if !case_14(2147483649) {
+        return 14;
+    }
+    if !case_15(305414945) {
+        return 15;
+    }
+    if !case_16(305411090) {
+        return 16;
+    }
+    if !case_17(305419896) {
+        return 17;
+    }
+    if !case_18(-2147483647) {
+        return 18;
+    }
+    if !case_19(305414945) {
+        return 19;
+    }
+    if !case_20(305411090) {
+        return 20;
+    }
+    if !case_21(-2) {
+        return 21;
+    }
+    if !case_22(81985529216486895) {
+        return 22;
+    }
+    if !case_23(9223372036854775809) {
+        return 23;
+    }
+    if !case_24(81985528891978256) {
+        return 24;
+    }
+    if !case_25(1311768467139281697) {
+        return 25;
+    }
+    if !case_26(81985529216486895) {
+        return 26;
+    }
+    if !case_27((-9223372036854775807)) {
+        return 27;
+    }
+    if !case_28(81985528891978256) {
+        return 28;
+    }
+    if !case_29(1311768467139281697) {
+        return 29;
+    }
+    if !case_30(-2) {
+        return 30;
+    }
+    if !case_31(4660) {
+        return 31;
+    }
+    if !case_32(305419896) {
+        return 32;
+    }
+    if !case_33(81985529216486895) {
+        return 33;
+    }
+    if !case_34(4660) {
+        return 34;
+    }
+    if !case_35(305419896) {
+        return 35;
+    }
+    if !case_36(81985529216486895) {
+        return 36;
+    }
+    75
+}

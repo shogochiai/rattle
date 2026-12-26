@@ -1,0 +1,160 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Internet Computer's system API, for a canister with a 64-bit memory: the imports of section 8.4 of
+//! `SPEC-step-4.md`, and safe helpers on them. It is test support for the canisters of this package, and holds only
+//! what they use.
+
+use core::cell::RefCell;
+
+unsafe extern "C" {
+    #[link_name = "ic0_trap"]
+    fn ic0_trap(start: *const u8, size: usize);
+    #[link_name = "ic0_msg_arg_data_size"]
+    fn ic0_msg_arg_data_size() -> usize;
+    #[link_name = "ic0_msg_arg_data_copy"]
+    fn ic0_msg_arg_data_copy(target: *mut u8, offset: usize, size: usize);
+    #[link_name = "ic0_msg_reply_data_append"]
+    fn ic0_msg_reply_data_append(start: *const u8, size: usize);
+    #[link_name = "ic0_msg_reply"]
+    fn ic0_msg_reply();
+    #[link_name = "ic0_msg_reject"]
+    fn ic0_msg_reject(start: *const u8, size: usize);
+    #[link_name = "ic0_debug_print"]
+    fn ic0_debug_print(start: *const u8, size: usize);
+    #[link_name = "ic0_performance_counter"]
+    fn ic0_performance_counter(kind: u32) -> u64;
+    #[link_name = "ic0_msg_caller_size"]
+    fn ic0_msg_caller_size() -> usize;
+    #[link_name = "ic0_msg_caller_copy"]
+    fn ic0_msg_caller_copy(target: *mut u8, offset: usize, size: usize);
+    #[link_name = "ic0_time"]
+    fn ic0_time() -> u64;
+}
+
+/// The longest principal, in bytes.
+pub const MAX_PRINCIPAL: usize = 29;
+
+/// Copies the principal that sent the message to the start of `buffer`, and gives its size.
+pub fn caller(buffer: &mut [u8; MAX_PRINCIPAL]) -> usize {
+    let size = unsafe { ic0_msg_caller_size() };
+    if size > MAX_PRINCIPAL {
+        trap(b"caller too long");
+    }
+    unsafe {
+        ic0_msg_caller_copy(buffer.as_mut_ptr(), 0, size);
+    }
+    size
+}
+
+/// The time, in nanoseconds since 1970.
+pub fn time() -> u64 {
+    unsafe { ic0_time() }
+}
+
+/// The size of the message's argument.
+pub fn argument_size() -> usize {
+    unsafe { ic0_msg_arg_data_size() }
+}
+
+/// Copies the whole argument to the start of `buffer`, and gives its size. If the buffer is too small, it traps
+/// with the text `argument too long`.
+pub fn argument(buffer: &mut [u8]) -> usize {
+    let size = argument_size();
+    if size > buffer.len() {
+        trap(b"argument too long");
+    }
+    unsafe {
+        ic0_msg_arg_data_copy(buffer.as_mut_ptr(), 0, size);
+    }
+    size
+}
+
+/// Copies the argument's bytes from `offset` on to the start of `buffer`, as many as fit, and gives their number:
+/// 0 for an offset at or past the argument's end.
+pub fn argument_part(offset: usize, buffer: &mut [u8]) -> usize {
+    let size = argument_size();
+    let rest = if offset < size { size - offset } else { 0 };
+    let count = if rest < buffer.len() { rest } else { buffer.len() };
+    // The system traps when `offset + count` is past the end, also for a count of 0.
+    if count > 0 {
+        unsafe {
+            ic0_msg_arg_data_copy(buffer.as_mut_ptr(), offset, count);
+        }
+    }
+    count
+}
+
+/// Replies with these bytes. Call it once in a message.
+pub fn reply(bytes: &[u8]) {
+    unsafe {
+        ic0_msg_reply_data_append(bytes.as_ptr(), bytes.len());
+        ic0_msg_reply();
+    }
+}
+
+/// Rejects the call with this text.
+pub fn reject(text: &[u8]) {
+    unsafe {
+        ic0_msg_reject(text.as_ptr(), text.len());
+    }
+}
+
+/// Adds this text to the canister's log.
+pub fn print(text: &[u8]) {
+    unsafe {
+        ic0_debug_print(text.as_ptr(), text.len());
+    }
+}
+
+/// A performance counter: kind 0 counts the instructions that the message has run so far.
+pub fn performance_counter(kind: u32) -> u64 {
+    unsafe { ic0_performance_counter(kind) }
+}
+
+/// Ends the message with this text as its error. Every change that the message made is undone.
+pub fn trap(text: &[u8]) -> ! {
+    unsafe {
+        ic0_trap(text.as_ptr(), text.len());
+    }
+    core::process::abort()
+}
+
+/// `value` as 8 bytes, least significant first.
+pub fn le_bytes(value: u64) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i] = (value >> (8 * i as u64)) as u8;
+        i += 1;
+    }
+    out
+}
+
+/// The `u64` of 8 bytes, least significant first.
+pub fn from_le_bytes(bytes: &[u8; 8]) -> u64 {
+    let mut value = 0u64;
+    let mut i = 8;
+    while i > 0 {
+        i -= 1;
+        value = (value << 8) | bytes[i] as u64;
+    }
+    value
+}
+
+/// A value that a canister keeps from one message to the next. A canister runs one message at a time, on one
+/// thread, so sharing it needs no lock. The `RefCell` still counts the borrows: a second `with` inside the first
+/// panics, and the message traps.
+pub struct State<T>(RefCell<T>);
+
+unsafe impl<T> Sync for State<T> {}
+
+impl<T> State<T> {
+    pub const fn new(value: T) -> State<T> {
+        State(RefCell::new(value))
+    }
+
+    pub fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        work(&mut *self.0.borrow_mut())
+    }
+}

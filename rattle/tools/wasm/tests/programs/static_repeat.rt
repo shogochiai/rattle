@@ -1,0 +1,18 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// A static of a repeated constant: its first element is written once and copied to the others.
+// `NOTHING` repeats a zero-sized element 2^40 times, which must not take 2^40 steps to compile.
+
+const HUGE: usize = 1 << 40;
+
+static BIG: [(u16, u32); 3000] = [(5, 60); 3000];
+static NOTHING: [(); HUGE] = [(); HUGE];
+
+fn none(xs: &[(); HUGE]) -> u32 {
+    0
+}
+
+fn main() -> u8 {
+    (BIG[0].0 as u32 + BIG[1500].1 + BIG[2999].0 as u32 + none(&NOTHING)) as u8
+}

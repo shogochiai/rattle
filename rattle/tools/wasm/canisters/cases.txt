@@ -1,0 +1,629 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# The hand-written module of section 9.2.
+install h handmade -
+query h greet - reply 68656c6c6f
+query h echo 010203 reply 010203
+query h get - reply 0a00000000000000
+update h inc - reply 0b00000000000000
+query h get - reply 0b00000000000000
+update h inc_then_trap - reject 5 hello
+query h get - reply 0b00000000000000
+update h stop - reject 5 unreachable
+update h silent - reject 5 *
+
+# hello
+install hello hello -
+query hello greet - reply 68656c6c6f
+query hello greet 0102 reply 68656c6c6f
+update hello greet - reply 68656c6c6f
+
+# echo
+install e echo -
+query e echo 010203 reply 030201
+query e echo 2a reply 2a
+query e echo - reply -
+query e echo 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f reply 3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100
+query e echo 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40 reject 5 argument too long
+query e size 0102030405 reply 0500000000000000
+query e size - reply 0000000000000000
+query e refuse - reject 4 no
+query e part 01aabb reply aabb
+query e part 02aabb reply bb
+query e part 03aabb reply -
+query e part 04aabb reply -
+query e part ffaabb reply -
+
+# counter
+install c counter 0a00000000000000
+query c get - reply 0a00000000000000
+update c inc - reply 0b00000000000000
+update c inc - reply 0c00000000000000
+query c get - reply 0c00000000000000
+query c peek - reply 0d00000000000000
+query c get - reply 0c00000000000000
+update c add 0500000000000000 reply 1100000000000000
+update c add 01 reject 5 add: the argument is not 8 bytes
+query c get - reply 1100000000000000
+update c inc_then_panic - reject 5 panicked: called `Option::unwrap()` on a `None` value
+query c get - reply 1100000000000000
+update c inc_then_trap - reject 5 stop
+query c get - reply 1100000000000000
+update c silent - reject 5 *
+install d counter -
+query d get - reply 0000000000000000
+update d inc - reply 0100000000000000
+query c get - reply 1100000000000000
+
+# library
+install l library -
+query l sum 0102030405 reply 0f00000000000000
+query l sum - reply 0000000000000000
+query l sort 0503010402 reply 0102030405
+query l sort - reply -
+query l max 0503010402 reply 05
+query l max - reply -
+query l cost - reply *
+
+# chain
+install n chain -
+query n get - reply 0000000000000000
+update n bump - reply 0100000000000000
+update n bump_twice - reply 0300000000000000
+query n get - reply 0300000000000000
+update n bump - reply 0400000000000000
+
+# buffer: a heap that lives for one message (section 9.2 of SPEC-step-6.md)
+install b1 buffer -
+update b1 collect 0a0b0c reply 03000000000000000a0b0c
+query b1 reversed 0a0b0c reply 03000000000000000c0b0a
+query b1 collect - reply 0000000000000000
+query b1 squares e803000000000000 reply dca2d61300000000
+query b1 squares 0000000000000000 reply 0000000000000000
+update b1 boxes 6400000000000000 reply 5613000000000000
+query b1 zeros 400d030000000000 reply 0000000000000000
+query b1 sorted 0504030201 reply 05000000000000000102030405
+
+# journal: a heap that lives as long as the canister, in an ic0::State (section 9.2 of SPEC-step-6.md)
+install j1 journal -
+query j1 len - reply 0000000000000000
+update j1 append 010203 reply 0300000000000000
+query j1 read - reply 010203
+update j1 fill 0a00000000000000 reply 0d00000000000000
+query j1 read - reply 010203030405060708090a0b0c
+query j1 fill_in_query 0500000000000000 reply 1200000000000000
+query j1 len - reply 0d00000000000000
+update j1 fill_then_trap 0500000000000000 reject 5 *
+query j1 len - reply 0d00000000000000
+update j1 fill a086010000000000 reply ad86010000000000
+query j1 sum - reply f0a3be0000000000
+update j1 try_grow 0000000000000400 reply 00
+update j1 try_grow 0010000000000000 reply 01
+update j1 grow 0000000000000400 reject 5 *
+query j1 len - reply ad86010000000000
+query j1 sum - reply f0a3be0000000000
+update j1 append ff reply ae86010000000000
+query j1 sum - reply efa4be0000000000
+install j2 journal -
+query j2 len - reply 0000000000000000
+update j2 append 07 reply 0100000000000000
+query j1 len - reply ae86010000000000
+update j1 clear - reply 0000000000000000
+query j1 len - reply 0000000000000000
+update j1 fill 0300000000000000 reply 0300000000000000
+query j1 read - reply 000102
+query j2 read - reply 07
+
+# buffer_heap: buffer with library/heap (task T10 of step 6)
+install bh1 buffer_heap -
+update bh1 collect 0a0b0c reply 03000000000000000a0b0c
+query bh1 reversed 0a0b0c reply 03000000000000000c0b0a
+query bh1 collect - reply 0000000000000000
+query bh1 squares e803000000000000 reply dca2d61300000000
+query bh1 squares 0000000000000000 reply 0000000000000000
+update bh1 boxes 6400000000000000 reply 5613000000000000
+query bh1 zeros 400d030000000000 reply 0000000000000000
+query bh1 sorted 0504030201 reply 05000000000000000102030405
+
+# journal_heap: journal with library/heap (task T10 of step 6)
+install jh1 journal_heap -
+query jh1 len - reply 0000000000000000
+update jh1 append 010203 reply 0300000000000000
+query jh1 read - reply 010203
+update jh1 fill 0a00000000000000 reply 0d00000000000000
+query jh1 read - reply 010203030405060708090a0b0c
+query jh1 fill_in_query 0500000000000000 reply 1200000000000000
+query jh1 len - reply 0d00000000000000
+update jh1 fill_then_trap 0500000000000000 reject 5 *
+query jh1 len - reply 0d00000000000000
+update jh1 fill a086010000000000 reply ad86010000000000
+query jh1 sum - reply f0a3be0000000000
+update jh1 try_grow 0000000000000400 reply 00
+update jh1 try_grow 0010000000000000 reply 01
+update jh1 grow 0000000000000400 reject 5 *
+query jh1 len - reply ad86010000000000
+query jh1 sum - reply f0a3be0000000000
+update jh1 append ff reply ae86010000000000
+query jh1 sum - reply efa4be0000000000
+install jh2 journal_heap -
+query jh2 len - reply 0000000000000000
+update jh2 append 07 reply 0100000000000000
+query jh1 len - reply ae86010000000000
+update jh1 clear - reply 0000000000000000
+query jh1 len - reply 0000000000000000
+update jh1 fill 0300000000000000 reply 0300000000000000
+query jh1 read - reply 000102
+query jh2 read - reply 07
+# Step 7: 20 vectors of 300,000 bytes at once, each with one byte written, k % 251 + 1 for k below 20.
+update jh2 spread 1400000000000000 reply d200000000000000
+update jh2 spread 1400000000000000 reply d200000000000000
+query jh2 read - reply 07
+
+# pool: the page runtime of step 7 (BRIEF-step-7.md section 7.2), called as functions, and through the page
+# intrinsics in the methods i_*. Each query starts from an empty pool.
+install pl pool -
+query pl big - reply 0000000000000000
+query pl big_twice - reply 0000200000000000
+query pl cycle - reply 0100000000000000
+query pl zero - reply 0000000000000000
+query pl part - reply 0100000000000000
+query pl merge - reply 0100000000000000
+query pl wrong - reply 0100000000000000
+query pl too_much - reply 0100000000000000
+query pl overflow - reply 0100000000000000
+query pl cost - reply *
+query pl i_big - reply 0000000000000000
+query pl i_cycle - reply 0100000000000000
+query pl i_zero - reply 0000000000000000
+# The table full of free ranges that don't fit: the block comes out of the host's new pages (fix of PR 10's review).
+query pl full - reply 0100000000000000
+query pl i_full - reply 0100000000000000
+# churn maps and unmaps 2 MiB a number of times; the memory stays at 64 pages, about 4.2 MB.
+install pc pool -
+update pc churn 6400000000000000 reply -
+memory pc max 6000000
+update pc churn 6400000000000000 reply -
+memory pc max 6000000
+# The same through the page intrinsics, which the tool sends to the runtime. Before step 7 each call grew the
+# memory: about 210 MB after the first 100.
+install pi pool -
+update pi i_churn 6400000000000000 reply -
+memory pi max 6000000
+update pi i_churn 6400000000000000 reply -
+memory pi max 6000000
+
+# candid_demo: Candid calls, given and expected in Candid's text form; malformed messages in hexadecimal.
+# The messages of hexadecimal arguments, from the 13th on: trailing bytes, a text that isn't UTF-8, a text cut short,
+# an index out of the table, a func type cut short, an extra argument of a type opt T = opt T nested 70 deep, and an extra
+# argument of vec null that claims 1,000,000 items.
+install cd candid_demo -
+query cd greet ("Ada") reply ("Hello, Ada!")
+query cd greet ("") reply ("Hello, !")
+query cd greet ("Zoë ✓") reply ("Hello, Zoë ✓!")
+query cd greet ("Ada", 42 : nat) reply ("Hello, Ada!")
+query cd greet ("Ada", 1.5 : float64, principal "aaaaa-aa") reply ("Hello, Ada!")
+query cd greet (42 : nat) reject 4 candid: a value of the wrong type
+query cd greet () reject 4 candid: a missing field or argument
+query cd greet - reject 4 candid: the message ends too early
+query cd greet 00 reject 4 candid: the message doesn't start with DIDL
+query cd greet 4449444c00017103416461ff reject 4 candid: bytes after the last argument
+query cd greet 4449444c0001710341ff61 reject 4 candid: a text that isn't UTF-8
+query cd greet 4449444c000171054164 reject 4 candid: the message ends too early
+query cd greet 4449444c016e050171 reject 4 candid: a malformed type
+query cd greet 4449444c016a reject 4 candid: the message ends too early
+query cd greet 4449444c016e00027100034164610101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010100 reject 4 candid: types nest too deep
+query cd greet 4449444c016d7f02710003416461c0843d reject 4 candid: too many values
+query cd add (1 : nat, 2 : nat) reply (3 : nat)
+query cd add (18446744073709551615 : nat, 0 : nat) reply (18446744073709551615 : nat)
+query cd add (18446744073709551615 : nat, 1 : nat) reject 4 add: the sum doesn't fit in 64 bits
+query cd add (18446744073709551616 : nat, 1 : nat) reject 4 candid: a number out of range
+query cd add (1 : nat8, 2 : nat) reject 4 candid: a value of the wrong type
+query cd sum (vec { 1 : int; -2 : int; 30 : int }) reply (29 : int)
+query cd sum (vec { 1 : nat; 2 : nat }) reply (3 : int)
+query cd sum (vec {} : vec int) reply (0 : int)
+query cd sum (vec { -9223372036854775808 : int }) reply (-9223372036854775808 : int)
+query cd sum (vec { 9223372036854775807 : int; 1 : int }) reject 4 sum: the sum doesn't fit in 64 bits
+query cd sum (vec { 9223372036854775808 : int }) reject 4 candid: a number out of range
+query cd reverse (blob "abc") reply (blob "cba")
+query cd reverse (vec { 1 : nat8; 2 : nat8 }) reply (blob "\02\01")
+# An empty `vec` of any type is a blob, an empty one: of empty, int, bool, nat and a record. One with items isn't.
+query cd reverse 4449444c016d6f010000 reply (blob "")
+query cd reverse 4449444c016d7c010000 reply (blob "")
+query cd reverse (vec {} : vec bool) reply (blob "")
+query cd reverse (vec {} : vec nat) reply (blob "")
+query cd reverse (vec {} : vec record { a : nat; b : text }) reply (blob "")
+query cd reverse (vec { true }) reject 4 candid: a value of the wrong type
+query cd profile (record { name = "Ada"; age = 36 : nat8; email = opt "ada@example.org"; tags = vec { "math"; "engines" } }) reply (variant { ok = record { greeting = "Welcome, Ada"; tag_count = 2 : nat32; contact = true } })
+query cd profile (record { name = "Bo"; age = 12 : nat8; tags = vec {} : vec text }) reply (variant { err = "too young" })
+query cd profile (record { name = "Cy"; age = 40 : nat8; tags = vec { "x" }; extra = 5 : nat; email = null }) reply (variant { ok = record { greeting = "Welcome, Cy"; tag_count = 1 : nat32; contact = false } })
+query cd profile (record { name = "Di"; age = 40 : nat8; tags = vec {} : vec text; email = opt (7 : nat) }) reply (variant { ok = record { greeting = "Welcome, Di"; tag_count = 0 : nat32; contact = false } })
+query cd profile (record { name = "Ed"; tags = vec {} : vec text }) reject 4 candid: a missing field or argument
+query cd profile (record { name = "Ed"; age = 300 : nat16; tags = vec {} : vec text }) reject 4 candid: a value of the wrong type
+query cd mirror (record { a = -128 : int8; b = -2 : int16; c = 2147483647 : int32; d = -9223372036854775808 : int64; e = 65535 : nat16; f = 7 : nat32; g = null; h = record { 255 : nat8; "pair" }; i = variant { y = -5 : int }; j = opt opt true; k = 3 : nat }) reply (record { a = -128 : int8; b = -2 : int16; c = 2147483647 : int32; d = -9223372036854775808 : int64; e = 65535 : nat16; f = 7 : nat32; g = null; h = record { 255 : nat8; "pair" }; i = variant { y = -5 : int }; j = opt opt true; k = null : reserved })
+query cd mirror (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { x }; j = opt null }) reply (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { x }; j = opt (null : opt bool); k = null : reserved })
+query cd mirror (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { z = 1 : nat }; j = null }) reject 4 candid: a value of the wrong type
+# A value that isn't optional is read at `opt opt bool` as `opt bool`, then as `bool`: `true` comes back as
+# `opt opt true`, and a `nat`, which fits `opt bool` only as its `null`, as `opt null`. At `opt text`, where the
+# inner type isn't an option, a `nat` becomes `null`. Read as `opt T` where `T = opt T`, a value fails.
+query cd mirror (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { x }; j = true }) reply (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { x }; j = opt opt true; k = null : reserved })
+query cd mirror (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { x }; j = 5 : nat }) reply (record { a = 1 : int8; b = 2 : int16; c = -3 : int32; d = 4 : int64; e = 5 : nat16; f = 6 : nat32; g = null; h = record { 0 : nat8; "" }; i = variant { x }; j = opt (null : opt bool); k = null : reserved })
+query cd profile (record { name = "Ev"; age = 40 : nat8; tags = vec {} : vec text; email = 7 : nat }) reply (variant { ok = record { greeting = "Welcome, Ev"; tag_count = 0 : nat32; contact = false } })
+query cd endless (null) reply (false)
+query cd endless (opt opt null) reply (true)
+query cd endless (true) reject 4 candid: types nest too deep
+query cd who (principal "aaaaa-aa") reply (opt principal "aaaaa-aa")
+query cd who (null) reply (null : opt principal)
+# Types that the library has no values of, `func`, `service` and those of a later version of Candid: the table's are
+# read, the values skipped. In turn: a func, a service (a method's type may come later in the table) and a later type
+# that nothing uses; the other two annotations; a value of a later type. Malformed: two annotations, a oneway function
+# with a result, an annotation 4, a service's names out of order (three), a method that isn't a function (three) or is out
+# of the table, a name that isn't UTF-8, a code of a primitive. Values: a service and a function by an opaque
+# reference, the function's service by one, a principal of 30 bytes, a method's name that isn't UTF-8, a later type's
+# value cut short. Last, at `opt principal`: a service gives its principal, a function or a later type `null`.
+query cd greet ("Ada", service "aaaaa-aa", func "aaaaa-aa".raw_rand) reply ("Hello, Ada!")
+query cd greet 4449444c046a02717d017d010169030161000261620301620067030102036a000000017103416461 reply ("Hello, Ada!")
+query cd greet 4449444c026a000001026a00000103017103416461 reply ("Hello, Ada!")
+query cd greet 4449444c016703010203027100034164610201aabb reply ("Hello, Ada!")
+query cd greet 4449444c016a017100020202017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c016a0171017d0102017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c016a00000104017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c0269020162010161016a000000017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c0269020161010161016a000000017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c026902026162010161016a000000017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c016901016100017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c0269010161016e7d017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c01690101617d017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c016901016107017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c02690101ff016a000000017103416461 reject 4 candid: a text that isn't UTF-8
+query cd greet 4449444c016800017103416461 reject 4 candid: a malformed type
+query cd greet 4449444c0169000271000341646100 reject 4 candid: a malformed value
+query cd greet 4449444c016a0000000271000341646100 reject 4 candid: a malformed value
+query cd greet 4449444c016a000000027100034164610100 reject 4 candid: a malformed value
+query cd greet 4449444c01690002710003416461011e070707070707070707070707070707070707070707070707070707070707 reject 4 candid: a malformed value
+query cd greet 4449444c016a0000000271000341646101010001ff reject 4 candid: a text that isn't UTF-8
+query cd greet 4449444c016700027100034164610500aa reject 4 candid: the message ends too early
+query cd who 4449444c01690001000100 reply (opt principal "aaaaa-aa")
+query cd who 4449444c026e0169000100010100 reply (opt principal "aaaaa-aa")
+query cd who 4449444c026e016a000000010001010100016d reply (null : opt principal)
+query cd who 4449444c026e0162000100010100aa reply (null : opt principal)
+update cd bump (5 : nat64) reply (5 : nat64)
+update cd bump (7 : nat64) reply (12 : nat64)
+query cd count () reply (12 : nat64)
+query cd count (1 : nat) reply (12 : nat64)
+# The encoder's refusals, which its contract `only` proves too: a text that isn't UTF-8, a principal of more than 29
+# bytes, numbers out of their type's range, and a record type with one id twice (two fields 0, then two names of one
+# hash). Each is refused; the values at the edge are not.
+query cd encode (0 : nat8) reject 4 candid: a text that isn't UTF-8
+query cd encode (1 : nat8) reject 4 candid: a text that isn't UTF-8
+query cd encode (2 : nat8) reject 4 candid: a text that isn't UTF-8
+query cd encode (3 : nat8) reply ("✓")
+query cd encode (4 : nat8) reject 4 candid: a number out of range
+query cd encode (5 : nat8) reply (principal "ssdjl-wqha4-dqoby-ha4dq-obyha-4dqob-yha4d-qobyh-a4dqo-byha4-dqo")
+query cd encode (6 : nat8) reject 4 candid: a number out of range
+query cd encode (7 : nat8) reply (255 : nat8)
+query cd encode (8 : nat8) reject 4 candid: a number out of range
+query cd encode (9 : nat8) reject 4 candid: a number out of range
+query cd encode (10 : nat8) reject 4 candid: a number out of range
+query cd encode (11 : nat8) reply (-128 : int8)
+query cd encode (12 : nat8) reject 4 candid: a number out of range
+query cd encode (13 : nat8) reject 4 candid: a malformed type
+query cd encode (14 : nat8) reject 4 candid: a malformed type
+query cd encode (15 : nat8) reply (record { 1 : nat8; 2 : nat8 })
+
+# sorts: the library's sorts, which reach the intrinsic Select (NOTES-select.md). Both sorts hand 20 items or
+# fewer to insertion sort, so the cases of 64 and 200 items run quicksort and the stable sort's merge.
+install so sorts -
+# empty
+query so unstable - reply -
+query so stable - reply -
+query so unstable_by - reply -
+# one
+query so unstable 2a reply 2a
+query so stable 2a reply 2a
+query so unstable_by 2a reply 2a
+# ascending, 64
+query so unstable 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40 reply 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40
+query so stable 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40 reply 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40
+query so unstable_by 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40 reply 403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201
+# descending, 64
+query so unstable 403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201 reply 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40
+query so stable 403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201 reply 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40
+query so unstable_by 403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201 reply 403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201
+# all equal, 64
+query so unstable 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707 reply 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+query so stable 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707 reply 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+query so unstable_by 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707 reply 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+# duplicates
+query so unstable 0301030201030202 reply 0101020202030303
+query so stable 0301030201030202 reply 0101020202030303
+query so unstable_by 0301030201030202 reply 0303030202020101
+# duplicates, 64
+query so unstable 00020204020302040404040204000301020003040103000303030304030002020201000402000004030003020003020204010303000402020004040002000000 reply 00000000000000000000000000000000010101010202020202020202020202020202020203030303030303030303030303030404040404040404040404040404
+query so stable 00020204020302040404040204000301020003040103000303030304030002020201000402000004030003020003020204010303000402020004040002000000 reply 00000000000000000000000000000000010101010202020202020202020202020202020203030303030303030303030303030404040404040404040404040404
+query so unstable_by 00020204020302040404040204000301020003040103000303030304030002020201000402000004030003020003020204010303000402020004040002000000 reply 04040404040404040404040404040303030303030303030303030303020202020202020202020202020202020101010100000000000000000000000000000000
+# random, 64
+query so unstable a54dca182530bb1d6d132cded6237b2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0eee8b9997f5c7c2999fdafe593253cd654af4dfad714 reply 13141718191d1e1e1f20232525292c2e3031343c3c3f44494d4d545c5c60696d71727b7c7f939499999da0a5afafb9bbbecacbd6d6d6d7d9dadee5e8eefafdfe
+query so stable a54dca182530bb1d6d132cded6237b2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0eee8b9997f5c7c2999fdafe593253cd654af4dfad714 reply 13141718191d1e1e1f20232525292c2e3031343c3c3f44494d4d545c5c60696d71727b7c7f939499999da0a5afafb9bbbecacbd6d6d6d7d9dadee5e8eefafdfe
+query so unstable_by a54dca182530bb1d6d132cded6237b2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0eee8b9997f5c7c2999fdafe593253cd654af4dfad714 reply fefdfaeee8e5dedad9d7d6d6d6cbcabebbb9afafa5a09d999994937f7c7b72716d69605c5c544d4d49443f3c3c3431302e2c29252523201f1e1e1d1918171413
+# random, 200
+query so unstable 27a0aeb3fee9232f8af2211f9ee491c5b10becb5563bfc1e6f93427ecbc8fe2955e5cd8e46dc8ed4b7c2764d2a5a4d767706f85d8690024ad6bda3401be9c8cbccc935f6cd1f61226ae15338ae1a34004d33ba0d246ac04c81b1baf23e3bf9eef5f79f2b4934af87f5520b69b94b0d982e85bb55b672a872637acd7466fcb60e0e8ff18463b0e4b2ba29703474f064ac68f700f5b02b3dc666f45bdeaa2ccaedcd2b5157410e4dee4af2b34f430a073447de636c0e806c957ba684d6431fb5ead7424d09e15d024c reply 000002020607090a0b0b0d0d0e0e0e0e1a1b1e1f1f1f212223242729292a2b2b2b2c2e2f333434343435383b3b3d3e4041424243434647494a4a4b4c4c4d4d4d4d4d4f515253555556575a5b5d5d6163636364666668696a6a6c6c6f70727274747676777a7b7e808184848586878a8e8e8f90919395989e9fa0a3a6a8aaacaeaeafb0b0b1b1b2b3b3b5b5b6b6b7b9babababbbdc0c2c5c6c8c8c9cacbcbcccdcdcdcdd4d6d6d7dcdedee1e1e4e4e5e9e9eaecedeeeef0f1f2f2f2f4f5f5f5f6f7f7f8f9fcfcfefe
+query so stable 27a0aeb3fee9232f8af2211f9ee491c5b10becb5563bfc1e6f93427ecbc8fe2955e5cd8e46dc8ed4b7c2764d2a5a4d767706f85d8690024ad6bda3401be9c8cbccc935f6cd1f61226ae15338ae1a34004d33ba0d246ac04c81b1baf23e3bf9eef5f79f2b4934af87f5520b69b94b0d982e85bb55b672a872637acd7466fcb60e0e8ff18463b0e4b2ba29703474f064ac68f700f5b02b3dc666f45bdeaa2ccaedcd2b5157410e4dee4af2b34f430a073447de636c0e806c957ba684d6431fb5ead7424d09e15d024c reply 000002020607090a0b0b0d0d0e0e0e0e1a1b1e1f1f1f212223242729292a2b2b2b2c2e2f333434343435383b3b3d3e4041424243434647494a4a4b4c4c4d4d4d4d4d4f515253555556575a5b5d5d6163636364666668696a6a6c6c6f70727274747676777a7b7e808184848586878a8e8e8f90919395989e9fa0a3a6a8aaacaeaeafb0b0b1b1b2b3b3b5b5b6b6b7b9babababbbdc0c2c5c6c8c8c9cacbcbcccdcdcdcdd4d6d6d7dcdedee1e1e4e4e5e9e9eaecedeeeef0f1f2f2f2f4f5f5f5f6f7f7f8f9fcfcfefe
+query so unstable_by 27a0aeb3fee9232f8af2211f9ee491c5b10becb5563bfc1e6f93427ecbc8fe2955e5cd8e46dc8ed4b7c2764d2a5a4d767706f85d8690024ad6bda3401be9c8cbccc935f6cd1f61226ae15338ae1a34004d33ba0d246ac04c81b1baf23e3bf9eef5f79f2b4934af87f5520b69b94b0d982e85bb55b672a872637acd7466fcb60e0e8ff18463b0e4b2ba29703474f064ac68f700f5b02b3dc666f45bdeaa2ccaedcd2b5157410e4dee4af2b34f430a073447de636c0e806c957ba684d6431fb5ead7424d09e15d024c reply fefefcfcf9f8f7f7f6f5f5f5f4f2f2f2f1f0eeeeedeceae9e9e5e4e4e1e1dededcd7d6d6d4cdcdcdcdcccbcbcac9c8c8c6c5c2c0bdbbbababab9b7b6b6b5b5b3b3b2b1b1b0b0afaeaeacaaa8a6a3a09f9e98959391908f8e8e8a878685848481807e7b7a77767674747272706f6c6c6a6a6968666664636363615d5d5b5a575655555352514f4d4d4d4d4d4c4c4b4a4a4947464343424241403e3d3b3b383534343434332f2e2c2b2b2b2a292927242322211f1f1f1e1b1a0e0e0e0e0d0d0b0b0a09070602020000
+query so nth 002a reply 2a01
+query so nth 20a54dca182530bb1d6d132cded6237b2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0eee8b9997f5c7c2999fdafe593253cd654af4dfad714 reply 7101
+query so nth 0027a0aeb3fee9232f8af2211f9ee491c5b10becb5563bfc1e6f93427ecbc8fe2955e5cd8e46dc8ed4b7c2764d2a5a4d767706f85d8690024ad6bda3401be9c8cbccc935f6cd1f61226ae15338ae1a34004d33ba0d246ac04c81b1baf23e3bf9eef5f79f2b4934af87f5520b69b94b0d982e85bb55b672a872637acd7466fcb60e0e8ff18463b0e4b2ba29703474f064ac68f700f5b02b3dc666f45bdeaa2ccaedcd2b5157410e4dee4af2b34f430a073447de636c0e806c957ba684d6431fb5ead7424d09e15d024c reply 0001
+query so nth c727a0aeb3fee9232f8af2211f9ee491c5b10becb5563bfc1e6f93427ecbc8fe2955e5cd8e46dc8ed4b7c2764d2a5a4d767706f85d8690024ad6bda3401be9c8cbccc935f6cd1f61226ae15338ae1a34004d33ba0d246ac04c81b1baf23e3bf9eef5f79f2b4934af87f5520b69b94b0d982e85bb55b672a872637acd7466fcb60e0e8ff18463b0e4b2ba29703474f064ac68f700f5b02b3dc666f45bdeaa2ccaedcd2b5157410e4dee4af2b34f430a073447de636c0e806c957ba684d6431fb5ead7424d09e15d024c reply fe01
+query so nth 0a07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707 reply 0701
+query so nth 05403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201 reply 0601
+
+# An upgrade runs the installed module's canister_pre_upgrade, then the incoming module's canister_post_upgrade; a
+# trap in either refuses the upgrade, and the canister keeps its module and its state. upgrade_trap's post_upgrade
+# traps, so no upgrade to that module succeeds; an upgrade from it to upgrade_mark does, and the state is new.
+install ut upgrade_trap -
+update ut set 0700000000000000 reply 0700000000000000
+upgrade ut upgrade_trap - refused post_upgrade: no upgrade to this module
+query ut get - reply 0700000000000000
+update ut set 0800000000000000 reply 0800000000000000
+upgrade ut upgrade_mark -
+query ut get - reply 2a00000000000000
+# upgrade_guard's pre_upgrade traps, so the installed canister refuses an upgrade to upgrade_mark, whose own hooks
+# would succeed, unless the upgrade skips pre_upgrade.
+install ug upgrade_guard -
+update ug set 0700000000000000 reply 0700000000000000
+upgrade ug upgrade_mark - refused pre_upgrade: no upgrade from this module
+query ug get - reply 0700000000000000
+update ug set 0900000000000000 reply 0900000000000000
+upgrade ug upgrade_mark - skip_pre_upgrade
+query ug get - reply 2a00000000000000
+# upgrade_mark's pre_upgrade returns and its post_upgrade sets the value to 42: both hooks run.
+install um upgrade_mark -
+update um set 0700000000000000 reply 0700000000000000
+upgrade um upgrade_mark -
+query um get - reply 2a00000000000000
+
+# kept and kept_b: two modules written by hand that have the section that the system asks of a module that keeps
+# its memory across an upgrade (step 0 of the upgrades); kept_b also has a start function. `get` replies the counter,
+# `version` the module's letter, a or b, and `hooks` three counts of one byte each: the runs of canister_pre_upgrade,
+# of canister_post_upgrade and of the start function. `status` tells which module the canister runs.
+install k kept -
+status k module kept
+update k inc - reply 0b00000000000000
+query k version - reply 61
+query k hooks - reply 000000
+# The installed module has the section, so the system refuses an upgrade that doesn't say what becomes of the memory.
+upgrade k kept_b - refused Missing upgrade option
+upgrade k kept_b - refused *
+upgrade k kept_b - skip_pre_upgrade refused Missing upgrade option
+status k module kept
+query k hooks - reply 000000
+# keep: the new module finds the counter, and the count that the old module's pre_upgrade made; its start function
+# and its post_upgrade run.
+upgrade k kept_b - keep
+status k module kept_b
+query k version - reply 62
+query k get - reply 0b00000000000000
+query k hooks - reply 010101
+# Back to the module without a start function: the counts stay, and two of them go on.
+upgrade k kept - keep
+status k module kept
+query k version - reply 61
+query k get - reply 0b00000000000000
+query k hooks - reply 020201
+# keep with skip_pre_upgrade: pre_upgrade's count stays at 2.
+upgrade k kept_b - keep skip_pre_upgrade
+query k hooks - reply 020302
+# With an argument post_upgrade traps, after it has counted its run and after pre_upgrade and the start function have
+# counted theirs: the upgrade is refused, and the canister keeps its module and its memory, without those counts.
+upgrade k kept 00 keep refused post_upgrade: asked to trap
+status k module kept_b
+query k hooks - reply 020302
+# kept_b's start function traps when the counter that it finds is 13: it sees the kept memory, and can refuse it.
+update k inc - reply 0c00000000000000
+update k inc - reply 0d00000000000000
+upgrade k kept_b - keep refused start: the counter is 13
+upgrade k kept_b - keep refused *
+status k module kept_b
+query k get - reply 0d00000000000000
+query k hooks - reply 020302
+update k inc - reply 0e00000000000000
+upgrade k kept_b - keep
+query k hooks - reply 030403
+# replace: the memory is new. canister_init doesn't run, so the counter is 0; pre_upgrade's count went with the
+# old memory, and the start function and post_upgrade each counted one run in the new one.
+upgrade k kept_b - replace
+status k module kept_b
+query k get - reply 0000000000000000
+query k hooks - reply 000101
+# keep is refused when the new module doesn't have the section; replace installs it.
+upgrade k handmade - keep refused Invalid upgrade option
+upgrade k handmade - keep refused *
+status k module kept_b
+upgrade k handmade - replace
+status k module handmade
+query k greet - reply 68656c6c6f
+update k inc - reply 0100000000000000
+# The system asks the section of the new module only: with keep it hands handmade's memory to kept, which finds
+# handmade's counter where its own is. handmade has no pre_upgrade, and kept no start function.
+upgrade k kept - keep
+status k module kept
+query k get - reply 0100000000000000
+query k hooks - reply 000100
+# A canister whose module doesn't have the section: without a word, an upgrade to kept gives it a new memory; keep
+# for a module without the section is refused here too.
+install kh handmade -
+update kh inc - reply 0b00000000000000
+upgrade kh handmade - keep refused Invalid upgrade option
+status kh module handmade
+query kh get - reply 0b00000000000000
+upgrade kh kept -
+status kh module kept
+query kh get - reply 0000000000000000
+query kh hooks - reply 000100
+
+# The kept modules, which the tool builds with `--kept` (step 2 of the upgrades): counter_kept and journal_heap_kept
+# are counter and journal_heap built that way, and keeper_one to keeper_four are four versions of one crate. An
+# upgrade to a kept module with `keep` finds the memory of the module before: the statics and the heap are as they
+# were, and only the constants are the new module's.
+install kc counter_kept 0a00000000000000
+update kc inc - reply 0b00000000000000
+# The same module again. It has the section, so the system wants the word.
+upgrade kc counter_kept - refused Missing upgrade option
+upgrade kc counter_kept - keep
+status kc module counter_kept
+query kc get - reply 0b00000000000000
+update kc inc - reply 0c00000000000000
+# replace gives the module a new memory. The tool's guard, which is the module's canister_post_upgrade, refuses
+# that, and the canister stays as it was. counter has no canister_post_upgrade of its own.
+upgrade kc counter_kept - replace refused kept: an upgrade to this module has to keep the memory of a kept module
+status kc module counter_kept
+query kc get - reply 0c00000000000000
+# To a module without the section: the system refuses keep, and replace leaves the state behind, by that word.
+upgrade kc counter - keep refused Invalid upgrade option
+upgrade kc counter - replace
+query kc get - reply 0000000000000000
+# From a module without the section: without a word the memory is new, and with keep it is the old one, which has
+# no record and, grown to the new module's first size, is zeros where the record goes. The guard refuses both.
+upgrade kc counter_kept - refused kept: an upgrade to this module has to keep the memory of a kept module
+upgrade kc counter_kept - keep refused kept: an upgrade to this module has to keep the memory of a kept module
+query kc get - reply 0000000000000000
+# A canister with a heap: the log on the heap, the heap's own statics and thread locals and the page runtime's pool
+# are all kept, so the heap goes on where it was, and grows.
+install kj journal_heap_kept -
+update kj fill 0a00000000000000 reply 0a00000000000000
+query kj sum - reply 2d00000000000000
+upgrade kj journal_heap_kept - keep
+query kj sum - reply 2d00000000000000
+update kj fill a086010000000000 reply aa86010000000000
+upgrade kj journal_heap_kept - keep
+query kj len - reply aa86010000000000
+update kj clear - reply 0000000000000000
+update kj fill 0a00000000000000 reply 0a00000000000000
+query kj sum - reply 2d00000000000000
+# Another kept module's statics are not this memory's: the start function compares the stamp, and traps.
+upgrade kj counter_kept - keep refused kept: the memory's statics are not this module's
+upgrade kj keeper_one - keep refused kept: the memory's statics are not this module's
+upgrade kj journal_heap - keep refused Invalid upgrade option
+query kj sum - reply 2d00000000000000
+# keeper: a counter that canister_init sets to 10, a count of the runs of its own canister_post_upgrade, which the
+# guard calls, and a log on the heap whose byte at position p is p % 251.
+install ke keeper_one -
+query ke version - reply 6f6e65
+query ke motto - reply 6b65657073
+update ke inc - reply 0b00000000000000
+update ke fill 2003000000000000 reply 2003000000000000
+query ke first - reply 000102030405060708090a0b0c0d0e0f
+query ke upgrades - reply 0000000000000000
+upgrade ke keeper_one - keep
+query ke get - reply 0b00000000000000
+query ke len - reply 2003000000000000
+query ke upgrades - reply 0100000000000000
+# Version two has the same statics, other code and longer constants, and its code reaches the statics in another
+# order: the state is kept, the texts are the new module's, `inc` adds two, and the new method `total` reads the log
+# that version one wrote.
+upgrade ke keeper_two - keep
+status ke module keeper_two
+query ke version - reply 74776f
+query ke motto - reply 61206b6565706572206b65657073207768617420697420697320676976656e2c206163726f73732065766572792075706772616465
+query ke get - reply 0b00000000000000
+update ke inc - reply 0d00000000000000
+query ke upgrades - reply 0200000000000000
+query ke len - reply 2003000000000000
+query ke first - reply 000102030405060708090a0b0c0d0e0f
+query ke total - reply e673010000000000
+update ke fill a086010000000000 reply c089010000000000
+query ke total - reply 1125c00000000000
+# Version three has one more static, so the memory is not its own: refused, and version two goes on. Version four
+# has the statics of version two at the same places, and one of them starts with another value: refused too.
+upgrade ke keeper_three - keep refused kept: the memory's statics are not this module's
+upgrade ke keeper_four - keep refused kept: the memory's statics are not this module's
+status ke module keeper_two
+query ke get - reply 0d00000000000000
+# Back to version one, whose constants are shorter.
+upgrade ke keeper_one - keep
+query ke version - reply 6f6e65
+query ke motto - reply 6b65657073
+query ke upgrades - reply 0300000000000000
+query ke len - reply c089010000000000
+update ke inc - reply 0e00000000000000
+upgrade ke keeper_one - replace refused kept: an upgrade to this module has to keep the memory of a kept module
+upgrade ke keeper_one - refused Missing upgrade option
+query ke upgrades - reply 0300000000000000
+# kept_peek, written by hand, takes the memory over and shows it: the record starts with `ratlkept` and the format's
+# number, 1, and behind version one's module area nothing of version two's longer one is left.
+upgrade ke kept_peek - keep
+query ke record - reply 7261746c6b6570740100000000000000
+query ke tail - reply 0000000000000000
+# `flip` changes one bit of a word of the record, and the start function refuses the memory for each word: the
+# mark, the format's number, the stamp, and a length of the module area that is longer than the area.
+update ke flip 0000200000000000 reply -
+upgrade ke keeper_one - keep refused kept: the memory has no record and is not new
+update ke flip 0000200000000000 reply -
+update ke flip 0800200000000000 reply -
+upgrade ke keeper_one - keep refused kept: the memory's record has another format than this module's
+update ke flip 0800200000000000 reply -
+update ke flip 1000200000000000 reply -
+upgrade ke keeper_one - keep refused kept: the memory's statics are not this module's
+update ke flip 1000200000000000 reply -
+update ke flip 1b00200000000000 reply -
+upgrade ke keeper_one - keep refused kept: the memory's record has another format than this module's
+update ke flip 1b00200000000000 reply -
+query ke record - reply 7261746c6b6570740100000000000000
+# With every bit back, the memory is version two's again, with all that the canister had.
+upgrade ke keeper_two - keep
+query ke upgrades - reply 0400000000000000
+query ke get - reply 0e00000000000000
+query ke len - reply c089010000000000
+query ke total - reply 1125c00000000000
+update ke clear - reply 0000000000000000
+update ke fill 1000000000000000 reply 1000000000000000
+query ke total - reply 7800000000000000
+# A memory without a record. kept_peek's own is zeros and has the first size of a kept module's, so the start function
+# takes it for new, and the guard refuses the upgrade. With one bit set in any word where the record goes, or with one
+# page more, the start function refuses it.
+install kp kept_peek -
+upgrade kp keeper_one - keep refused kept: an upgrade to this module has to keep the memory of a kept module
+update kp flip 0800200000000000 reply -
+upgrade kp keeper_one - keep refused kept: the memory has no record and is not new
+update kp flip 0800200000000000 reply -
+update kp flip 1000200000000000 reply -
+upgrade kp keeper_one - keep refused kept: the memory has no record and is not new
+update kp flip 1000200000000000 reply -
+update kp flip 1800200000000000 reply -
+upgrade kp keeper_one - keep refused kept: the memory has no record and is not new
+update kp flip 1800200000000000 reply -
+update kp flip 0000200000000000 reply -
+upgrade kp keeper_one - keep refused kept: the memory has no record and is not new
+update kp flip 0000200000000000 reply -
+upgrade kp keeper_one - keep refused kept: an upgrade to this module has to keep the memory of a kept module
+update kp grow - reply -
+upgrade kp keeper_one - keep refused kept: the memory has no record and is not new
+# The hand-written kept of step 0 has the section and a memory of 18 pages, which the system makes 64 for the new
+# module: zeros where the record goes, so the guard refuses.
+install kh kept -
+upgrade kh keeper_one - keep refused kept: an upgrade to this module has to keep the memory of a kept module
+query kh get - reply 0a00000000000000
+# context stays the last section: all cases share one PocketIC, and this section moves its clock on by more than a
+# day, so a section after it that writes times relative to the runner's start would find them out of date. A new
+# section goes before it.
+# context: the caller and the time (step 8). Without a sender the caller is the anonymous principal, 04; the
+# management canister aaaaa-aa has no bytes; rrkah-fqaaa-aaaaa-aaaaq-cai is 00000000000000010101.
+install cx context -
+query cx caller - reply 04
+query@aaaaa-aa cx caller - reply -
+query@rrkah-fqaaa-aaaaa-aaaaq-cai cx caller - reply 00000000000000010101
+update@rrkah-fqaaa-aaaaa-aaaaq-cai cx caller - reply 00000000000000010101
+# The time is a clock, not 0; it moves with `advance`, and by that much.
+query cx recent - reply 01
+query cx minute - reply 00
+update cx stamp - reply -
+query cx minute - reply 00
+advance 60
+query cx minute - reply 01
+advance 86400
+query cx minute - reply 00
+update cx stamp - reply -
+advance 59
+query cx minute - reply 00
+advance 1
+query cx minute - reply 01

@@ -1,0 +1,350 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the decoder reads of a header is what the specification reads (`read_header`), for every message.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Headers ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], ⊤, cond, eqb, false, inl, inr, length, ltb, refl, true, ℕ, ◌+◌, ◌++◌,
+    ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, length-append, length-drop, take
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.crate.needs use comes_before-returns-then-a-b-goal, comes_before-returns-else-goal, comes_before-loop-i-preserved-goal,
+    impl-Decoder-functions-returns-else-entry-clause-agrees-goal, impl-Decoder-functions-loop-k-preserved-goal,
+    impl-Decoder-type_refs-loop-k-preserved-goal, impl-Decoder-foreign-returns-in_default-clause-means-goal, impl-Decoder-fields-returns-then-fields-left-clause-means-goal,
+    impl-Decoder-foreign-known-50, impl-Decoder-header-returns-then-count-left-clause-means-goal,
+    impl-Decoder-header-returns-then-arguments-left-clause-means-goal, impl-Decoder-header-returns-in_err-first-clause-means-goal,
+    impl-Decoder-header-returns-in_err-first-2-clause-means-goal, impl-Decoder-header-returns-in_err-foreign-clause-means-goal
+from Rattle.candid.specs.Lemmas.Table use drop-get
+from Rattle.candid.specs.Lemmas.Leb use none-or-some
+from Rattle.candid.specs.Lemmas.Numbers use means-err, means-ok
+from Rattle.candid.specs.Lemmas.Reading use carried, entries-done, entries-long, entry-code, header-count-none, header-entry-none, header-none, ids-long,
+    in_order, last_name, methods-none-type, name-read, not-own, order-first, order-next, reads-err, service-none, too-many, types-long, types-step
+from Rattle.candid.specs.Message use Means, Read, and_then, before, functions, read_code, read_entries, read_ids, read_magic, read_members, read_methods, read_text,
+    read_types, read_uleb
+from Rattle.candid.specs use utf8
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from Rattle.candid.types use Entry, Error, Field, Foreign-Type, Func as KindFunc, Future as KindFuture, Service as KindService, «Type»
+
+-- ---- `comes_before`
+
+drop-past-end : (l : List ℕ) (k : ℕ) → length l ≤ k → drop k l ≡ []
+drop-past-end [] zero h = refl
+drop-past-end [] (suc k) h = refl
+drop-past-end (x ∷ xs) zero h = absurd (omega (h))
+drop-past-end (x ∷ xs) (suc k) h = drop-past-end xs k (omega (h))
+
+before-here : (l r : List ℕ) (i a b : ℕ) → get_elem? l i ≡ Some a → get_elem? r i ≡ Some b
+  → before (drop i l) (drop i r) ≡ cond (eqb a b) (before (drop (suc i) l) (drop (suc i) r)) (ltb a b)
+before-here l r i a b h k = rw (drop-get l i a h, drop-get r i b k) refl
+
+pub comes_before-returns-then-a-b {𝓁} : comes_before-returns-then-a-b-goal {𝓁}
+comes_before-returns-then-a-b known =
+    let l = known.args.left.now in
+    let r = known.args.right.now in
+    let i = known.loop-i.i in
+    let a = known.in-Some.field-0.now in
+    let b = known.in-Some-2.field-0.now in
+    let h : get_elem? l i ≡ Some a = grind (known.get.ensures.value, known.in-Some.is) in
+    let k : get_elem? r i ≡ Some b = grind (known.get-2.ensures.value, known.in-Some-2.is) in
+    let ne : eqb a b ≡ false = grind (known.if-a-b.is) in
+    let here = before-here l r i a b h k in
+    sym (known.loop-i.invariant ∙ here ∙ rw ne refl)
+
+pub comes_before-returns-else {𝓁} : comes_before-returns-else-goal {𝓁}
+comes_before-returns-else known =
+    let l = known.args.left.now in
+    let r = known.args.right.now in
+    let i = known.loop-i.i in
+    let below : i < length r = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let k = get_elem?-eq-get_or r 0 below in
+    elim known.not-in-Some.branch [
+      inl way ↦
+        let past : length l ≤ i = elim (dec_lt i (length l)) [
+            Prim.yes lt ↦ absurd (grind (known.get.ensures.value, way.in-None.is, get_elem?-eq-get_or l 0 lt))
+          | Prim.no out ↦ omega (out)
+          ] in
+        sym (known.loop-i.invariant ∙ rw (drop-past-end l i past, drop-get r i _ k) refl)
+    | inr way ↦ absurd (grind (known.get-2.ensures.value, way.in-None-2.is, k))
+    ]
+
+pub comes_before-loop-i-preserved {𝓁} : comes_before-loop-i-preserved-goal {𝓁}
+comes_before-loop-i-preserved known =
+    let l = known.args.left.now in
+    let r = known.args.right.now in
+    let i = known.loop-i.i in
+    let a = known.in-Some.field-0.now in
+    let b = known.in-Some-2.field-0.now in
+    let h : get_elem? l i ≡ Some a = grind (known.get.ensures.value, known.in-Some.is) in
+    let k : get_elem? r i ≡ Some b = grind (known.get-2.ensures.value, known.in-Some-2.is) in
+    let same : eqb a b ≡ true = grind (known.if-a-b.is) in
+    let next : known.i.result ≡ suc i = omega (known.i.is) in
+    rw next (known.loop-i.invariant ∙ before-here l r i a b h k ∙ rw same refl)
+
+-- ---- `functions`
+
+abbrev Function : Option Entry → Bool
+Function (Some (Entry.Foreign KindFunc)) = true
+Function _ = false
+
+get-past : (l : List Entry) (k : ℕ) → length l ≤ k → get_elem? l k ≡ None
+get-past [] zero h = refl
+get-past [] (suc k) h = refl
+get-past (x ∷ xs) zero h = absurd (omega (h))
+get-past (x ∷ xs) (suc k) h = get-past xs k (omega (h))
+
+functions-more : (entries : List Entry) (index : ℕ) (rest : List ℕ) → Function (get_elem? entries index) ≡ true
+  → functions entries (index ∷ rest) ≡ functions entries rest
+functions-more entries index rest h = go (get_elem? entries index) h
+  where
+    go : (o : Option Entry) → Function o ≡ true → elim o [
+        None ↦ false
+      | Some e ↦ elim e [
+            Entry.Foreign kind ↦ elim kind [ KindFunc ↦ functions entries rest | _ ↦ false ]
+          | _ ↦ false
+          ]
+      ] ≡ functions entries rest
+    go (Some (Entry.Foreign KindFunc)) h = refl
+    go (Some (Entry.Foreign KindService)) h = absurd (cc h)
+    go (Some (Entry.Foreign KindFuture)) h = absurd (cc h)
+    go (Some (Entry.Opt t)) h = absurd (cc h)
+    go (Some (Entry.Vec t)) h = absurd (cc h)
+    go (Some (Entry.Record f c)) h = absurd (cc h)
+    go (Some (Entry.Variant f c)) h = absurd (cc h)
+    go None h = absurd (cc h)
+
+functions-none : (entries : List Entry) (index : ℕ) (rest : List ℕ) → Function (get_elem? entries index) ≡ false
+  → functions entries (index ∷ rest) ≡ false
+functions-none entries index rest h = go (get_elem? entries index) h
+  where
+    go : (o : Option Entry) → Function o ≡ false → elim o [
+        None ↦ false
+      | Some e ↦ elim e [
+            Entry.Foreign kind ↦ elim kind [ KindFunc ↦ functions entries rest | _ ↦ false ]
+          | _ ↦ false
+          ]
+      ] ≡ false
+    go (Some (Entry.Foreign KindFunc)) h = absurd (cc h)
+    go (Some (Entry.Foreign KindService)) h = refl
+    go (Some (Entry.Foreign KindFuture)) h = refl
+    go (Some (Entry.Opt t)) h = refl
+    go (Some (Entry.Vec t)) h = refl
+    go (Some (Entry.Record f c)) h = refl
+    go (Some (Entry.Variant f c)) h = refl
+    go None h = refl
+
+pub impl-Decoder-functions-loop-k-preserved {𝓁} : impl-Decoder-functions-loop-k-preserved-goal {𝓁}
+impl-Decoder-functions-loop-k-preserved known =
+    let entries = known.args.self.now.wire.entries in
+    let methods = known.args.methods.now in
+    let kk : known.k.result ≡ suc known.loop-k.k = omega (known.k.is) in
+    elim known.match-get.branch [
+      inr w ↦ absurd (grind (w.entry-is, known.in-Some-entry.is))
+    | inl w ↦
+        let x = w.in-Some.field-0.now in
+        let at : get_elem? methods known.loop-k.k ≡ Some x = grind (known.get.ensures.value, w.in-Some.is) in
+        let good : Function (get_elem? entries x) ≡ true = (
+            let e : get_elem? entries x ≡ Some (Entry.Foreign KindFunc) = grind (w.entry-is, w.get-entry.ensures.value, w.deref.ensures.value,
+                known.in-Some-entry.is, known.in-Foreign.is, known.in-Func.is) in
+            rw e refl) in
+        rw kk (known.loop-k.invariant ∙ ap (functions entries) (drop-get methods known.loop-k.k x at) ∙ functions-more entries x _ good)
+    ]
+
+pub impl-Decoder-functions-returns-else-entry-clause-agrees {𝓁} : impl-Decoder-functions-returns-else-entry-clause-agrees-goal {𝓁}
+impl-Decoder-functions-returns-else-entry-clause-agrees known = 
+    let entries = known.args.self.now.wire.entries in
+    let methods = known.args.methods.now in
+    let below : known.loop-k.k < length methods = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let k = get_elem?-eq-get_or methods 0 below in
+    elim known.match-get.branch [
+      inr w ↦ absurd (grind (known.get.ensures.value, w.in-None.is, k))
+    | inl w ↦
+        let x = w.in-Some.field-0.now in
+        let at : get_elem? methods known.loop-k.k ≡ Some x = grind (known.get.ensures.value, w.in-Some.is) in
+        let bad : Function (get_elem? entries x) ≡ false = elim known.not-in-Some.branch [
+            inl v ↦ let e : get_elem? entries x ≡ None = elim (dec_lt x (length entries)) [
+                Prim.yes lt ↦ absurd (grind (w.entry-is, w.get-entry.ensures.value, w.deref.ensures.value, v.in-None-entry.is,
+                  get_elem?-eq-get_or entries (Entry.Foreign KindFunc) lt))
+              | Prim.no out ↦ get-past entries x (omega (out))
+              ] in rw e refl
+          | inr (inl v) ↦
+              let e : get_elem? entries x ≡ Some v.in-Some-entry.field-0.now = grind (w.entry-is, w.get-entry.ensures.value, w.deref.ensures.value,
+                  v.in-Some-entry.is) in
+              rw e (elim v.in_default.is [
+                inl k ↦ rw k.is refl
+              | inr (inl k) ↦ rw k.is refl
+              | inr (inr (inl k)) ↦ rw k.is refl
+              | inr (inr (inr k)) ↦ rw k.is refl
+              ])
+          | inr (inr v) ↦
+              let e : get_elem? entries x ≡ Some (Entry.Foreign v.in-Foreign.field-0) = grind (w.entry-is, w.get-entry.ensures.value, w.deref.ensures.value,
+                  v.in-Some-entry.is, v.in-Foreign.is) in
+              rw e (elim v.in_default-entry.is [ inl k ↦ rw k.is refl | inr k ↦ rw k.is refl ])
+          ] in
+        let none = known.loop-k.invariant ∙ ap (functions entries) (drop-get methods known.loop-k.k x at) ∙ functions-none entries x _ bad in
+        rw none refl
+    ]
+
+-- ---- `type_refs` and `fields`
+
+pub impl-Decoder-type_refs-loop-k-preserved {𝓁} : impl-Decoder-type_refs-loop-k-preserved-goal {𝓁}
+impl-Decoder-type_refs-loop-k-preserved known =
+    let L = known.loop-k in
+    let n = known.in_ok-types.field-0 in
+    let count = known.args.count in
+    let i = L.invariant.3 in
+    let t = known.in_ok-type_ref.field-0 in
+    let left : n - L.k ≡ suc (n - known.k.result) = omega (known.k.is, known.loop-k-test.is) in
+    let e = means-ok known.type_ref.result t _ _ known.type_ref.ensures.means known.in_ok-type_ref.is in
+    (omega (known.k.is, known.loop-k-test.is), grind (known.type_ref.ensures.keeps, L.invariant.1),
+     λ h. known.type_ref.ensures.within (L.invariant.2 h),
+     (i.0, i.1 ++ (t ∷ []), i.2, types-step _ count (n - known.k.result) i.1 (drop L.self.at L.self.input) (drop known.borrow-type_ref.new.at known.borrow-type_ref.new.input) t (rw left at (i.3)) e,
+      omega (length-append i.1 (t ∷ []), i.4, known.k.is)))
+
+pub impl-Decoder-fields-returns-then-fields-left-clause-means {𝓁} : impl-Decoder-fields-returns-then-fields-left-clause-means-goal {𝓁}
+impl-Decoder-fields-returns-then-fields-left-clause-means known make =
+    let n = known.in_ok-fields.field-0 in
+    let r = means-ok known.size-fields.result n _ _ known.size-fields.ensures.means known.in_ok-fields.is in
+    let c = drop known.borrow-size.new.at known.borrow-size.new.input in
+    let few : length c < n = omega (known.if-fields-left.is, known.left.ensures.value, length-drop known.borrow-size.new.at known.borrow-size.new.input) in
+    let none = too-many (read_ids known.args.count 0 n c) n (length c) (ids-long known.args.count 0 n c) few in
+    (refl, inl (rw (r, none) refl))
+
+-- ---- `foreign`
+
+-- The name of the method at the loop's place.
+foreign-name {𝓁} : (known : impl-Decoder-foreign-known-50 {𝓁})
+  → (name : List ℕ) × (read_text (drop known.loop-k.self.at known.loop-k.self.input) ≡ Some (name, drop known.borrow-take.new.at known.borrow-take.new.input))
+    × (in_order (last_name known.loop-k.k (take known.loop-k.last_length (drop known.loop-k.last known.loop-k.self.input))) name ≡ true)
+foreign-name known =
+    let L = known.loop-k in
+    let B = known.borrow-size-then-opcode-eq-2.new in
+    let T = known.borrow-take.new in
+    let size = known.in_ok-length.field-0 in
+    let u = means-ok known.size-length.result size _ _ known.size-length.ensures.means known.in_ok-length.is in
+    let bk = known.size-length.ensures.keeps in
+    let taken = known.take-start.ensures.taken known.in_ok-start.field-0 known.in_ok-start.is in
+    let room = known.take-start.ensures.room in
+    let input : T.input ≡ L.self.input = taken.2 ∙ bk.0 in
+    let got : known.part.result ≡ Some known.in_ok-name.field-0 = elim (none-or-some known.part.result) [
+        inl none ↦ absurd (grind (none, known.ok_or-name.ensures.value, known.in_ok-name.is))
+      | inr some ↦ grind (some.1, known.ok_or-name.ensures.value, known.in_ok-name.is)
+      ] in
+    let whole : known.as_slice.result.now ≡ B.input = known.as_slice.ensures.value ∙ taken.2 in
+    let name : known.in_ok-name.field-0.now ≡ take size (drop B.at B.input) =
+      rw (whole, taken.0) at (known.part.ensures.parts known.in_ok-name.field-0 got) in
+    let room : B.at + size ≤ length B.input = rw (whole, taken.0) at (known.part.ensures.inside known.in_ok-name.field-0 got) in
+    let ok : utf8 (take size (drop B.at B.input)) ≡ true = ap utf8 (sym name) ∙ sym known.is_utf8.ensures.value ∙ known.if-not-is_utf8.is in
+    (known.in_ok-name.field-0.now,
+     (let r = name-read (drop L.self.at L.self.input) B.input B.at size u room ok in rw (name, taken.1, taken.2) r),
+     elim known.if-k-gt0.branch [
+       inr w ↦ order-first L.k _ known.in_ok-name.field-0.now w.if-k-gt0.is
+     | inl w ↦
+         let got2 : w.part-then-k-gt0.result ≡ Some w.in_ok-before.field-0 = elim (none-or-some w.part-then-k-gt0.result) [
+             inl none ↦ absurd (grind (none, w.ok_or-before.ensures.value, w.in_ok-before.is))
+           | inr some ↦ grind (some.1, w.ok_or-before.ensures.value, w.in_ok-before.is)
+           ] in
+         let whole2 : w.as_slice-then-k-gt0.result.now ≡ L.self.input = w.as_slice-then-k-gt0.ensures.value ∙ taken.2 ∙ bk.0 in
+         let before-is : w.in_ok-before.field-0.now ≡ take L.last_length (drop L.last L.self.input) =
+           rw whole2 at (w.part-then-k-gt0.ensures.parts w.in_ok-before.field-0 got2) in
+         order-next L.k _ known.in_ok-name.field-0.now true w.if-k-gt0.is
+           (rw (sym before-is) (sym w.comes_before.ensures.value ∙ w.if-not-comes_before.is))
+     ])
+
+pub impl-Decoder-foreign-returns-in_default-clause-means {𝓁} : impl-Decoder-foreign-returns-in_default-clause-means-goal {𝓁}
+impl-Decoder-foreign-returns-in_default-clause-means known next own =
+    let L = known.loop-k in
+    let i = L.invariant.4 in
+    let count = known.args.count in
+    let size = known.in_ok-size-2.field-0 in
+    let name = foreign-name known in
+    let T = known.borrow-take.new in
+    let left : size - L.k ≡ suc (size - suc L.k) = omega (known.loop-k-test.is) in
+    let last = last_name L.k (take L.last_length (drop L.last L.self.input)) in
+    let e = means-ok known.type_ref.result known.in_ok-type_ref.field-0 _ _ known.type_ref.ensures.means known.in_ok-type_ref.is in
+    let none = methods-none-type (read_methods count None size i.0) count (size - suc L.k) last i.1 name.0 (drop L.self.at L.self.input) (drop T.at T.input)
+      (rw left at (i.3)) name.1 (inr (known.in_ok-type_ref.field-0, drop known.borrow-type_ref.new.at known.borrow-type_ref.new.input, e, λ index h. grind (known.in_default-type_ref.is, h))) in
+    let at-service : known.args.opcode ≡ negsuc 22 = known.if-opcode-eq-else-opcode-eq.is in
+    (refl, inl (rw at-service (service-none count next size (drop known.args.self.old.at known.args.self.old.input) i.0 i.2 none)))
+
+-- ---- `header`
+
+functions-good : (entries : List Entry) (methods : List ℕ)
+  → ◌≡◌ {A = Result ⊤ Error} (cond (functions entries methods) (Ok _) (Err Error.BadType)) (Ok _) → functions entries methods ≡ true
+functions-good entries methods h = elim (bool-cases (functions entries methods)) [ inl t ↦ t | inr f ↦ absurd (cc (rw f at h)) ]
+
+pub impl-Decoder-header-returns-then-count-left-clause-means {𝓁} : impl-Decoder-header-returns-then-count-left-clause-means-goal {𝓁}
+impl-Decoder-header-returns-then-count-left-clause-means known he hf ha =
+    let i = known.loop-i.invariant in
+    let S = known.loop-i.self in
+    let D = known.borrow-size.new in
+    let n = known.in_ok-count.field-0 in
+    let c = drop D.at D.input in
+    let end : known.loop-i.i ≡ 4 = omega (i.0, known.loop-i-test.is) in
+    let magic : read_magic (drop known.args.self.old.at known.args.self.old.input) ≡ Some (drop S.at S.input) = i.6 ∙ rw end refl in
+    let u = means-ok known.size-count.result n _ _ known.size-count.ensures.means known.in_ok-count.is in
+    let few : length c < n = omega (known.if-count-left.is, known.left.ensures.value, length-drop D.at D.input) in
+    (refl, inl (header-none (drop known.args.self.old.at known.args.self.old.input) (drop S.at S.input) c n magic u (too-many (read_entries n 0 n c) n (length c) (entries-long n 0 n c) few)))
+
+pub impl-Decoder-header-returns-then-arguments-left-clause-means {𝓁} : impl-Decoder-header-returns-then-arguments-left-clause-means-goal {𝓁}
+impl-Decoder-header-returns-then-arguments-left-clause-means known he hf ha =
+    let L = known.loop-k in
+    let j = L.invariant.0.4 he hf ha in
+    let D = known.borrow-size-2.new in
+    let n = known.in_ok-count.field-0 in
+    let k = known.in_ok-arguments.field-0 in
+    let c = drop D.at D.input in
+    let v = means-ok known.size-arguments.result k _ _ known.size-arguments.ensures.means known.in_ok-arguments.is in
+    let good : functions L.self.wire.entries L.methods ≡ true = functions-good L.self.wire.entries L.methods (grind (known.functions.ensures.agrees, known.in_ok-functions.is, known.as_slice.ensures.value)) in
+    let table = entries-done _ n L.k n L.self.wire.entries L.self.wire.fields L.methods _ known.loop-k-test.is j.4 in
+    let few : length c < k = omega (known.if-arguments-left.is, known.left-2.ensures.value, length-drop D.at D.input) in
+    (refl, inl (header-count-none (drop known.args.self.old.at known.args.self.old.input) j.0 j.1 n k L.self.wire L.methods (drop L.self.at L.self.input) c j.2 j.3 table good v (too-many (read_types n k c) k (length c) (types-long n k c) few)))
+
+pub impl-Decoder-header-returns-in_err-first-clause-means {𝓁} : impl-Decoder-header-returns-in_err-first-clause-means-goal {𝓁}
+impl-Decoder-header-returns-in_err-first-clause-means known he hf ha =
+    let L = known.loop-k in
+    let j = L.invariant.0.4 he hf ha in
+    let n = known.in_ok-count.field-0 in
+    let B = known.borrow-signed.new in
+    let s = drop B.at B.input in
+    let code = means-ok known.signed-opcode.result known.in_ok-opcode.field-0 _ _ known.signed-opcode.ensures.means known.in_ok-opcode.is in
+    let fl : length B.wire.fields ≡ length L.self.wire.fields = ap (λ w. length w.fields) known.signed-opcode.ensures.keeps.1 in
+    let e = reads-err known.fields-first.result known.in_err-first.field-0 _ _ _ (known.fields-first.ensures.means (λ first c. Entry.Record first c)) known.in_err-first.is in
+    carried known.in_err-first.field-0 (read_members (λ first c. Entry.Record first c) n (length B.wire.fields) s) _
+      (λ none. header-entry-none (drop known.args.self.old.at known.args.self.old.input) j.0 j.1 (drop L.self.at L.self.input) n L.k L.self.wire.entries L.self.wire.fields L.methods j.2 j.3 j.4 known.loop-k-test.is
+        (entry-code n (length L.self.wire.fields) (drop L.self.at L.self.input) s known.in_ok-opcode.field-0 code ∙ rw (known.if-opcode-eq-else-opcode-eq-2.is, sym fl) none)) e
+
+pub impl-Decoder-header-returns-in_err-first-2-clause-means {𝓁} : impl-Decoder-header-returns-in_err-first-2-clause-means-goal {𝓁}
+impl-Decoder-header-returns-in_err-first-2-clause-means known he hf ha =
+    let L = known.loop-k in
+    let j = L.invariant.0.4 he hf ha in
+    let n = known.in_ok-count.field-0 in
+    let B = known.borrow-signed.new in
+    let s = drop B.at B.input in
+    let code = means-ok known.signed-opcode.result known.in_ok-opcode.field-0 _ _ known.signed-opcode.ensures.means known.in_ok-opcode.is in
+    let fl : length B.wire.fields ≡ length L.self.wire.fields = ap (λ w. length w.fields) known.signed-opcode.ensures.keeps.1 in
+    let e = reads-err known.fields-first-then-opcode-eq.result known.in_err-first-2.field-0 _ _ _ (known.fields-first-then-opcode-eq.ensures.means (λ first c. Entry.Variant first c)) known.in_err-first-2.is in
+    carried known.in_err-first-2.field-0 (read_members (λ first c. Entry.Variant first c) n (length B.wire.fields) s) _
+      (λ none. header-entry-none (drop known.args.self.old.at known.args.self.old.input) j.0 j.1 (drop L.self.at L.self.input) n L.k L.self.wire.entries L.self.wire.fields L.methods j.2 j.3 j.4 known.loop-k-test.is
+        (entry-code n (length L.self.wire.fields) (drop L.self.at L.self.input) s known.in_ok-opcode.field-0 code ∙ rw (known.if-opcode-eq-else-opcode-eq-3.is, sym fl) none)) e
+
+pub impl-Decoder-header-returns-in_err-foreign-clause-means {𝓁} : impl-Decoder-header-returns-in_err-foreign-clause-means-goal {𝓁}
+impl-Decoder-header-returns-in_err-foreign-clause-means known he hf ha =
+    let L = known.loop-k in
+    let j = L.invariant.0.4 he hf ha in
+    let n = known.in_ok-count.field-0 in
+    let next = length L.self.wire.fields in
+    let z = known.in_ok-opcode.field-0 in
+    let B = known.borrow-signed.new in
+    let s = drop B.at B.input in
+    let code = means-ok known.signed-opcode.result z _ _ known.signed-opcode.ensures.means known.in_ok-opcode.is in
+    let own = not-own z known.if-opcode-eq.is known.if-opcode-eq-else-opcode-eq.is known.if-opcode-eq-else-opcode-eq-2.is
+        known.if-opcode-eq-else-opcode-eq-3.is in
+    let e = reads-err known.foreign.result known.in_err-foreign.field-0 _ _ _ (known.foreign.ensures.means next own) known.in_err-foreign.is in
+    carried known.in_err-foreign.field-0 (read_code z n next s) _
+      (λ none. header-entry-none (drop known.args.self.old.at known.args.self.old.input) j.0 j.1 (drop L.self.at L.self.input) n L.k L.self.wire.entries L.self.wire.fields L.methods j.2 j.3 j.4 known.loop-k-test.is
+        (entry-code n next (drop L.self.at L.self.input) s z code ∙ none)) e

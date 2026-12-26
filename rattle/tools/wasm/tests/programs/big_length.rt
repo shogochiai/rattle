@@ -1,0 +1,17 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// The length of `[(); 1 << 63]` seen as a slice is a `ConstValue` of 2^63, a number above `i64::MAX`. Its bits
+// are the length: `s[(1 << 63) - 1]` passes the bounds check only if the length is at least 2^63.
+
+const HUGE: usize = 1 << 63;
+
+fn at(s: &[()], i: usize) -> u8 {
+    let _unit = s[i];
+    8
+}
+
+fn main() -> u8 {
+    let xs = [(); HUGE];
+    at(&xs, HUGE - 1)
+}

@@ -1,0 +1,373 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister that takes Candid calls and replies in Candid, with `candid.rt`. Its interface:
+//!
+//! ```candid
+//! service : {
+//!   greet : (text) -> (text) query;
+//!   add : (nat, nat) -> (nat) query;
+//!   sum : (vec int) -> (int) query;
+//!   reverse : (blob) -> (blob) query;
+//!   profile : (record { name : text; age : nat8; email : opt text; tags : vec text })
+//!     -> (variant { ok : record { greeting : text; tag_count : nat32; contact : bool }; err : text }) query;
+//!   mirror : (Everything) -> (Everything) query;
+//!   endless : (Endless) -> (bool) query;
+//!   bump : (nat64) -> (nat64);
+//!   count : () -> (nat64) query;
+//!   who : (opt principal) -> (opt principal) query;
+//! }
+//! ```
+//!
+//! where `Everything` is `record { a : int8; b : int16; c : int32; d : int64; e : nat16; f : nat32; g : null;
+//! h : record { nat8; text }; i : variant { x : null; y : int }; j : opt opt bool; k : reserved }`, which `mirror`
+//! decodes and encodes again, and `Endless` is `opt Endless`, an option that never ends: `endless` says whether its
+//! argument is other than `null`. Reading a value that isn't optional as an `Endless` fails, as Candid's tests ask.
+//!
+//! A message that isn't Candid of these types is rejected with the decoder's error, and so is a sum that doesn't
+//! fit in 64 bits.
+
+use alloc::vec::Vec;
+use candid::{Decoder, Type, Types, Values, field, position};
+use core::sync::atomic::{AtomicU64, Ordering};
+use heap::Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// The argument's bytes.
+fn collected() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let size = ic0::argument_size();
+    let mut chunk = [0u8; 64];
+    let mut start = 0;
+    while start < size {
+        let count = ic0::argument_part(start, &mut chunk);
+        let mut i = 0;
+        while i < count {
+            if let Some(byte) = chunk.get(i) {
+                bytes.push(*byte);
+            }
+            i += 1;
+        }
+        start += count;
+    }
+    bytes
+}
+
+/// Decodes the argument as values of `expected`, or rejects the call and gives `None`.
+fn read(types: &Types, expected: &[Type], values: &mut Values) -> Option<Vec<usize>> {
+    let mut decoder = match Decoder::new(collected()) {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            ic0::reject(error.text());
+            return None;
+        }
+    };
+    match decoder.arguments(types, expected, values) {
+        Ok(nodes) => Some(nodes),
+        Err(error) => {
+            ic0::reject(error.text());
+            None
+        }
+    }
+}
+
+/// Replies with these values, or rejects the call if they can't be encoded.
+fn send(types: &Types, arguments: &[Type], values: &Values, nodes: &[usize]) {
+    match candid::encode(types, arguments, values, nodes) {
+        Ok(bytes) => ic0::reply(bytes.as_slice()),
+        Err(error) => ic0::reject(error.text()),
+    }
+}
+
+fn node(nodes: &[usize], index: usize) -> usize {
+    match nodes.get(index) {
+        Some(node) => *node,
+        None => usize::MAX,
+    }
+}
+
+fn push_all(out: &mut Vec<u8>, bytes: &[u8]) {
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(byte) = bytes.get(i) {
+            out.push(*byte);
+        }
+        i += 1;
+    }
+}
+
+#[unsafe(export_name = "canister_query_greet")]
+pub extern "C" fn greet() {
+    let types = Types::new();
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[Type::Text], &mut values) else {
+        return;
+    };
+    let mut text = Vec::new();
+    push_all(&mut text, b"Hello, ");
+    if let Some(name) = values.as_bytes(node(nodes.as_slice(), 0)) {
+        push_all(&mut text, name);
+    }
+    push_all(&mut text, b"!");
+    let reply = values.text(text.as_slice());
+    send(&types, &[Type::Text], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_add")]
+pub extern "C" fn add() {
+    let types = Types::new();
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[Type::Nat, Type::Nat], &mut values) else {
+        return;
+    };
+    let left = values.as_nat(node(nodes.as_slice(), 0)).unwrap_or(0);
+    let right = values.as_nat(node(nodes.as_slice(), 1)).unwrap_or(0);
+    if left > u64::MAX - right {
+        ic0::reject(b"add: the sum doesn't fit in 64 bits");
+        return;
+    }
+    let reply = values.nat(left + right);
+    send(&types, &[Type::Nat], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_sum")]
+pub extern "C" fn sum() {
+    let mut types = Types::new();
+    let ints = types.vec(Type::Int);
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[ints], &mut values) else {
+        return;
+    };
+    let list = node(nodes.as_slice(), 0);
+    let count = values.count(list).unwrap_or(0);
+    let mut total: i64 = 0;
+    let mut k = 0;
+    while k < count {
+        let item = values.item(list, k).and_then(|item| values.as_int(item)).unwrap_or(0);
+        let over = (item > 0 && total > i64::MAX - item) || (item < 0 && total < i64::MIN - item);
+        if over {
+            ic0::reject(b"sum: the sum doesn't fit in 64 bits");
+            return;
+        }
+        total += item;
+        k += 1;
+    }
+    let reply = values.int(total);
+    send(&types, &[Type::Int], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_reverse")]
+pub extern "C" fn reverse() {
+    let mut types = Types::new();
+    let blob = types.blob();
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[blob], &mut values) else {
+        return;
+    };
+    // The decoder gives a blob for a `vec nat8`, and for an empty `vec` of any type.
+    let Some(bytes) = values.as_bytes(node(nodes.as_slice(), 0)) else {
+        return ic0::reject(b"reverse: not a blob");
+    };
+    let mut reversed = Vec::new();
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if let Some(byte) = bytes.get(i) {
+            reversed.push(*byte);
+        }
+    }
+    let reply = values.blob(reversed.as_slice());
+    send(&types, &[blob], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_profile")]
+pub extern "C" fn profile() {
+    let mut types = Types::new();
+    let maybe_text = types.opt(Type::Text);
+    let texts = types.vec(Type::Text);
+    let person = types.record(&[
+        field(b"name", Type::Text),
+        field(b"age", Type::Nat8),
+        field(b"email", maybe_text),
+        field(b"tags", texts),
+    ]);
+    let summary = types.record(&[
+        field(b"greeting", Type::Text),
+        field(b"tag_count", Type::Nat32),
+        field(b"contact", Type::Bool),
+    ]);
+    let outcome = types.variant(&[field(b"ok", summary), field(b"err", Type::Text)]);
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[person], &mut values) else {
+        return;
+    };
+    let argument = node(nodes.as_slice(), 0);
+    let age = values.field(&types, person, argument, b"age").and_then(|age| values.as_nat(age)).unwrap_or(0);
+    let reply = if age < 18 {
+        let text = values.text(b"too young");
+        let case = types.case(outcome, b"err").unwrap_or(0);
+        values.variant(case, text)
+    } else {
+        let mut greeting = Vec::new();
+        push_all(&mut greeting, b"Welcome, ");
+        if let Some(name) = values.field(&types, person, argument, b"name").and_then(|name| values.as_bytes(name)) {
+            push_all(&mut greeting, name);
+        }
+        let tags = values.field(&types, person, argument, b"tags").and_then(|tags| values.count(tags)).unwrap_or(0);
+        let contact = match values.field(&types, person, argument, b"email").and_then(|email| values.as_opt(email)) {
+            Some(Some(_)) => true,
+            _ => false,
+        };
+        let greeting = values.text(greeting.as_slice());
+        let tag_count = values.nat(tags as u64);
+        let contact = values.boolean(contact);
+        let named: [(&[u8], usize); 3] = [(b"greeting", greeting), (b"tag_count", tag_count), (b"contact", contact)];
+        let record = match values.record_named(&types, summary, &named) {
+            Ok(record) => record,
+            Err(error) => {
+                ic0::reject(error.text());
+                return;
+            }
+        };
+        let case = types.case(outcome, b"ok").unwrap_or(0);
+        values.variant(case, record)
+    };
+    send(&types, &[outcome], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_mirror")]
+pub extern "C" fn mirror() {
+    let mut types = Types::new();
+    let pair = types.record(&[position(0, Type::Nat8), position(1, Type::Text)]);
+    let choice = types.variant(&[field(b"x", Type::Null), field(b"y", Type::Int)]);
+    let maybe = types.opt(Type::Bool);
+    let maybe_maybe = types.opt(maybe);
+    let everything = types.record(&[
+        field(b"a", Type::Int8),
+        field(b"b", Type::Int16),
+        field(b"c", Type::Int32),
+        field(b"d", Type::Int64),
+        field(b"e", Type::Nat16),
+        field(b"f", Type::Nat32),
+        field(b"g", Type::Null),
+        field(b"h", pair),
+        field(b"i", choice),
+        field(b"j", maybe_maybe),
+        field(b"k", Type::Reserved),
+    ]);
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[everything], &mut values) else {
+        return;
+    };
+    send(&types, &[everything], &values, nodes.as_slice());
+}
+
+#[unsafe(export_name = "canister_query_endless")]
+pub extern "C" fn endless() {
+    let mut types = Types::new();
+    // The first entry of the table, an `opt` of itself.
+    let endless = types.opt(Type::At(0));
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[endless], &mut values) else {
+        return;
+    };
+    let present = match values.as_opt(node(nodes.as_slice(), 0)) {
+        Some(Some(_)) => true,
+        _ => false,
+    };
+    let reply = values.boolean(present);
+    send(&types, &[Type::Bool], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_who")]
+pub extern "C" fn who() {
+    let mut types = Types::new();
+    let maybe = types.opt(Type::Principal);
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[maybe], &mut values) else {
+        return;
+    };
+    send(&types, &[maybe], &values, nodes.as_slice());
+}
+
+#[unsafe(export_name = "canister_update_bump")]
+pub extern "C" fn bump() {
+    let types = Types::new();
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[Type::Nat64], &mut values) else {
+        return;
+    };
+    let step = values.as_nat(node(nodes.as_slice(), 0)).unwrap_or(0);
+    let count = COUNT.load(Ordering::SeqCst).wrapping_add(step);
+    COUNT.store(count, Ordering::SeqCst);
+    let reply = values.nat(count);
+    send(&types, &[Type::Nat64], &values, &[reply]);
+}
+
+#[unsafe(export_name = "canister_query_count")]
+pub extern "C" fn count() {
+    let types = Types::new();
+    let mut values = Values::new();
+    let Some(_) = read(&types, &[], &mut values) else {
+        return;
+    };
+    let reply = values.nat(COUNT.load(Ordering::SeqCst));
+    send(&types, &[Type::Nat64], &values, &[reply]);
+}
+
+/// A record of 1 and 2.
+fn two(values: &mut Values) -> usize {
+    let first = values.nat(1);
+    let second = values.nat(2);
+    values.record(&[first, second])
+}
+
+/// The encoder's refusals: the argument, a `nat8`, picks a value and a type, and the reply is that value encoded, or
+/// the encoder's error. Some are refused and some, at the edge, are not.
+#[unsafe(export_name = "canister_query_encode")]
+pub extern "C" fn encode_case() {
+    let mut types = Types::new();
+    let mut values = Values::new();
+    let Some(nodes) = read(&types, &[Type::Nat8], &mut values) else {
+        return;
+    };
+    let pick = values.as_nat(node(nodes.as_slice(), 0)).unwrap_or(u64::MAX);
+    let principal = [7u8; 30];
+    let (ty, value) = match pick {
+        // Texts: a lone 0xff, a surrogate (0xed 0xa0 0x80), an overlong slash (0xc0 0xaf), and a valid one.
+        0 => (Type::Text, values.text(&[0xff])),
+        1 => (Type::Text, values.text(&[0xed, 0xa0, 0x80])),
+        2 => (Type::Text, values.text(&[0xc0, 0xaf])),
+        3 => (Type::Text, values.text(&[0xe2, 0x9c, 0x93])),
+        // Principals of 30 bytes and of 29.
+        4 => (Type::Principal, values.principal(&principal)),
+        5 => (Type::Principal, values.principal(principal.split_at(29).0)),
+        // Numbers just past their range, and at its edge.
+        6 => (Type::Nat8, values.nat(256)),
+        7 => (Type::Nat8, values.nat(255)),
+        8 => (Type::Nat32, values.nat(1 << 32)),
+        9 => (Type::Int8, values.int(128)),
+        10 => (Type::Int8, values.int(-129)),
+        11 => (Type::Int8, values.int(-128)),
+        12 => (Type::Int32, values.int(1 << 31)),
+        // Records with one id twice, by position and by two names of one hash, and one with two ids.
+        13 => {
+            let ty = types.record(&[position(0, Type::Nat8), position(0, Type::Nat8)]);
+            (ty, two(&mut values))
+        }
+        14 => {
+            let ty = types.record(&[field(b"name_save_send", Type::Nat8), field(b"name_left_tag", Type::Nat8)]);
+            (ty, two(&mut values))
+        }
+        15 => {
+            let ty = types.record(&[position(1, Type::Nat8), position(0, Type::Nat8)]);
+            (ty, two(&mut values))
+        }
+        _ => return ic0::reject(b"encode: no such case"),
+    };
+    send(&types, &[ty], &values, &[value]);
+}

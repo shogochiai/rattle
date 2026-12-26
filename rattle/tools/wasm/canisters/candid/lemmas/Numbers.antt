@@ -1,0 +1,359 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Numbers of any length, byte by byte: what `read_uleb` and `read_sleb` give, from the bits so far and the bytes left.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, ltb, refl, true, ℕ, ◌%◌, ◌*◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, modulo, negsuc, pos, ℤ
+from native.Bool use leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use add-mul-div_left, add-mul-mod_self_left, div-eq_of_lt, mod-eq_of_lt, mul-add, mul-add-div, mul-add-mod_self_left, mul-le-mul_left,
+    mul_assoc, mul_comm, pow-add
+from std.Path use ap, sym, ◌∙◌
+from Rattle.candid.specs use fits64
+from Rattle.candid.types use Error
+from Rattle.core.specs.Numbers.Int use signed
+from native.List use drop, drop-drop, get_elem?, length-drop, take
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤, bit_and, bit_or, leb, ◌≢◌
+from Rattle.candid.specs.Lemmas.Leb use below-next, bit128, low7, or-add, or-byte
+from Rattle.candid.specs.Lemmas.Header use some-inj
+from Rattle.candid.specs.Message use Means, Read, and_then, read_bytes, limit, of_le, soft, read_byte, read_sleb, read_uleb, shifted
+from Rattle.candid.specs.Lemmas.Sleb use at-63, cast-back, last-neg, last-pos, small, value-or
+
+drop-get : {A : Type 0} (l : List A) (k : ℕ) (x : A) → get_elem? l k ≡ Some x → drop k l ≡ x ∷ drop (suc k) l
+drop-get [] k x h = absurd (cc h)
+drop-get (y ∷ ys) zero x h = ap (λ v. v ∷ ys) (some-inj y x h)
+drop-get (y ∷ ys) (suc k) x h = drop-get ys k x h
+
+-- The bytes after what was read.
+abbrev pub rest_of : {A : Type 0} → Read A → Option (List ℕ)
+rest_of None = None
+rest_of (Some r) = Some r.1
+
+-- The number whose low `s` bits are `v` and whose others are `z`.
+abbrev pub joined : (v s : ℕ) → ℤ → ℤ
+joined v s (pos n) = pos (v + 2 ^ s * n)
+joined v s (negsuc n) = negsuc (2 ^ s * n + (2 ^ s - 1 - v))
+
+pub read_byte-cons : (l t : List ℕ) (b : ℕ) → read_byte l ≡ Some (b, t) → l ≡ b ∷ t
+read_byte-cons [] t b h = absurd (cc h)
+read_byte-cons (x ∷ xs) t b h =
+    ap (λ o. elim o [ None ↦ x ∷ xs | Some r ↦ r.0 ∷ r.1 ]) h
+
+pub read_byte-none : (l : List ℕ) → read_byte l ≡ None → l ≡ []
+read_byte-none [] h = refl
+read_byte-none (x ∷ xs) h = absurd (cc h)
+
+-- Seven bits more: `v` is `s` bits, and `v2` is `s + 7`.
+seven : (v s v2 b n : ℕ) → v2 ≡ v + b % 128 * 2 ^ s → v + 2 ^ s * (b % 128 + 128 * n) ≡ v2 + 2 ^ (s + 7) * n
+seven v s v2 b n e =
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    rw (e, next) grind
+
+pub uleb-last : (old : Read ℕ) (l t : List ℕ) (v s b : ℕ) → old ≡ and_then (read_uleb l) (λ r. Some (v + 2 ^ s * r.0, r.1))
+  → read_byte l ≡ Some (b, t) → b < 128 → old ≡ Some (v + 2 ^ s * b, t)
+uleb-last old l t v s b h r lt =
+    let c : ltb b 128 ≡ true = (ltb-eq-true_iff b 128).1 lt in
+    h ∙ rw (read_byte-cons l t b r, c) refl
+
+pub uleb-more : (old : Read ℕ) (l t : List ℕ) (v s b v2 : ℕ) → old ≡ and_then (read_uleb l) (λ r. Some (v + 2 ^ s * r.0, r.1))
+  → read_byte l ≡ Some (b, t) → 128 ≤ b → v2 ≡ v + b % 128 * 2 ^ s
+  → old ≡ and_then (read_uleb t) (λ r. Some (v2 + 2 ^ (s + 7) * r.0, r.1))
+uleb-more old l t v s b v2 h r ge e =
+    let c : ltb b 128 ≡ false = (ltb-eq-false_iff b 128).1 ge in
+    h ∙ rw (read_byte-cons l t b r, c) (go (read_uleb t))
+  where
+    go : (o : Read ℕ) → and_then {B = ℕ × List ℕ} (and_then {B = ℕ × List ℕ} o (λ r. Some (b % 128 + 128 * r.0, r.1))) (λ r. Some (v + 2 ^ s * r.0, r.1))
+      ≡ and_then o (λ r. Some (v2 + 2 ^ (s + 7) * r.0, r.1))
+    go None = refl
+    go (Some x) = rw (seven v s v2 b x.0 e) refl
+
+pub uleb-none : (old : Read ℕ) (l : List ℕ) (v s : ℕ) → old ≡ and_then (read_uleb l) (λ r. Some (v + 2 ^ s * r.0, r.1))
+  → read_byte l ≡ None → old ≡ None
+uleb-none old l v s h r = h ∙ rw (read_byte-none l r) refl
+
+-- What the last byte of a signed number gives.
+abbrev pub last_of : ℕ → ℤ
+last_of b = cond (ltb b 64) (pos b) (negsuc (127 - b))
+
+pub last-small : (b : ℕ) → b < 128 → small (last_of b) ≡ true
+last-small b h = elim (cases b) [
+    inl t ↦ rw t (grind (t, h))
+  | inr f ↦ rw f (grind (f, h))
+  ]
+  where
+    cases : (b : ℕ) → (ltb b 64 ≡ true) ⊎ (ltb b 64 ≡ false)
+    cases b = grind
+
+pub last-low : (b : ℕ) → b < 128 → modulo (last_of b) 128 ≡ b
+last-low b h = elim (cases b) [
+    inl t ↦ rw t (omega ((ltb-eq-true_iff b 64).0 t))
+  | inr f ↦ rw f (omega ((ltb-eq-false_iff b 64).0 f, h))
+  ]
+  where
+    cases : (b : ℕ) → (ltb b 64 ≡ true) ⊎ (ltb b 64 ≡ false)
+    cases b = grind
+
+pub sleb-last' : (old : Read ℤ) (l t : List ℕ) (v s b : ℕ) → old ≡ and_then (read_sleb l) (λ r. Some (joined v s r.0, r.1))
+  → read_byte l ≡ Some (b, t) → b < 128 → old ≡ Some (joined v s (last_of b), t)
+sleb-last' old l t v s b h r lt =
+    let c : ltb b 128 ≡ true = (ltb-eq-true_iff b 128).1 lt in
+    h ∙ rw (read_byte-cons l t b r, c) (go (ltb b 64))
+  where
+    go : (x : Bool) → and_then {A = ℤ × List ℕ} {B = ℤ × List ℕ} (cond x (Some (pos b, t)) (Some (negsuc (127 - b), t))) (λ r. Some (joined v s r.0, r.1))
+      ≡ Some (joined v s (cond x (pos b) (negsuc (127 - b))), t)
+    go true = refl
+    go false = refl
+
+joined-shifted : (v s b v2 : ℕ) (z : ℤ) → v < 2 ^ s → v2 ≡ v + b % 128 * 2 ^ s
+  → joined v s (shifted (b % 128) z) ≡ joined v2 (s + 7) z
+joined-shifted v s b v2 (pos n) h e = ap pos (seven v s v2 b n e)
+joined-shifted v s b v2 (negsuc n) h e =
+    let next : 2 ^ (s + 7) ≡ 2 ^ s * 128 = pow-add 2 s 7 in
+    ap negsuc (go (2 ^ s) (2 ^ (s + 7)) (b % 128) (omega) next h e)
+  where
+    go : (p q c : ℕ) → c < 128 → q ≡ p * 128 → v < p → v2 ≡ v + c * p
+      → p * (128 * n + (127 - c)) + (p - 1 - v) ≡ q * n + (q - 1 - v2)
+    go p q c lt nx vp ve =
+        let k = 127 - c in
+        let a : p * (128 * n + k) ≡ p * (128 * n) + p * k = mul-add p (128 * n) k in
+        let b : p * k + p * c ≡ p * 127 = sym (mul-add p k c) ∙ ap (λ x. p * x) (let e : k + c ≡ 127 = omega (lt) in e) in
+        let d : p * (128 * n) ≡ q * n = sym (mul_assoc p 128 n) ∙ ap (λ x. x * n) (sym nx) in
+        omega (a, b, d, nx, vp, ve, mul_comm p c)
+
+pub sleb-more' : (old : Read ℤ) (l t : List ℕ) (v s b v2 : ℕ) → old ≡ and_then (read_sleb l) (λ r. Some (joined v s r.0, r.1))
+  → read_byte l ≡ Some (b, t) → 128 ≤ b → v < 2 ^ s → v2 ≡ v + b % 128 * 2 ^ s
+  → old ≡ and_then (read_sleb t) (λ r. Some (joined v2 (s + 7) r.0, r.1))
+sleb-more' old l t v s b v2 h r ge lt e =
+    let c : ltb b 128 ≡ false = (ltb-eq-false_iff b 128).1 ge in
+    let d : ltb b 64 ≡ false = (ltb-eq-false_iff b 64).1 (omega (ge)) in
+    h ∙ rw (read_byte-cons l t b r, d, c) (go (read_sleb t))
+  where
+    go : (o : Read ℤ) → and_then {B = ℤ × List ℕ} (and_then {B = ℤ × List ℕ} o (λ r. Some (shifted (b % 128) r.0, r.1))) (λ r. Some (joined v s r.0, r.1))
+      ≡ and_then o (λ r. Some (joined v2 (s + 7) r.0, r.1))
+    go None = refl
+    go (Some x) = rw (joined-shifted v s b v2 x.0 lt e) refl
+
+pub sleb-none : (old : Read ℤ) (l : List ℕ) (v s : ℕ) → old ≡ and_then (read_sleb l) (λ r. Some (joined v s r.0, r.1))
+  → read_byte l ≡ None → old ≡ None
+sleb-none old l v s h r = h ∙ rw (read_byte-none l r) refl
+
+-- The bits of `joined`.
+pub joined-low : (v s : ℕ) (z : ℤ) → v < 2 ^ s → modulo (joined v s z) (2 ^ s) ≡ v
+joined-low v s (pos n) h = add-mul-mod_self_left v (2 ^ s) n ∙ mod-eq_of_lt h
+joined-low v s (negsuc n) h =
+    let r : (2 ^ s * n + (2 ^ s - 1 - v)) % 2 ^ s ≡ 2 ^ s - 1 - v =
+      mul-add-mod_self_left (2 ^ s) n (2 ^ s - 1 - v) ∙ mod-eq_of_lt (omega (h)) in
+    omega (r, h)
+
+pub joined-high : (v s : ℕ) (z : ℤ) → v < 2 ^ s → floor_div (joined v s z) (2 ^ s) ≡ z
+joined-high v s (pos n) h =
+    let z : v / 2 ^ s ≡ 0 = div-eq_of_lt h in
+    ap pos (add-mul-div_left v n (two-pow-pos s) ∙ omega (z))
+joined-high v s (negsuc n) h =
+    let z : (2 ^ s - 1 - v) / 2 ^ s ≡ 0 = div-eq_of_lt (omega (h)) in
+    ap negsuc (mul-add-div (two-pow-pos s) n (2 ^ s - 1 - v) ∙ omega (z))
+
+pub joined-start : (o : Read ℤ) → o ≡ and_then o (λ r. Some (joined 0 0 r.0, r.1))
+joined-start None = refl
+joined-start (Some (pos n, t)) = let e : 0 + 2 ^ 0 * n ≡ n = omega in rw e refl
+joined-start (Some (negsuc n, t)) = let e : 2 ^ 0 * n + (2 ^ 0 - 1 - 0) ≡ n = omega in rw e refl
+
+pub uleb-start : (o : Read ℕ) → o ≡ and_then o (λ r. Some (0 + 2 ^ 0 * r.0, r.1))
+uleb-start None = refl
+uleb-start (Some (n, t)) = let e : 0 + 2 ^ 0 * n ≡ n = omega in rw e refl
+
+-- Skipping a number: only where it ends matters.
+pub skip-last : (l t : List ℕ) (b : ℕ) → read_byte l ≡ Some (b, t) → b < 128 → rest_of (read_uleb l) ≡ Some t
+skip-last l t b r lt =
+    let c : ltb b 128 ≡ true = (ltb-eq-true_iff b 128).1 lt in
+    rw (read_byte-cons l t b r, c) refl
+
+pub skip-more : (l t : List ℕ) (b : ℕ) → read_byte l ≡ Some (b, t) → 128 ≤ b → rest_of (read_uleb l) ≡ rest_of (read_uleb t)
+skip-more l t b r ge =
+    let c : ltb b 128 ≡ false = (ltb-eq-false_iff b 128).1 ge in
+    rw (read_byte-cons l t b r, c) (go (read_uleb t))
+  where
+    go : (o : Read ℕ) → rest_of (and_then o (λ r. Some (b % 128 + 128 * r.0, r.1))) ≡ rest_of o
+    go None = refl
+    go (Some x) = refl
+
+-- ---- What a function's result says of the reading
+
+pub means-ok : {A : Type 0} (q : Result A Error) (a : A) (r : Read A) (rest : List ℕ) → Means q r rest → q ≡ Ok a → r ≡ Some (a, rest)
+means-ok (Ok x) a r rest m e = m ∙ ap (λ o. elim o [ Ok y ↦ Some (y, rest) | Err _ ↦ None ]) e
+means-ok (Err x) a r rest m e = absurd (cc e)
+
+pub means-err : {A : Type 0} (q : Result A Error) (e : Error) (r : Read A) (rest : List ℕ) → Means q r rest → q ≡ Err e
+  → (soft e ≡ false) × ((r ≡ None) ⊎ (limit e ≡ true))
+means-err (Ok x) e r rest m h = absurd (cc h)
+means-err (Err x) e r rest m h =
+    let same : x ≡ e = ap (λ o. elim o [ Ok _ ↦ x | Err y ↦ y ]) h in
+    (ap soft (sym same) ∙ m.0, elim m.1 [ inl n ↦ inl n | inr l ↦ inr (ap limit (sym same) ∙ l) ])
+
+pub byte-at : (l : List ℕ) (at b : ℕ) → get_elem? l at ≡ Some b → read_byte (drop at l) ≡ Some (b, drop (at + 1) l)
+byte-at l at b h = let e : suc at ≡ at + 1 = omega in rw (drop-get l at b h, sym e) refl
+
+pub byte-none : (l : List ℕ) (at : ℕ) → length l ≤ at → read_byte (drop at l) ≡ None
+byte-none [] zero h = refl
+byte-none [] (suc k) h = refl
+byte-none (x ∷ xs) zero h = absurd (omega (h))
+byte-none (x ∷ xs) (suc k) h = byte-none xs k (omega (h))
+
+-- `count` bytes from `at` on.
+pub bytes-at : (l : List ℕ) (at count : ℕ) → at + count ≤ length l
+  → read_bytes count (drop at l) ≡ Some (take count (drop at l), drop (at + count) l)
+bytes-at l at count h =
+    let len : length (drop at l) ≡ length l - at = length-drop at l in
+    let c : leb count (length (drop at l)) ≡ true = (leb-eq-true_iff count (length (drop at l))).1 (omega (len, h)) in
+    rw (c, drop-drop count at l) refl
+
+pub bytes-none : (l : List ℕ) (at count : ℕ) → at ≤ length l → length l - at < count → read_bytes count (drop at l) ≡ None
+bytes-none l at count h lt =
+    let len : length (drop at l) ≡ length l - at = length-drop at l in
+    let c : leb count (length (drop at l)) ≡ false = (leb-eq-false_iff count (length (drop at l))).1 (omega (len, lt)) in
+    rw c refl
+
+pub rest-some : (o : Read ℕ) (t : List ℕ) → rest_of o ≡ Some t → and_then {B = ⊤ × List ℕ} o (λ r. Some (_, r.1)) ≡ Some (_, t)
+rest-some None t h = absurd (cc h)
+rest-some (Some r) t h = let e : r.1 ≡ t = some-inj r.1 t h in rw e refl
+
+pub rest-none : (o : Read ℕ) → rest_of o ≡ None → and_then {B = ⊤ × List ℕ} o (λ r. Some (_, r.1)) ≡ None
+rest-none None h = refl
+rest-none (Some r) h = absurd (cc h)
+
+pub skip-none : (l : List ℕ) → read_byte l ≡ None → rest_of (read_uleb l) ≡ None
+skip-none l r = rw (read_byte-none l r) refl
+
+-- ---- The bits a loop puts together
+
+-- `v` with the bits of `low` from bit `s` on, in 64 bits.
+pub put-bits : (v s low : ℕ) → v < 2 ^ s → ((low < 128) × (s + 7 ≤ 64)) ⊎ ((low ≤ 1) × (s ≡ 63))
+  → bit_or v (low * 2 ^ s % 2 ^ 64) ≡ v + low * 2 ^ s
+put-bits v s low h c =
+    let fits : low * 2 ^ s < 2 ^ 64 = elim c [
+        inl i ↦
+          let most = below-next s v low h i.0 in
+          let room : 2 ^ (s + 7) ≤ 2 ^ 64 = two-pow-le-two-pow (s + 7) 64 i.1 in
+          omega (most, room)
+      | inr i ↦ rw i.1 (omega (i.0))
+      ] in
+    ap (bit_or v) (mod-eq_of_lt fits) ∙ or-add s v low h
+
+-- The same for `unsigned`, which adds no bit above the 64th.
+pub unsigned-bits : (v s b low W : ℕ) → v < 2 ^ s → s % 7 ≡ 0 → low ≡ bit_and b 127 → (¬ (s ≡ 63)) ⊎ (low ≤ 1)
+  → ((63 < s) × (low ≡ 0) × (W ≡ v)) ⊎ ((s ≤ 63) × (W ≡ bit_or v (low * 2 ^ s % 2 ^ 64))) → W ≡ v + b % 128 * 2 ^ s
+unsigned-bits v s b low W h m e c (inl i) =
+    let z : b % 128 ≡ 0 = sym (low7 b) ∙ sym e ∙ i.1 in
+    rw z (omega (i.2))
+unsigned-bits v s b low W h m e c (inr i) =
+    let same : low ≡ b % 128 = e ∙ low7 b in
+    let side : ((low < 128) × (s + 7 ≤ 64)) ⊎ ((low ≤ 1) × (s ≡ 63)) = elim (dec s) [
+        inl t ↦ inr (elim c [ inl n ↦ absurd (n t) | inr l ↦ l ], t)
+      | inr n ↦ inl (omega (same), omega (i.0, m, n))
+      ] in
+    i.1 ∙ put-bits v s low h side ∙ ap (λ x. v + x * 2 ^ s) same
+  where
+    dec : (s : ℕ) → (s ≡ 63) ⊎ (¬ (s ≡ 63))
+    dec s = grind
+
+pub joined-fits : (v s b : ℕ) → v < 2 ^ s → b < 128 → (s + 7 ≤ 64) ⊎ ((s ≡ 63) × ((b ≡ 0) ⊎ (b ≡ 127))) → fits64 (joined v s (last_of b))
+joined-fits v s b h lt c = elim (cases b) [
+    inl t ↦
+      let small : b < 64 = (ltb-eq-true_iff b 64).0 t in
+      let r = top b small (elim c [ inl i ↦ inl i | inr i ↦ inr (i.0, elim i.1 [ inl z ↦ z | inr z ↦ absurd (omega (z, small)) ]) ]) in
+      rw t (omega (r, h))
+  | inr f ↦
+      let large : 64 ≤ b = (ltb-eq-false_iff b 64).0 f in
+      let r = top (127 - b) (omega (large, lt))
+        (elim c [ inl i ↦ inl i | inr i ↦ inr (i.0, elim i.1 [ inl z ↦ absurd (omega (z, large)) | inr z ↦ omega (z) ]) ]) in
+      rw f (omega (r, h))
+  ]
+  where
+    cases : (b : ℕ) → (ltb b 64 ≡ true) ⊎ (ltb b 64 ≡ false)
+    cases b = grind
+    top : (k : ℕ) → k < 64 → (s + 7 ≤ 64) ⊎ ((s ≡ 63) × (k ≡ 0)) → 2 ^ s * k + 2 ^ s ≤ 2 ^ 63
+    top k q (inl i) =
+        let most : 2 ^ s * k ≤ 2 ^ s * 63 = mul-le-mul_left (2 ^ s) (let e : k ≤ 63 = omega (q) in e) in
+        let next : 2 ^ (s + 6) ≡ 2 ^ s * 64 = pow-add 2 s 6 in
+        let room : 2 ^ (s + 6) ≤ 2 ^ 63 = two-pow-le-two-pow (s + 6) 63 (omega (i)) in
+        omega (most, next, room)
+    top k q (inr i) = rw (i.0, i.1) (omega)
+
+-- The last byte at bit 63: only the sign.
+pub signed-top : (v b W : ℕ) → v < 2 ^ 63 → (b ≡ 0) ⊎ (b ≡ 127) → W ≡ bit_or v (b * 2 ^ 63 % 2 ^ 64)
+  → signed 64 W ≡ joined v 63 (last_of b)
+signed-top v b W h c e =
+    let lt : b < 128 = elim c [ inl z ↦ omega (z) | inr z ↦ omega (z) ] in
+    let z = joined v 63 (last_of b) in
+    let fits : fits64 z = joined-fits v 63 b h lt (inr (refl, c)) in
+    let a = (at-63 z fits).2 in
+    let low : modulo z (2 ^ 63) ≡ v = joined-low v 63 (last_of b) h in
+    let high : modulo (floor_div z (2 ^ 63)) 128 ≡ b =
+      ap (λ x. modulo x 128) (joined-high v 63 (last_of b) h) ∙ last-low b lt in
+    let same : W ≡ modulo z (2 ^ 64) =
+      e ∙ sym (ap (λ x. bit_or x (b * 2 ^ 63 % 2 ^ 64)) low ) ∙ sym (ap (λ x. bit_or (modulo z (2 ^ 63)) (x * 2 ^ 63 % 2 ^ 64)) high) ∙ a in
+    ap (signed 64) same ∙ cast-back z fits
+
+-- The last byte below bit 63, and the ones above it for a number below 0.
+pub signed-low : (v s b W W2 : ℕ) → v < 2 ^ s → s + 7 ≤ 64 → b < 128 → W ≡ bit_or v (b * 2 ^ s % 2 ^ 64)
+  → ((¬ (bit_and b 64 ≡ 0)) × (W2 ≡ bit_or W (18446744073709551615 * 2 ^ (s + 7) % 2 ^ 64))) ⊎ ((bit_and b 64 ≡ 0) × (W2 ≡ W))
+  → signed 64 W2 ≡ joined v s (last_of b)
+signed-low v s b W W2 h room lt e c =
+    let z = joined v s (last_of b) in
+    let fits : fits64 z = joined-fits v s b h lt (inl room) in
+    let low : modulo z (2 ^ s) ≡ v = joined-low v s (last_of b) h in
+    let div : floor_div z (2 ^ s) ≡ last_of b = joined-high v s (last_of b) h in
+    let high : modulo (floor_div z (2 ^ s)) 128 ≡ b = ap (λ x. modulo x 128) div ∙ last-low b lt in
+    let one : small (floor_div z (2 ^ s)) ≡ true = ap small div ∙ last-small b lt in
+    let seven : W ≡ modulo z (2 ^ (s + 7)) = value-or z s W room
+      (e ∙ sym (ap (λ x. bit_or x (b * 2 ^ s % 2 ^ 64)) low) ∙ sym (ap (λ x. bit_or (modulo z (2 ^ s)) (x * 2 ^ s % 2 ^ 64)) high)) in
+    let same : W2 ≡ modulo z (2 ^ 64) = elim c [
+        inl i ↦ i.1 ∙ ap (λ x. bit_or x (18446744073709551615 * 2 ^ (s + 7) % 2 ^ 64)) seven
+          ∙ last-neg z s room one (λ q. i.0 (ap (λ x. bit_and x 64) (sym high) ∙ q))
+      | inr i ↦ i.1 ∙ seven ∙ last-pos z s room one (ap (λ x. bit_and x 64) high ∙ i.0)
+      ] in
+    ap (signed 64) same ∙ cast-back z fits
+
+-- ---- Numbers of a fixed size
+
+-- Byte `j` below the bytes read so far.
+pub le-more : (l : List ℕ) (size j b v W : ℕ) → size ≤ 8 → j < size → get_elem? l j ≡ Some b → b < 256 → v ≡ of_le (drop (j + 1) l)
+  → v < 2 ^ (8 * (size - (j + 1))) → W ≡ bit_or (v * 2 ^ 8 % 2 ^ 64) b → (W ≡ of_le (drop j l)) × (W < 2 ^ (8 * (size - j)))
+le-more l size j b v W s8 js g lt e small w =
+    let k = size - (j + 1) in
+    let next : 2 ^ (8 * (size - j)) ≡ 2 ^ (8 * k) * 2 ^ 8 =
+      ap (λ x. 2 ^ x) (let e : 8 * (size - j) ≡ 8 * k + 8 = omega (js) in e) ∙ pow-add 2 (8 * k) 8 in
+    let room : 2 ^ (8 * (size - j)) ≤ 2 ^ 64 = two-pow-le-two-pow (8 * (size - j)) 64 (omega (s8)) in
+    let fits : v * 2 ^ 8 < 2 ^ 64 = omega (small, next, room) in
+    let sum : W ≡ v * 256 + b = w ∙ ap (λ x. bit_or x b) (mod-eq_of_lt fits) ∙ or-byte v b lt in
+    let bytes : of_le (drop j l) ≡ b + 256 * of_le (drop (j + 1) l) =
+      ap of_le (drop-get l j b g) ∙ ap (λ x. b + 256 * of_le (drop x l)) (let e : suc j ≡ j + 1 = omega in e) in
+    (omega (sum, bytes, e), omega (sum, small, next, lt))
+
+-- What `f` makes of what was read.
+pub read-map : {A B C : Type 0} (o : Read A) (g : A → B) (f : B → C) (v : B) (t : List ℕ) → and_then {B = B × List ℕ} o (λ r. Some (g r.0, r.1)) ≡ Some (v, t)
+  → and_then {B = C × List ℕ} o (λ r. Some (f (g r.0), r.1)) ≡ Some (f v, t)
+read-map None g f v t h = absurd (cc h)
+read-map (Some r) g f v t h = ap (λ o. elim o [ None ↦ None | Some q ↦ Some (f q.0, q.1) ]) h
+
+-- The flag of more bytes to come.
+pub flag-last : (b : ℕ) → b < 256 → bit_and b 128 ≡ 0 → b < 128
+flag-last b h e = elim (cases b) [
+    inl t ↦ (ltb-eq-true_iff b 128).0 t
+  | inr f ↦ absurd (let g : cond (ltb b 128) 0 128 ≡ 0 = sym (bit128 b h) ∙ e in let k = rw f at g in cc k)
+  ]
+  where
+    cases : (b : ℕ) → (ltb b 128 ≡ true) ⊎ (ltb b 128 ≡ false)
+    cases b = grind
+
+pub flag-more : (b : ℕ) → b < 256 → ¬ (bit_and b 128 ≡ 0) → 128 ≤ b
+flag-more b h e = elim (cases b) [
+    inl t ↦ absurd (e (bit128 b h ∙ rw t refl))
+  | inr f ↦ (ltb-eq-false_iff b 128).0 f
+  ]
+  where
+    cases : (b : ℕ) → (ltb b 128 ≡ true) ⊎ (ltb b 128 ≡ false)
+    cases b = grind
