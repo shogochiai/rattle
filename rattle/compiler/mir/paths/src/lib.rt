@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a path-coverage tool has to cover in a crate's MIR, as JSON: each function's decisions,
+//! and the paths through it. FORMAT.md says what a path is, and gives the format.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+#![never_panics]
+
+mod graph;
+mod hash;
+mod json;
+mod never;
+mod plan;
+mod run;
+mod written;
+
+pub use crate::written::{Source, Whence, Written};
+use crate::graph::push_graph;
+use crate::hash::{MirHash, push_hash};
+use crate::json::{
+    push_choices, push_count, push_end, push_index, push_indices, push_start, push_string,
+};
+use crate::plan::{Plan, Route};
+use crate::run::{Decision, Ends, Found, Run};
+use crate::written::{fits, push_written};
+use base::ItemId;
+use mir::{AllStatements, Entry, Function, PackedFunction, Statement};
+use std::mem::replace;
+
+/// Whether a function's MIR has a `Cond` or a `Switch`.
+pub fn has_decision(function: &Function<'_>) -> bool {
+    for statement in AllStatements::new(function.body.clone()) {
+        if matches!(statement, Statement::Cond(..) | Statement::Switch(..)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A reader checks this. It changes when a field's meaning does.
+const VERSION: u64 = 1;
+
+/// The dump of one crate, which grows by a function at a time.
+#[derive(Drop)]
+pub struct Dump {
+    text: String,
+    /// A function with more paths than this lists none of them.
+    limit: u64,
+    run: Run,
+    functions: u64,
+    decisions: u64,
+    /// The decisions that have a place.
+    placed: u64,
+    arms: u64,
+    branches: u64,
+    ends: Ends,
+    unlisted: u64,
+    /// The hash of each function.
+    hashes: Vec<MirHash>,
+}
+
+impl Dump {
+    pub fn new(krate: &str, limit: u64) -> Self {
+        let mut text = String::from("{\"version\":");
+        push_count(&mut text, VERSION);
+        text.push_str(",\"crate\":");
+        push_string(&mut text, krate);
+        text.push_str(",\"limit\":");
+        push_count(&mut text, limit);
+        text.push_str(",\"functions\":[");
+        Dump {
+            text,
+            limit,
+            run: Run::new(),
+            functions: 0,
+            decisions: 0,
+            placed: 0,
+            arms: 0,
+            branches: 0,
+            ends: Ends::none(),
+            unlisted: 0,
+            hashes: Vec::new(),
+        }
+    }
+
+    /// Adds a function, with what its typed body says of where it is written, if that is known. This
+    /// gives `false` if it numbers another number of paths than it counted, which only a bug here
+    /// would cause. The dump is then of no use.
+    pub fn add(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &PackedFunction,
+        source: Option<&Source>,
+    ) -> bool {
+        let hash = MirHash::of(id, function);
+        let function = function.get();
+        self.run.count(&function);
+        let ends = self.run.found.ends;
+        let paths = ends.total();
+        // This counts the paths a second time, from their ends.
+        let plan = Plan::of(&self.run.found, is_coroutine(&function));
+        if plan.paths() != paths {
+            return false;
+        }
+        // A count that stopped at the most it can hold is of more paths than can be numbered.
+        let is_numbered = paths != u64::MAX;
+        // What doesn't fit the decisions says nothing of them.
+        let written = match source {
+            Some(it) if fits(&it.decisions, &self.run.found.decisions) => it.decisions.as_slice(),
+            _ => &[],
+        };
+
+        if self.functions != 0 {
+            self.text.push(',');
+        }
+        self.text.push_str("\n{\"name\":");
+        push_string(&mut self.text, name);
+        self.text
+            .push_str(&format!(",\"id\":\"{:016x}\"", id.to_bits()));
+        self.text.push_str(",\"mir_hash\":");
+        push_hash(&mut self.text, &hash);
+        self.hashes.push(hash);
+        self.text.push_str(if is_coroutine(&function) {
+            ",\"entry\":\"resume\""
+        } else {
+            ",\"entry\":\"start\""
+        });
+        if let Some(Source { at: Some(at), .. }) = source {
+            self.text.push_str(",\"at\":");
+            push_string(&mut self.text, at);
+        }
+
+        self.text.push_str(",\"decisions\":[");
+        let (mut arms, mut branches, mut placed) = (0u64, 0u64, 0u64);
+        for (place, decision) in self.run.found.decisions.iter().enumerate() {
+            if place != 0 {
+                self.text.push(',');
+            }
+            let weights = if is_numbered && !decision.is_dead {
+                plan.weights(place)
+            } else {
+                Vec::new()
+            };
+            if push_decision(&mut self.text, decision, &weights, written.get(place)) {
+                placed = placed.saturating_add(1);
+            }
+            arms = arms.saturating_add(decision.arms as u64);
+            branches = branches.saturating_add(branches_of(decision) as u64);
+        }
+        self.text.push_str("],\"loops\":");
+        push_index(&mut self.text, self.run.found.repeats.len());
+        self.text.push_str(",\"repeating\":");
+        push_indices(&mut self.text, &repeating(&self.run.found));
+        self.text.push_str(",\"labels\":");
+        push_indices(&mut self.text, &labels(&self.run.found));
+        self.text.push_str(",\"arms\":");
+        push_count(&mut self.text, arms);
+        self.text.push_str(",\"branches\":");
+        push_count(&mut self.text, branches);
+
+        self.text.push_str(",\"paths\":");
+        push_count(&mut self.text, paths);
+        self.text.push_str(",\"ends\":");
+        push_ends(&mut self.text, &ends);
+        self.text.push_str(",\"starts\":");
+        if is_numbered {
+            push_starts(&mut self.text, &plan);
+        } else {
+            self.text.push_str("null");
+        }
+        self.text.push_str(",\"graph\":");
+        push_graph(&mut self.text, &plan, &self.run.found.decisions);
+        self.text.push_str(",\"listed\":");
+        if paths > self.limit || !is_numbered {
+            self.text.push_str("null");
+            self.unlisted = self.unlisted.saturating_add(1);
+        } else if !push_paths(&mut self.text, &plan) {
+            return false;
+        }
+        self.text.push('}');
+
+        self.functions = self.functions.saturating_add(1);
+        self.decisions = self
+            .decisions
+            .saturating_add(self.run.found.decisions.len() as u64);
+        self.placed = self.placed.saturating_add(placed);
+        self.arms = self.arms.saturating_add(arms);
+        self.branches = self.branches.saturating_add(branches);
+        self.ends.add_all(&ends);
+        true
+    }
+
+    /// The whole text.
+    pub fn finish(mut self) -> String {
+        self.text.push_str("\n],\"mir_hash\":");
+        push_hash(&mut self.text, &MirHash::of_all(&self.hashes));
+        self.text.push_str(",\"totals\":{\"functions\":");
+        push_count(&mut self.text, self.functions);
+        self.text.push_str(",\"decisions\":");
+        push_count(&mut self.text, self.decisions);
+        self.text.push_str(",\"placed\":");
+        push_count(&mut self.text, self.placed);
+        self.text.push_str(",\"arms\":");
+        push_count(&mut self.text, self.arms);
+        self.text.push_str(",\"branches\":");
+        push_count(&mut self.text, self.branches);
+        self.text.push_str(",\"paths\":");
+        push_count(&mut self.text, self.ends.total());
+        self.text.push_str(",\"ends\":");
+        push_ends(&mut self.text, &self.ends);
+        self.text.push_str(",\"unlisted\":");
+        push_count(&mut self.text, self.unlisted);
+        self.text.push_str("}}\n");
+        replace(&mut self.text, String::new())
+    }
+}
+
+fn is_coroutine(function: &Function<'_>) -> bool {
+    match &function.entry {
+        Entry::Start => false,
+        Entry::Resume(..) => true,
+    }
+}
+
+/// The loops that have a later round, which starts paths.
+fn repeating(found: &Found) -> Vec<usize> {
+    let mut loops = Vec::new();
+    for (index, repeats) in found.repeats.iter().enumerate() {
+        if *repeats {
+            loops.push(index);
+        }
+    }
+    loops
+}
+
+fn labels(found: &Found) -> Vec<usize> {
+    let mut labels = Vec::new();
+    for label in &found.labels {
+        labels.push(*label as usize);
+    }
+    labels
+}
+
+/// How many of a decision's arms a path can take.
+fn branches_of(decision: &Decision) -> usize {
+    if decision.is_dead {
+        return 0;
+    }
+    match decision.always {
+        Some(arm) => {
+            if decision.unreachable.contains(&arm) {
+                0
+            } else {
+                1
+            }
+        }
+        None => decision.arms.saturating_sub(decision.unreachable.len()),
+    }
+}
+
+/// It gives whether the decision has a place.
+fn push_decision(
+    out: &mut String,
+    decision: &Decision,
+    weights: &[u64],
+    written: Option<&Written>,
+) -> bool {
+    if decision.is_switch {
+        out.push_str("{\"kind\":\"switch\",\"arms\":");
+    } else {
+        out.push_str("{\"kind\":\"cond\",\"arms\":");
+    }
+    push_index(out, decision.arms);
+    if decision.is_switch {
+        out.push_str(",\"keys\":[");
+        for (place, keys) in decision.keys.iter().enumerate() {
+            if place != 0 {
+                out.push(',');
+            }
+            out.push('[');
+            for (at, key) in keys.iter().enumerate() {
+                if at != 0 {
+                    out.push(',');
+                }
+                // A key can be too large for a reader that keeps numbers as floats.
+                out.push('"');
+                out.push_str(&(*key).to_string());
+                out.push('"');
+            }
+            out.push(']');
+        }
+        out.push(']');
+    }
+    if let Some(arm) = decision.always {
+        out.push_str(",\"always\":");
+        push_index(out, arm);
+    }
+    if !decision.unreachable.is_empty() {
+        out.push_str(",\"unreachable\":");
+        push_indices(out, &decision.unreachable);
+    }
+    if decision.is_dead {
+        out.push_str(",\"dead\":true");
+    }
+    if !weights.is_empty() {
+        out.push_str(",\"weights\":[");
+        for (place, weight) in weights.iter().enumerate() {
+            if place != 0 {
+                out.push(',');
+            }
+            push_count(out, *weight);
+        }
+        out.push(']');
+    }
+    let is_placed = match written {
+        Some(it) => push_written(out, it),
+        None => false,
+    };
+    out.push('}');
+    is_placed
+}
+
+fn push_ends(out: &mut String, ends: &Ends) {
+    out.push_str("{\"return\":");
+    push_count(out, ends.returns);
+    out.push_str(",\"repeat\":");
+    push_count(out, ends.repeats);
+    out.push_str(",\"abort\":");
+    push_count(out, ends.aborts);
+    out.push_str(",\"diverges\":");
+    push_count(out, ends.diverging);
+    out.push_str(",\"unreachable\":");
+    push_count(out, ends.unreachable);
+    out.push_str(",\"fault\":");
+    push_count(out, ends.faults);
+    out.push('}');
+}
+
+/// Adds each start with the number that a path has there.
+fn push_starts(out: &mut String, plan: &Plan) {
+    out.push('[');
+    for (place, (start, number)) in plan.starts().iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        out.push('[');
+        push_start(out, *start);
+        out.push(',');
+        push_count(out, *number);
+        out.push(']');
+    }
+    out.push(']');
+}
+
+/// Adds each path of a function. It gives whether every number names one.
+fn push_paths(out: &mut String, plan: &Plan) -> bool {
+    out.push('[');
+    for number in 0..plan.paths() {
+        let Some(route) = plan.route(number) else {
+            return false;
+        };
+        if number != 0 {
+            out.push(',');
+        }
+        push_path(out, &route);
+    }
+    out.push(']');
+    true
+}
+
+fn push_path(out: &mut String, route: &Route) {
+    out.push_str("\n {\"start\":");
+    push_start(out, route.start);
+    out.push_str(",\"choices\":");
+    push_choices(out, &route.choices);
+    out.push_str(",\"end\":");
+    push_end(out, route.end);
+    out.push('}');
+}

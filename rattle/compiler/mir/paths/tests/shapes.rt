@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! One function of each shape that the dump tells apart. `shapes.json` is what it says of them.
+
+use core::future::ready;
+
+pub enum Shape {
+    Dot,
+    Line(u8),
+    Square(u8, u8),
+}
+
+/// No decision, so one path.
+pub fn straight(n: u8) -> u8 {
+    n
+}
+
+/// One decision, and a path through each arm.
+pub fn larger(a: u8, b: u8) -> u8 {
+    if a < b { b } else { a }
+}
+
+/// A switch whose last arm is for the values that no `Shape` has.
+pub fn corners(shape: &Shape) -> u8 {
+    match shape {
+        Shape::Dot => 0,
+        Shape::Line(_) => 2,
+        Shape::Square(_, _) => 4,
+    }
+}
+
+/// `&&` is two decisions, which leave a block.
+pub fn both(a: bool, b: bool) -> u8 {
+    if a && b { 1 } else { 0 }
+}
+
+/// A loop, whose next round starts paths of its own.
+pub fn count(limit: u8) -> u8 {
+    let mut n = 0;
+    while n < limit {
+        n = n.wrapping_add(1);
+    }
+    n
+}
+
+/// A loop that never comes round, and so starts no paths.
+pub fn once(n: u8) -> u8 {
+    loop {
+        if n > 3 {
+            break 1;
+        }
+        break 0;
+    }
+}
+
+/// Two loops, where the inner one's exit reaches the next round of the outer one.
+pub fn grid(width: u8, height: u8) -> u8 {
+    let (mut cells, mut y) = (0u8, 0u8);
+    while y < height {
+        let mut x = 0u8;
+        while x < width {
+            cells = cells.wrapping_add(1);
+            x = x.wrapping_add(1);
+        }
+        y = y.wrapping_add(1);
+    }
+    cells
+}
+
+/// A call that never returns ends a path.
+pub fn small(n: u8) -> u8 {
+    if n > 9 {
+        panic!();
+    }
+    n
+}
+
+/// An index is no decision: that it is in bounds is a goal, and nothing tests it.
+pub fn third(items: &[u8; 4]) -> u8 {
+    items[2]
+}
+
+/// A decision after a call that never returns, which no path reaches.
+pub fn stops(n: u8) -> u8 {
+    panic!();
+    if n > 1 { 1 } else { 0 }
+}
+
+/// A condition that is a constant takes one arm, and no path takes the other.
+pub fn fixed(n: u8) -> u8 {
+    if false { 0 } else { n }
+}
+
+/// A coroutine, whose paths start at its labels and not at its entry.
+pub async fn twice(n: u8) -> u8 {
+    let first = ready(n).await;
+    ready(first).await
+}

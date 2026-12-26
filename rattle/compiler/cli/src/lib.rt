@@ -19,6 +19,7 @@ pub mod exports;
 pub mod header;
 pub mod messages;
 pub mod mir_file;
+mod places;
 pub mod render;
 mod source_hash;
 pub mod steps;

@@ -75,15 +75,27 @@ pub fn with_count(report: &str, count: usize) -> String {
 
 /// An empty span at an item's start stands for that item, which its header shows best.
 pub fn diagnostic(path: &str, source: &SourceFile, span: Span, message: &str) -> String {
-    let shown = match source.as_str().as_bytes().get(span.start() as usize..) {
-        Some(item) if span.len() == 0 => Span::new(
-            span.start()
-                .saturating_add(checked::to_u32(attributes_len(item))),
-            0,
-        ),
-        _ => span,
+    let shown = if span.len() == 0 {
+        header_of(source, span)
+    } else {
+        span
     };
     format!("error: {message}\n{}\n", excerpt(path, source, shown, None))
+}
+
+/// Where a span starts, as the first line of an excerpt says it.
+pub fn place(path: &str, source: &SourceFile, span: Span) -> String {
+    let (line, column) = (source.line(0, span), source.column(0, span));
+    format!("{path}:{line}:{column}")
+}
+
+/// The start of an item's header, which comes after its attributes.
+pub fn header_of(source: &SourceFile, item: Span) -> Span {
+    let after = match source.as_str().as_bytes().get(item.start() as usize..) {
+        Some(text) => checked::to_u32(attributes_len(text)),
+        None => 0,
+    };
+    Span::new(item.start().saturating_add(after), 0)
 }
 
 /// The length of the attributes that the text starts with, up to the next token.
@@ -112,6 +124,7 @@ fn attributes_len(text: &[u8]) -> usize {
 fn excerpt(path: &str, source: &SourceFile, span: Span, note: Option<&str>) -> String {
     let line = source.line(0, span);
     let column = source.column(0, span);
+    let place = place(path, source, span);
     let text = printable(
         source
             .as_str()
@@ -127,7 +140,7 @@ fn excerpt(path: &str, source: &SourceFile, span: Span, note: Option<&str>) -> S
     };
     let underline = underline(&text, column, span.len());
     format!(
-        "{lead} {path}:{line}:{column}\n\
+        "{lead} {place}\n\
          {margin} |\n\
          {line} | {text}\n\
          {margin} | {underline}\n"

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where a function's decisions are written. MIR has no spans, so whoever has the function's typed
+//! body says what each decision is made of, and the dump prints that only where it fits the MIR.
+
+use crate::json::push_string;
+use crate::run::Decision;
+
+/// What a decision is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whence {
+    /// A condition that the function tests: of an `if` or a `while`, an operand of `&&` or `||`, a
+    /// guard, or a check that a pattern or an operator makes.
+    Branch,
+    /// A `match`, or what chooses as one does: a pattern, a `?`, a `for`.
+    Switch,
+    /// Whether a value is still there to drop, where only some ways to that point move it out.
+    Drop,
+    /// At an `.await`, the way in for a call that resumes there. No path takes it from above.
+    Resume,
+    /// At an `.await`, whether what it waits for is ready.
+    Poll,
+    /// In a future's `drop`, where the future had stopped.
+    State,
+}
+
+impl Whence {
+    /// Whether lowering makes a `Switch` of it, and not a `Cond`.
+    pub fn is_switch(self) -> bool {
+        match self {
+            Whence::Switch | Whence::Poll | Whence::State => true,
+            Whence::Branch | Whence::Drop | Whence::Resume => false,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Whence::Branch => "branch",
+            Whence::Switch => "switch",
+            Whence::Drop => "drop",
+            Whence::Resume => "resume",
+            Whence::Poll => "poll",
+            Whence::State => "state",
+        }
+    }
+}
+
+/// One decision, as the function's typed body has it.
+#[derive(Clone, Debug, Drop)]
+pub struct Written {
+    pub whence: Whence,
+    /// Where it is written, as an error would say it: `path:line:column`.
+    pub at: Option<String>,
+    /// Each macro call that it is in, the outermost first.
+    pub macros: Vec<String>,
+}
+
+/// What a function's typed body says of where the function is written.
+#[derive(Clone, Debug, Drop)]
+pub struct Source {
+    /// Where the item starts that the function is written in.
+    pub at: Option<String>,
+    /// What lowering makes decisions of, in the order that it is written.
+    pub decisions: Vec<Written>,
+}
+
+/// Whether there is one for each of the MIR's decisions, of the same kind. Otherwise they are of
+/// another function, or lowering has changed, and no place can be trusted.
+pub(crate) fn fits(written: &[Written], decisions: &[Decision]) -> bool {
+    if written.len() != decisions.len() {
+        return false;
+    }
+    for (it, decision) in written.iter().zip(decisions) {
+        if it.whence.is_switch() != decision.is_switch {
+            return false;
+        }
+        // Lowering writes this one as a test of `false`.
+        if it.whence == Whence::Resume && decision.always != Some(1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Adds the fields of a decision that say where it is written. It gives whether it has a place.
+pub(crate) fn push_written(out: &mut String, written: &Written) -> bool {
+    if let Some(at) = &written.at {
+        out.push_str(",\"at\":");
+        push_string(out, at);
+    }
+    out.push_str(",\"from\":\"");
+    out.push_str(written.whence.word());
+    out.push('"');
+    if !written.macros.is_empty() {
+        out.push_str(",\"macros\":[");
+        for (place, name) in written.macros.iter().enumerate() {
+            if place != 0 {
+                out.push(',');
+            }
+            push_string(out, name);
+        }
+        out.push(']');
+    }
+    written.at.is_some()
+}
