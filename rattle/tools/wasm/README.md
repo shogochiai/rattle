@@ -34,7 +34,7 @@ usage: mir_to_wasm list MIR...
 | `--kept`, right after `canister` or `dump-canister` | The canister's module is a kept module, which keeps the canister's state across an upgrade (see [Kept modules](#kept-modules)). The dump is that module's: its statics at their places in it, the guard among the exports, and at the end lines that start with `kept: `. |
 | `dump-plain`, `compile-plain`, `dump-canister-plain`, `canister-plain` | The same on the plain path (see [Two paths](#two-paths)), with the arguments of their default twins. |
 | `compile-paths`, `canister-paths` | As `compile-plain` and `canister-plain`, and the module counts how many times each path of each function is taken. For tests only (see [`PATHS.md`](PATHS.md)). |
-| `paths`, `paths-canister` | Writes to `OUTPUT` the record of what such a module counted, from the lines in `TEXT`. |
+| `paths`, `paths-canister` | Writes to `OUTPUT` the record of what such a module counted, from the lines in `TEXT`. If the record lacks something, the status is 1. |
 
 On an error the tool prints lines that start with `error: ` and exits with status 1, and `compile` then writes nothing. Any construct that it doesn't support is an error, as in `error: f: unsupported MIR: WithStorage`.
 

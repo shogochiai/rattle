@@ -69,6 +69,8 @@ pub struct Instances<'u> {
     pub errors: Vec<String>,
     /// The rows of the table of the system API that the walk reached through an import function.
     pub rows: BTreeSet<u32>,
+    /// Those import functions, in the order in which they are reached. They are no instances.
+    pub imports: Vec<&'u Named<PackedFunction>>,
     /// Whether the walk stopped at `MAX_INSTANCES`. Then its error is the program's only one.
     pub too_many: bool,
     /// The instances that a `FunctionPointer` names, by number, in the order the walk first meets them: the Wasm
@@ -230,6 +232,7 @@ pub fn walk<'u>(
         numbers: HashMap::new(),
         errors: Vec::new(),
         rows: BTreeSet::new(),
+        imports: Vec::new(),
         too_many: false,
         table: Vec::new(),
         runtime: Vec::new(),
@@ -282,6 +285,9 @@ pub fn walk<'u>(
                 Ok(Target::Instance(key)) => key,
                 Ok(Target::Import(id)) => {
                     if seen_imports.insert(id) {
+                        if let Some(import) = functions.get(&id).copied() {
+                            found.imports.push(import);
+                        }
                         match imports.get(&id) {
                             Some(Ok(row)) => {
                                 found.rows.insert(*row);

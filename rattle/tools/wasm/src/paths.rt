@@ -9,7 +9,8 @@
 //!
 //! A program's host reads the memory when `main` has ended or trapped. A canister's can't: a trap rolls its memory
 //! back, and so does the end of each query. So a canister prints its counts with `ic0.debug_print` as each message
-//! ends, and just before it traps, and starts again from none.
+//! ends, and just before it traps, and starts again from none. It also prints a line where a message begins and one
+//! where it ends, so that the reader knows of a message whose counts are lost.
 
 use crate::lower::STATICS_BASE;
 use crate::program::Instances;
@@ -26,12 +27,18 @@ pub const EXPORT: &str = "rattle_paths";
 /// The bytes `ratlpath`.
 const MAGIC: u64 = 0x687461706c746172;
 
-// The header: words of 8 bytes, and then the line that a canister prints.
+// The header: words of 8 bytes, and then the line that a canister prints. `OPEN` is how many calls of entry points
+// are open, since one may call another, `LINES` how many lines the message has printed after its first, and `SUM` a
+// checksum of all of them, the first too.
 const COUNTED: u64 = 16;
 const LOST: u64 = 24;
 const TOP: u64 = 32;
 const PAUSED: u64 = 64;
-const LINE: u64 = 72;
+const OPEN: u64 = 72;
+const LINES: u64 = 80;
+const SUM: u64 = 88;
+const LINE: u64 = 96;
+const HEADER: u64 = 192;
 
 /// How many different paths there is room for, and the bytes of each: its function's row, its number, how many times
 /// it was taken, and the address of its slot in the index.
@@ -52,6 +59,23 @@ const FIRST: u64 = 32;
 const SECOND: u64 = 49;
 const THIRD: u64 = 66;
 const LENGTH: usize = 82;
+
+const MIX: u64 = 0xd6e8feb86659fd93;
+
+/// Adds a number to a checksum. After the same checksum, two numbers never give the same one.
+fn mix(sum: u64, number: u64) -> u64 {
+    let sum = (sum ^ number).wrapping_mul(MIX);
+    sum ^ (sum >> 32)
+}
+
+/// Adds a line's letter and its three numbers to a checksum.
+fn mix_line(sum: u64, kind: u8, numbers: [u64; 3]) -> u64 {
+    let mut sum = mix(sum, kind as u64);
+    for number in numbers {
+        sum = mix(sum, number);
+    }
+    sum
+}
 
 /// One function, which all its instances share.
 pub struct Row<'u> {
@@ -74,9 +98,16 @@ impl<'u> Rows<'u> {
         let mut rows = Vec::new();
         let mut places = BTreeMap::new();
         let mut hashes = Vec::new();
-        for function in reached.functions() {
+        let functions = reached.functions();
+        let own = functions.len();
+        for function in functions.into_iter().chain(reached.imports.iter().copied()) {
             let body = function.item().get();
-            let plan = Plan::new(&body);
+            let mut plan = Plan::new(&body);
+            // An import function's body isn't in the module, so its callers count its path. It just calls the
+            // import, so it has only one.
+            if rows.len() >= own && !plan.as_ref().is_some_and(|plan| plan.paths() == 1) {
+                plan = None;
+            }
             hashes.push(MirHash::of(function.id(), function.item()));
             places.insert(function.id(), rows.len());
             rows.push(Row { function, chart: Chart::new(&body), plan });
@@ -95,6 +126,23 @@ impl<'u> Rows<'u> {
         }
         names
     }
+
+    /// The row of a function whose paths are counted, and the number of the path that a call of it starts on.
+    fn counted(&self, id: ItemId) -> Option<(usize, u64)> {
+        let row = *self.places.get(&id)?;
+        let plan = self.rows.get(row)?.plan.as_ref()?;
+        Some((row, start_of(plan, Start::Entry)?))
+    }
+}
+
+/// The number that a path has where it starts, unless none starts there.
+fn start_of(plan: &Plan, start: Start) -> Option<u64> {
+    for (known, number) in plan.starts() {
+        if known == start {
+            return Some(number);
+        }
+    }
+    None
 }
 
 /// Where the counts are in a module's memory: the header, the paths, their index and the calls, one after another.
@@ -114,11 +162,11 @@ impl Area {
             data.push(0);
         }
         let header = STATICS_BASE + data.len() as u64;
-        let paths = header + 160;
+        let paths = header + HEADER;
         let index = paths + PATHS * PATH_SIZE;
         let calls = index + SLOTS * 8;
         let end = calls + CALLS * CALL_SIZE;
-        for word in [MAGIC, stamp, 0, 0, calls, paths, calls, end, 0] {
+        for word in [MAGIC, stamp, 0, 0, calls, paths, calls, end, 0, 0, 0, 0] {
             data.extend_from_slice(&word.to_le_bytes());
         }
         let line = format!("{WORD}{stamp:016x} . {0:016x} {0:016x} {0:016x}", 0);
@@ -140,9 +188,18 @@ impl Area {
 pub struct Calls {
     /// Counts the path of a row that has a number.
     pub count: u32,
-    /// In a canister: prints the counts, and starts again from none. With a 1, it also prints the paths that the
+    /// In a canister: the functions that print.
+    pub print: Option<Printing>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Printing {
+    /// An entry point is called: prints that a message begins, unless the call is another entry point's.
+    begin: u32,
+    /// Prints the counts and that the message ends, and starts again from none. With a 0, an entry point returns, and
+    /// nothing is printed if another one called it. With a 1, a trap follows, and it also prints the paths that the
     /// calls that are still open are on.
-    pub print: Option<u32>,
+    end: u32,
 }
 
 /// What the lowering of every function shares.
@@ -158,8 +215,51 @@ impl Counting<'_, '_> {
     pub fn print(&self, code: &mut Code, is_trap: bool) {
         if let Some(print) = self.calls.print {
             code.i32_const(is_trap as i32);
-            code.call(print);
+            code.call(print.end);
         }
+    }
+
+    /// In a canister, one of its entry points comes in. This too is for every one of them.
+    pub fn begin(&self, code: &mut Code, id: ItemId) {
+        if let Some(print) = self.calls.print {
+            code.i64_const(self.rows.places.get(&id).copied().unwrap_or(0) as i64);
+            code.call(print.begin);
+        }
+    }
+
+    /// The caller of an import function counts its path, as it has returned.
+    pub fn count_import(&self, code: &mut Code, id: ItemId) {
+        if let Some((row, number)) = self.rows.counted(id) {
+            code.i64_const(row as i64);
+            code.i64_const(number as i64);
+            code.call(self.calls.count);
+        }
+    }
+
+    /// The caller of an import function that never returns puts it among the open calls, for the lines that are
+    /// printed next. The trap takes it away again.
+    pub fn enter_import(&self, code: &mut Code, id: ItemId) {
+        let Some((row, number)) = self.rows.counted(id) else {
+            return;
+        };
+        let top = self.area.header + TOP;
+        load(code, top);
+        code.i64_const(self.area.end as i64);
+        code.op(op::I64_LT_U);
+        code.begin(op::IF);
+        for (offset, value) in [(0, row as u64 + 1), (8, number), (16, 0)] {
+            load(code, top);
+            code.i64_const(offset);
+            code.op(op::I64_ADD);
+            code.i64_const(value as i64);
+            code.memory(op::I64_STORE);
+        }
+        code.op(op::END);
+        code.i64_const(top as i64);
+        load(code, top);
+        code.i64_const(CALL_SIZE as i64);
+        code.op(op::I64_ADD);
+        code.memory(op::I64_STORE);
     }
 }
 
@@ -246,14 +346,8 @@ impl<'c> Track<'c> {
         self.chart.mark(self.body, self.at)
     }
 
-    /// The number that a path has where it starts, unless none starts there.
     fn start(&self, start: Start) -> Option<u64> {
-        for (known, number) in self.plan.starts() {
-            if known == start {
-                return Some(number);
-            }
-        }
-        None
+        start_of(self.plan, start)
     }
 
     fn begin(&self, code: &mut Code, number: u64) {
@@ -354,9 +448,10 @@ pub fn functions(area: Area, first: u32, debug_print: Option<u32>) -> (Vec<Funct
                 count(area),
                 digits(),
                 line(area, first + 1, debug_print),
-                print(area, first + 2),
+                begin(area, first + 2),
+                end(area, first + 2),
             ];
-            (functions, Calls { count: first, print: Some(first + 3) })
+            (functions, Calls { count: first, print: Some(Printing { begin: first + 3, end: first + 4 }) })
         }
     }
 }
@@ -526,7 +621,7 @@ fn digits() -> Function {
     }
 }
 
-/// `line(kind, first, second, third)`: prints a line.
+/// `line(kind, first, second, third)`: prints a line, counts it, and adds it to the checksum as `mix_line` does.
 fn line(area: Area, digits: u32, debug_print: u32) -> Function {
     let line = area.header + LINE;
     let mut code = Code::new();
@@ -541,19 +636,80 @@ fn line(area: Area, digits: u32, debug_print: u32) -> Function {
     code.i64_const(line as i64);
     code.i64_const(LENGTH as i64);
     code.call(debug_print);
+    add_one(&mut code, area.header + LINES);
+    let sum = 4;
+    load(&mut code, area.header + SUM);
+    code.local_set(sum);
+    for number in [0, 1, 2, 3] {
+        code.local_get(sum);
+        code.local_get(number);
+        code.op(op::I64_XOR);
+        code.i64_const(MIX as i64);
+        code.op(op::I64_MUL);
+        code.local_tee(sum);
+        code.local_get(sum);
+        code.i64_const(32);
+        code.op(op::I64_SHR_U);
+        code.op(op::I64_XOR);
+        code.local_set(sum);
+    }
+    code.i64_const((area.header + SUM) as i64);
+    code.local_get(sum);
+    code.memory(op::I64_STORE);
     Function {
         parameters: vec![ValType::I64, ValType::I64, ValType::I64, ValType::I64],
         results: Vec::new(),
-        locals: Vec::new(),
+        locals: vec![ValType::I64],
         code,
     }
 }
 
-/// `print(is_trap)`: prints each path that is counted, then how many weren't, and, before a trap, the paths of the
-/// open calls. Then nothing is counted any more.
-fn print(area: Area, line: u32) -> Function {
+/// `begin(row)`: prints that a message begins, whose entry point has the row, unless one is open. The checksum starts
+/// with that line.
+fn begin(area: Area, line: u32) -> Function {
+    let mut code = Code::new();
+    load(&mut code, area.header + OPEN);
+    code.op(op::I64_EQZ);
+    code.begin(op::IF);
+    code.i64_const((area.header + SUM) as i64);
+    code.i64_const(0);
+    code.memory(op::I64_STORE);
+    code.i64_const(BEGIN as i64);
+    code.local_get(0);
+    code.i64_const(0);
+    code.i64_const(0);
+    code.call(line);
+    code.i64_const((area.header + LINES) as i64);
+    code.i64_const(0);
+    code.memory(op::I64_STORE);
+    code.op(op::END);
+    add_one(&mut code, area.header + OPEN);
+    Function { parameters: vec![ValType::I64], results: Vec::new(), locals: Vec::new(), code }
+}
+
+/// `end(is_trap)`: prints each path that is counted, then how many weren't, and, before a trap, the paths of the open
+/// calls. Last come the checksum and how many lines that were. Then nothing is counted any more. If an entry point
+/// returns to another one, the message goes on, and nothing is printed yet.
+fn end(area: Area, line: u32) -> Function {
     let (is_trap, at, end) = (0, 1, 2);
     let mut code = Code::new();
+    code.local_get(is_trap);
+    code.op(op::I32_EQZ);
+    code.begin(op::IF);
+    {
+        code.i64_const((area.header + OPEN) as i64);
+        load(&mut code, area.header + OPEN);
+        code.i64_const(1);
+        code.op(op::I64_SUB);
+        code.memory(op::I64_STORE);
+        load(&mut code, area.header + OPEN);
+        code.op(op::I64_EQZ);
+        code.op(op::I32_EQZ);
+        code.begin(op::IF);
+        code.op(op::RETURN);
+        code.op(op::END);
+    }
+    code.op(op::END);
     code.i64_const(area.paths as i64);
     code.local_set(at);
     load(&mut code, area.header + COUNTED);
@@ -628,6 +784,11 @@ fn print(area: Area, line: u32) -> Function {
         });
     }
     code.op(op::END);
+    code.i64_const(FINISH as i64);
+    code.i64_const(0);
+    load(&mut code, area.header + SUM);
+    load(&mut code, area.header + LINES);
+    code.call(line);
     Function {
         parameters: vec![ValType::I32],
         results: Vec::new(),
@@ -653,70 +814,196 @@ fn each(code: &mut Code, at: u32, end: u32, size: u64, body: impl Fn(&mut Code))
 }
 
 /// A line's letters: a path that was taken to its end, with its row, its number and its count; a path that a trap cut
-/// short, with its row, its number and one more than the last decision that it had passed, or 0; and how many paths
-/// had no room, after 0 for ones that were taken to their ends and 1 for ones that were cut short.
+/// short, with its row, its number and one more than the last decision that it had passed, or 0; how many paths had no
+/// room, after 0 for ones that were taken to their ends and 1 for ones that were cut short; the beginning of a message,
+/// with its entry point's row; and its end, with the checksum of its lines from the beginning on, and how many it
+/// printed in between.
 const TAKEN: u8 = b't';
 const CUT: u8 = b'c';
 const MISSED: u8 = b'm';
+const BEGIN: u8 = b'b';
+const FINISH: u8 = b'e';
 
 fn hexadecimal(text: &str) -> Option<u64> {
     if text.len() == 16 { u64::from_str_radix(text, 16).ok() } else { None }
 }
 
+/// The kind and the numbers of a line of paths, from what follows its stamp, or `None` if it isn't whole.
+fn line_of(words: &[&str]) -> Option<(u8, u64, u64, u64)> {
+    let [kind, first, second, third, ..] = words else {
+        return None;
+    };
+    let [kind] = kind.as_bytes() else {
+        return None;
+    };
+    if ![TAKEN, CUT, MISSED, BEGIN, FINISH].contains(kind) {
+        return None;
+    }
+    Some((*kind, hexadecimal(first)?, hexadecimal(second)?, hexadecimal(third)?))
+}
+
+/// Which messages a text has whole. Each prints a line where it begins, its lines, and where it ends, how many those
+/// were and their checksum. A message that was lost in part breaks that order, also if a line of its own can't be read:
+/// then there are fewer than its end says. If the start of one is followed by the rest of another, the checksum shows
+/// it, unless the two had the same lines.
+struct Messages {
+    /// How many lines the message that has begun has so far, and the checksum of its first and those.
+    open: Option<(u64, u64)>,
+    /// Whether the lines are those of a message without a beginning, which is lost already.
+    stray: bool,
+    lost: u64,
+    /// The first line that shows a loss.
+    place: usize,
+}
+
+impl Messages {
+    fn lose(&mut self, place: usize) {
+        if self.lost == 0 {
+            self.place = place;
+        }
+        self.lost = self.lost.saturating_add(1);
+    }
+
+    fn begin(&mut self, place: usize, numbers: [u64; 3]) {
+        if self.open.is_some() {
+            self.lose(place);
+        }
+        self.open = Some((0, mix_line(0, BEGIN, numbers)));
+        self.stray = false;
+    }
+
+    /// A line of a message that is no beginning and no end.
+    fn add(&mut self, place: usize, kind: u8, numbers: [u64; 3]) {
+        match self.open {
+            Some((lines, sum)) => self.open = Some((lines.saturating_add(1), mix_line(sum, kind, numbers))),
+            None => self.miss(place),
+        }
+    }
+
+    /// A line that no open message has, or one that can't be read. If a message is open, its end shows whether the line
+    /// was one of its own. If none is, the line may be all that is left of one.
+    fn miss(&mut self, place: usize) {
+        if self.open.is_none() && !self.stray {
+            self.lose(place);
+            self.stray = true;
+        }
+    }
+
+    fn end(&mut self, place: usize, printed: u64, sum: u64) {
+        if !self.stray && self.open != Some((printed, sum)) {
+            self.lose(place);
+        }
+        self.open = None;
+        self.stray = false;
+    }
+}
+
+/// What a text gives.
+pub struct Reading {
+    pub record: String,
+    /// What the record lacks, as errors. The record says it too.
+    pub lacks: Vec<String>,
+    /// How many lines are of modules with other functions.
+    pub others: u64,
+}
+
 /// The record of what modules with these functions wrote: every line of a text that has one, wherever in it, so that
-/// it may be a log. Lines of other modules are left out, since a log may have several canisters' lines. The number
-/// that comes with it is how many paths had no room and aren't in the record.
-pub fn record(rows: &Rows<'_>, krate: &str, text: &str) -> Result<(String, u64), String> {
+/// it may be a log. Lines of other modules are left out, since a log may have several canisters' lines. A line that
+/// was cut is left out too, and then a message isn't whole.
+pub fn record(rows: &Rows<'_>, krate: &str, text: &str) -> Result<Reading, String> {
     let mut taken = Taken::new(u64::MAX);
     let mut missed = 0u64;
     let mut found = false;
-    let mut others = false;
+    let mut others = 0u64;
+    let mut messages = Messages { open: None, stray: false, lost: 0, place: 0 };
+    let mut last = 0;
     for (place, whole) in text.lines().enumerate() {
+        let place = place + 1;
         let Some((_, rest)) = whole.split_once(WORD) else {
+            if whole.ends_with(WORD.trim_ascii_end()) {
+                messages.miss(place);
+            }
             continue;
         };
-        let bad = |what: &str| format!("error: line {}: {what}", place + 1);
         let words: Vec<&str> = rest.split_ascii_whitespace().collect();
-        if words.first().and_then(|stamp| hexadecimal(stamp)).is_some_and(|stamp| stamp != rows.stamp) {
-            others = true;
+        let (stamp, numbers) = match words.as_slice() {
+            [stamp, numbers @ ..] => (hexadecimal(stamp), numbers),
+            [] => (None, [].as_slice()),
+        };
+        let Some(stamp) = stamp else {
+            messages.miss(place);
+            continue;
+        };
+        if stamp != rows.stamp {
+            others = others.saturating_add(1);
             continue;
         }
         found = true;
-        let [_, kind, first, second, third, ..] = words.as_slice() else {
-            return Err(bad("a cut line of paths"));
+        last = place;
+        let Some((kind, first, second, third)) = line_of(numbers) else {
+            messages.miss(place);
+            continue;
         };
-        let numbers = (hexadecimal(first), hexadecimal(second), hexadecimal(third));
-        let (Some(first), Some(second), Some(third)) = numbers else {
-            return Err(bad("a cut line of paths"));
-        };
-        if *kind == "m" {
+        if kind == BEGIN {
+            messages.begin(place, [first, second, third]);
+            continue;
+        }
+        if kind == FINISH {
+            messages.end(place, third, second);
+            continue;
+        }
+        messages.add(place, kind, [first, second, third]);
+        if kind == MISSED {
             missed = missed.saturating_add(third);
             continue;
         }
+        let bad = || format!("error: line {place}: a path that the function doesn't have");
         let row = rows.rows.get(first as usize);
         let route = row.and_then(|row| row.plan.as_ref()).and_then(|plan| plan.route(second));
         let (Some(row), Some(route)) = (row, route) else {
-            return Err(bad("a path that the function doesn't have"));
+            return Err(bad());
         };
-        let (cut, times) = match *kind {
-            "t" => (None, third),
-            "c" if third == 0 => (Some(None), 1),
-            "c" => {
-                let last = (third - 1) as usize;
-                if !route.choices.iter().any(|(decision, _)| *decision == last) {
-                    return Err(bad("a path that the function doesn't have"));
-                }
-                (Some(Some(last)), 1)
+        let (cut, times) = if kind == TAKEN {
+            (None, third)
+        } else if third == 0 {
+            (Some(None), 1)
+        } else {
+            let last = (third - 1) as usize;
+            if !route.choices.iter().any(|(decision, _)| *decision == last) {
+                return Err(bad());
             }
-            _ => return Err(bad("a cut line of paths")),
+            (Some(Some(last)), 1)
         };
         taken.add(row.function.id(), row.function.name().as_str(), row.function.item(), &route, cut, times);
     }
-    if !found && others {
+    if !found && others != 0 {
         return Err(String::from("error: every line of paths is of a module that was made from other MIR files"));
     }
     if !found {
         return Err(String::from("error: the text has no line of paths"));
     }
-    Ok((taken.finish(krate), missed))
+    if messages.open.is_some() {
+        messages.lose(last);
+    }
+
+    let mut lacks = Vec::new();
+    for row in &rows.rows {
+        if row.plan.is_none() {
+            taken.incomplete.uninstrumented.push(row.function.id());
+            let name = row.function.name();
+            lacks.push(format!("error: the record lacks the paths of {}, which aren't counted", name.as_str()));
+        }
+    }
+    if missed != 0 {
+        lacks.push(format!("error: {missed} times there was no room to count a path: the record lacks them"));
+    }
+    if messages.lost != 0 {
+        lacks.push(format!(
+            "error: {} messages aren't whole, as line {} shows first: the record lacks paths of theirs",
+            messages.lost, messages.place
+        ));
+    }
+    taken.incomplete.capacity = missed;
+    taken.incomplete.messages = Some(messages.lost);
+    Ok(Reading { record: taken.finish(krate), lacks, others })
 }

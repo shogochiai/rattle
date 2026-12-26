@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Takes each of the 131,072 paths of a function with 17 decisions once. A module has room for half as many.
+
+macro_rules! ones {
+    ($bits:ident: $($at:literal)*) => {{
+        let mut sum = 0u32;
+        $(
+            if ($bits >> $at) & 1 == 1 {
+                sum += 1;
+            }
+        )*
+        sum
+    }};
+}
+
+fn each(bits: u32) -> u32 {
+    ones!(bits: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)
+}
+
+fn main() -> u8 {
+    let mut most = 0;
+    let mut bits = 0;
+    while bits < 1 << 17 {
+        let sum = each(bits);
+        if sum > most {
+            most = sum;
+        }
+        bits += 1;
+    }
+    most as u8
+}
