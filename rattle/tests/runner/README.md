@@ -8,6 +8,8 @@ A `#[test] fn name() { .. }` passes if it returns. Each runs in a process of its
 
 A crate's `test_deps` are the crates that only its tests name, as in `checked`.
 
+To see which paths through a program a run took, and which it didn't, see [the paths through a crate's MIR](../../compiler/mir/paths/README.md).
+
 ## Tests are proved
 
 Tests and their helpers are proved like any function, by every build of a proved crate. So one with undefined behavior or a false `ensures` fails that build. The tests' executable gets a verdict, that it is safe.

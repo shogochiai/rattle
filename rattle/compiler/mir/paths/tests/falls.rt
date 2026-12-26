@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program that panics inside a call, which ends one path and cuts the others short.
+
+/// Its second call never returns.
+fn small(n: u8) -> u8 {
+    if n > 9 {
+        panic!();
+    }
+    n
+}
+
+fn twice(n: u8) -> u8 {
+    small(n).wrapping_add(small(n.wrapping_mul(2)))
+}
+
+pub fn main() -> u8 {
+    twice(6)
+}

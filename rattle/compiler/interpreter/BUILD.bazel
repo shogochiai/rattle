@@ -19,6 +19,7 @@ rattle_library(
         "//compiler/lemmas/std:std_lemmas",
         "//compiler/limits",
         "//compiler/mir",
+        "//compiler/mir/paths:mir_paths",
         "//library/std",
     ],
 )

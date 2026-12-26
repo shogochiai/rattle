@@ -11,6 +11,7 @@ use base::ItemId;
 use layout::ItemMap;
 use limits::CompilationConfig;
 use mir::{Declaration, Function, PackedDeclaration, PackedFunction, Static};
+use mir_paths::Taken;
 use std::collections::HashMap;
 use std::mem;
 
@@ -81,6 +82,22 @@ impl Program {
         Machine::new(self, options, options.limits.max_interpreted_steps).run(entry, arguments)
     }
 
+    /// Runs the program as `run` does, and also gives the paths that the run took through each
+    /// function that it called, in the numbers of `mir_paths`. For a function, the record lists at
+    /// most `limit` different paths that a call took to their end, and as many that the end of the
+    /// run cut short. A run is the same with and without its record.
+    pub fn run_recording(
+        &self,
+        entry: ItemId,
+        arguments: &[u128],
+        options: &Options,
+        limit: u64,
+    ) -> (Run, Taken) {
+        Machine::new(self, options, options.limits.max_interpreted_steps).run_recording(
+            entry, arguments, limit,
+        )
+    }
+
     /// Runs a function that takes nothing, and gives a static named `id` that holds its result.
     /// It needs only the statics that it reads, and can't write to any.
     pub fn compute(
@@ -110,6 +127,11 @@ impl Program {
     pub(crate) fn function(&self, id: ItemId) -> Result<(&str, Function<'_>), Fault> {
         let found = self.functions.get(&id).ok_or(Fault::UnknownItem(id))?;
         Ok((found.name.as_str(), found.function.get()))
+    }
+
+    /// The same function as `function` gives, in the bytes that it is kept in.
+    pub(crate) fn packed(&self, id: ItemId) -> Option<&PackedFunction> {
+        Some(&self.functions.get(&id)?.function)
     }
 
     pub(crate) fn any_trait(&self) -> Option<ItemId> {

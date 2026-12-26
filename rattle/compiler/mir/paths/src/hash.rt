@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The hash that says which MIR a function's paths are of. The dump has it,
-//! so whoever reads one can tell whether it is of the code that they have.
+//! The hash that says which MIR a function's paths are of. The dump has it, and so has every record,
+//! so whoever reads the two together can tell whether they are of the same code.
 
 use base::ItemId;
 use mir::PackedFunction;

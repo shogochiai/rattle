@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The paths that a run takes, in the numbers of the dump. Whatever runs the MIR tells a `Taken`
+//! each call, each arm that a path takes, and where each path ends. FORMAT.md gives the format.
+
+use crate::chart::{Chart, Mark};
+use crate::hash::{MirHash, push_hash};
+use crate::json::{push_choices, push_count, push_end, push_index, push_start, push_string};
+use crate::run::{End, Start};
+use base::ItemId;
+use mir::PackedFunction;
+use std::collections::HashMap;
+use std::mem::replace;
+
+/// A reader checks this. It changes when a field's meaning does.
+const VERSION: u64 = 1;
+
+/// A path, which is a whole one if it has an end.
+#[derive(Clone, PartialEq, Eq, Hash, Drop)]
+struct Way {
+    start: Start,
+    /// Each decision that it has passed, with the arm that it took there.
+    choices: Vec<(usize, usize)>,
+    end: Option<End>,
+}
+
+/// The path that one call of a function is on, and where in the function the call is.
+#[derive(Drop)]
+pub struct Trail {
+    /// Where the function is among those that the run has called.
+    function: usize,
+    /// The number of each body that the call is inside, with the function's own first. Any past
+    /// the running body are left from bodies that the call has been inside.
+    bodies: Vec<usize>,
+    /// The path so far.
+    way: Way,
+    /// Whether the call is on a path. It is on none before it starts, and after a path's end.
+    is_open: bool,
+}
+
+impl Trail {
+    fn new(function: usize) -> Self {
+        let mut bodies = Vec::new();
+        bodies.push(0);
+        Trail {
+            function,
+            bodies,
+            way: Way {
+                start: Start::Entry,
+                choices: Vec::new(),
+                end: None,
+            },
+            is_open: false,
+        }
+    }
+
+    /// Starts a path. One that was open is dropped.
+    fn begin(&mut self, start: Start) {
+        self.way.start = start;
+        self.way.choices.clear();
+        self.way.end = None;
+        self.is_open = true;
+    }
+
+    /// Notes that the call goes into a body. `depth` is how many bodies it was inside, with the
+    /// function's own.
+    fn go_in(&mut self, depth: usize, body: usize) {
+        self.bodies.truncate(depth);
+        // A call that has lost its place doesn't find it again.
+        if self.bodies.len() == depth {
+            self.bodies.push(body);
+        }
+    }
+}
+
+/// A path, with how many times the run took it.
+#[derive(Drop)]
+struct Path {
+    way: Way,
+    count: u64,
+}
+
+/// The paths of one kind through one function.
+#[derive(Drop)]
+struct Paths {
+    /// In the order that the run first took them.
+    listed: Vec<Path>,
+    /// Where each is in that list.
+    places: HashMap<Way, usize>,
+    /// Where the path is that the run took last. A loop takes one path many times in a row.
+    latest: usize,
+    /// How many times the run took a path that isn't listed, since the list was full.
+    unlisted: u64,
+}
+
+impl Paths {
+    fn new() -> Self {
+        Paths {
+            listed: Vec::new(),
+            places: HashMap::new(),
+            latest: 0,
+            unlisted: 0,
+        }
+    }
+
+    fn add(&mut self, way: &Way, limit: u64) {
+        if let Some(path) = self.listed.get_mut(self.latest)
+            && path.way == *way
+        {
+            path.count = path.count.saturating_add(1);
+            return;
+        }
+
+        let known = self.places.get(way).copied();
+        if let Some(place) = known {
+            if let Some(path) = self.listed.get_mut(place) {
+                path.count = path.count.saturating_add(1);
+            }
+            self.latest = place;
+        } else if (self.listed.len() as u64) < limit {
+            self.latest = self.listed.len();
+            self.places.insert(way.clone(), self.listed.len());
+            self.listed.push(Path {
+                way: way.clone(),
+                count: 1,
+            });
+        } else {
+            self.unlisted = self.unlisted.saturating_add(1);
+        }
+    }
+}
+
+/// What a run took through one function.
+#[derive(Drop)]
+struct Tally {
+    id: ItemId,
+    hash: MirHash,
+    name: String,
+    chart: Chart,
+    calls: u64,
+    /// How many times a path took each arm, with the arms of all the decisions in one list.
+    counts: Vec<u64>,
+    /// The paths that reached their ends.
+    ended: Paths,
+    /// The paths that the run's end cut short.
+    cut: Paths,
+}
+
+impl Tally {
+    /// An arm that the decision doesn't have is counted nowhere.
+    fn count_arm(&mut self, decision: usize, arm: usize) {
+        let place = self.chart.arms_before(decision).saturating_add(arm);
+        if place < self.chart.arms_before(decision.saturating_add(1))
+            && let Some(count) = self.counts.get_mut(place)
+        {
+            *count = count.saturating_add(1);
+        }
+    }
+}
+
+/// What a run took, which grows as it runs.
+#[derive(Drop)]
+pub struct Taken {
+    /// A function with more paths than this lists only the first that the run took.
+    limit: u64,
+    /// The functions that the run called, in the order of their first calls.
+    tallies: Vec<Tally>,
+    numbers: HashMap<ItemId, usize>,
+}
+
+impl Taken {
+    pub fn new(limit: u64) -> Self {
+        Taken {
+            limit,
+            tallies: Vec::new(),
+            numbers: HashMap::new(),
+        }
+    }
+
+    /// Counts a call of a function that the run has called before, and gives the call's trail,
+    /// which is on no path yet. For a function that is new to the run it gives nothing, and
+    /// `enter_new` is the one to call.
+    pub fn enter(&mut self, id: ItemId) -> Option<Trail> {
+        let function = *self.numbers.get(&id)?;
+        if let Some(tally) = self.tallies.get_mut(function) {
+            tally.calls = tally.calls.saturating_add(1);
+        }
+        Some(Trail::new(function))
+    }
+
+    /// Counts the first call of a function, whose name is only for a reader.
+    pub fn enter_new(&mut self, id: ItemId, name: &str, function: &PackedFunction) -> Trail {
+        let chart = Chart::new(&function.get());
+        let mut counts = Vec::new();
+        for _ in 0..chart.all_arms() {
+            counts.push(0);
+        }
+        let number = self.tallies.len();
+        self.numbers.insert(id, number);
+        self.tallies.push(Tally {
+            id,
+            hash: MirHash::of(id, function),
+            name: String::from(name),
+            chart,
+            calls: 1,
+            counts,
+            ended: Paths::new(),
+            cut: Paths::new(),
+        });
+        Trail::new(number)
+    }
+
+    /// Starts the path of a call that runs its function from the top.
+    pub fn start(&self, trail: &mut Trail) {
+        trail.begin(Start::Entry);
+    }
+
+    /// Starts the path of a coroutine's call that goes on from a label, which is given by its
+    /// bits. A call that goes on from a label that the function doesn't have is on no path, and
+    /// nothing more is known of where it is.
+    pub fn resume(&self, trail: &mut Trail, label: u128) {
+        trail.is_open = false;
+        trail.bodies.clear();
+        let Some(tally) = self.tallies.get(trail.function) else {
+            return;
+        };
+        let Some((label, around)) = tally.chart.label(label) else {
+            return;
+        };
+        for body in around.iter() {
+            trail.bodies.push(*body);
+        }
+        trail.begin(Start::Label(label));
+    }
+
+    /// What a statement is, in the function that a call is of. `depth` is how many bodies the
+    /// call is inside, with the function's own, and `place` is the statement's number in the
+    /// innermost, counting from 1.
+    #[inline]
+    pub fn mark(&self, trail: &Trail, depth: usize, place: usize) -> Mark {
+        let Some(index) = depth.checked_sub(1) else {
+            return Mark::Plain;
+        };
+        match (self.tallies.get(trail.function), trail.bodies.get(index)) {
+            (Some(tally), Some(body)) => tally.chart.mark(*body, place),
+            _ => Mark::Plain,
+        }
+    }
+
+    /// Notes that a call goes into the body of a `Block`, a `Loop`, a `WithStorage` or a
+    /// `WithWitness`, which has the number that the statement's mark gives. `depth` is how many
+    /// bodies the call was inside.
+    pub fn go_in(&self, trail: &mut Trail, depth: usize, body: usize) {
+        trail.go_in(depth, body);
+    }
+
+    /// Counts the arm that a call takes at a decision, adds it to the call's path, and notes that
+    /// the call goes into the arm's body. `first` is the number of the first arm's body, as the
+    /// decision's mark gives it, and `depth` is how many bodies the call was inside.
+    pub fn choose(
+        &mut self,
+        trail: &mut Trail,
+        depth: usize,
+        decision: usize,
+        first: usize,
+        arm: usize,
+    ) {
+        trail.go_in(depth, first.saturating_add(arm));
+        if trail.is_open {
+            trail.way.choices.push((decision, arm));
+        }
+        if let Some(tally) = self.tallies.get_mut(trail.function) {
+            tally.count_arm(decision, arm);
+        }
+    }
+
+    /// Notes that a loop goes round: the call's path ends there, and its next one starts at the
+    /// loop. `depth` is how many bodies the call is inside up to the loop's own.
+    pub fn repeat(&mut self, trail: &mut Trail, depth: usize) {
+        trail.bodies.truncate(depth);
+        let index = match (
+            self.tallies.get(trail.function),
+            trail.bodies.get(depth.saturating_sub(1)),
+        ) {
+            (Some(tally), Some(body)) if trail.bodies.len() == depth => tally.chart.loop_of(*body),
+            _ => None,
+        };
+        match index {
+            Some(index) => {
+                self.end(trail, End::Repeat(index));
+                trail.begin(Start::Loop(index));
+            }
+            // The call is not where its function has a loop, so nothing is known of its path.
+            None => trail.is_open = false,
+        }
+    }
+
+    /// Counts a path that has reached its end. The call is then on no path.
+    pub fn end(&mut self, trail: &mut Trail, end: End) {
+        if !replace(&mut trail.is_open, false) {
+            return;
+        }
+        trail.way.end = Some(end);
+        if let Some(tally) = self.tallies.get_mut(trail.function) {
+            tally.ended.add(&trail.way, self.limit);
+        }
+    }
+
+    /// Counts the path that a call is on when the run ends, which cuts it short.
+    pub fn cut(&mut self, trail: &Trail) {
+        if !trail.is_open {
+            return;
+        }
+        if let Some(tally) = self.tallies.get_mut(trail.function) {
+            tally.cut.add(&trail.way, self.limit);
+        }
+    }
+
+    /// The whole record, as JSON.
+    pub fn finish(&self, krate: &str) -> String {
+        let mut text = String::from("{\"version\":");
+        push_count(&mut text, VERSION);
+        text.push_str(",\"crate\":");
+        push_string(&mut text, krate);
+        text.push_str(",\"limit\":");
+        push_count(&mut text, self.limit);
+        text.push_str(",\"functions\":[");
+
+        let mut totals = Totals {
+            calls: 0,
+            branches: 0,
+            ended: 0,
+            cut: 0,
+            unlisted: 0,
+        };
+        for (place, tally) in self.tallies.iter().enumerate() {
+            if place != 0 {
+                text.push(',');
+            }
+            push_tally(&mut text, tally, &mut totals);
+        }
+
+        text.push_str("\n],\"totals\":{\"functions\":");
+        push_index(&mut text, self.tallies.len());
+        text.push_str(",\"calls\":");
+        push_count(&mut text, totals.calls);
+        text.push_str(",\"branches\":");
+        push_count(&mut text, totals.branches);
+        text.push_str(",\"paths\":");
+        push_count(&mut text, totals.ended);
+        text.push_str(",\"cut\":");
+        push_count(&mut text, totals.cut);
+        text.push_str(",\"unlisted\":");
+        push_count(&mut text, totals.unlisted);
+        text.push_str("}}\n");
+        text
+    }
+}
+
+/// The sums over a record's functions.
+#[derive(Drop)]
+struct Totals {
+    calls: u64,
+    /// How many arms were taken at least once.
+    branches: u64,
+    /// How many different paths are listed that reached their ends, and that were cut short.
+    ended: u64,
+    cut: u64,
+    /// How many times a path was taken that isn't listed.
+    unlisted: u64,
+}
+
+fn push_tally(out: &mut String, tally: &Tally, totals: &mut Totals) {
+    out.push_str("\n{\"name\":");
+    push_string(out, tally.name.as_str());
+    out.push_str(&format!(",\"id\":\"{:016x}\"", tally.id.to_bits()));
+    out.push_str(",\"mir_hash\":");
+    push_hash(out, &tally.hash);
+    out.push_str(",\"calls\":");
+    push_count(out, tally.calls);
+    totals.calls = totals.calls.saturating_add(tally.calls);
+
+    out.push_str(",\"arms\":[");
+    for decision in 0..tally.chart.decisions() {
+        if decision != 0 {
+            out.push(',');
+        }
+        let from = tally.chart.arms_before(decision);
+        let until = tally.chart.arms_before(decision.saturating_add(1));
+        out.push('[');
+        for place in from..until {
+            if place != from {
+                out.push(',');
+            }
+            let count = match tally.counts.get(place) {
+                Some(count) => *count,
+                None => 0,
+            };
+            push_count(out, count);
+            if count != 0 {
+                totals.branches = totals.branches.saturating_add(1);
+            }
+        }
+        out.push(']');
+    }
+
+    out.push_str("],\"taken\":[");
+    push_paths(out, &tally.ended);
+    out.push_str("],\"cut\":[");
+    push_paths(out, &tally.cut);
+    out.push_str("],\"unlisted\":");
+    let unlisted = tally.ended.unlisted.saturating_add(tally.cut.unlisted);
+    push_count(out, unlisted);
+    out.push('}');
+
+    totals.ended = totals.ended.saturating_add(tally.ended.listed.len() as u64);
+    totals.cut = totals.cut.saturating_add(tally.cut.listed.len() as u64);
+    totals.unlisted = totals.unlisted.saturating_add(unlisted);
+}
+
+/// Adds each path on a line of its own.
+fn push_paths(out: &mut String, paths: &Paths) {
+    for (place, path) in paths.listed.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        push_path(out, path);
+    }
+}
+
+fn push_path(out: &mut String, path: &Path) {
+    out.push_str("\n {\"start\":");
+    push_start(out, path.way.start);
+    out.push_str(",\"choices\":");
+    push_choices(out, &path.way.choices);
+    if let Some(end) = path.way.end {
+        out.push_str(",\"end\":");
+        push_end(out, end);
+    }
+    out.push_str(",\"count\":");
+    push_count(out, path.count);
+    out.push('}');
+}
