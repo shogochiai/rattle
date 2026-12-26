@@ -153,6 +153,17 @@ logic_test(
 )
 
 logic_test(
+    name = "system_calls_test",
+    size = "small",
+    compiler = "//bazel:rattle",
+    data = ["//library/core:core_files"],
+    program = "system_calls.sh",
+    tags = [
+        "runs_program",
+    ],
+)
+
+logic_test(
     name = "stale_test",
     compiler = "//bazel:rattle",
     data = ["//library/core:core_files"],

@@ -64,7 +64,9 @@ pub fn imports(boundary: &Boundary) -> Vec<u8> {
         names.insert(function);
     }
     for import in &boundary.imports {
-        names.insert(import.as_str());
+        if foreign::system_call(import.as_str()).is_none() {
+            names.insert(import.as_str());
+        }
     }
     for (export, _) in &boundary.exports {
         names.insert(export.as_str());

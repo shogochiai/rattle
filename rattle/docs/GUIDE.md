@@ -275,7 +275,7 @@ See the READMEs for [`core`](../library/core/README.md) and [`std`](../library/s
 ## What is missing
 
 - **Language features**: There is no `static mut`, `union`, `repr(packed)`, `repr(C)` on enums, `asm!`, `core::arch` or `include_bytes!`. We also don't have procedural macros, build scripts or a package manager.
-- **A full standard library**: The library has most of the usual types, but it lacks their rarer methods and can't start a process. `os::linux` only has some system calls, and it doesn't have `mmap` or `io_uring`.
+- **A full standard library**: The library has most of the usual types, but it lacks their rarer methods and can't start a process, except by [importing Linux's calls](../compiler/backend/abi/ffi/README.md#system-calls). `os::linux` only has some system calls, and it doesn't have `mmap` or `io_uring`.
 - **Library contracts**: All but a few modules of the library are proven safe, but most of it doesn't have functional contracts yet. For example, you can't prove anything that depends on what some iterators yield.
 - **Verified FFI**: Calling [a foreign function](../compiler/backend/abi/ffi/README.md#with-a-verdict) takes its contract as an axiom, and no theorem covers the resulting executable. A program that foreign code calls into needs `proved = False`.
 - **Complete proof generation**: The compiler can't generate proofs for [some safe code](../compiler/proving/proof-terms/README.md#what-is-unsupported), and for some valid functions it generates a proof that doesn't check. Very large functions and crates can also exceed AnTT's step limit.

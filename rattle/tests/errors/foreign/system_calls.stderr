@@ -1,0 +1,19 @@
+error: this `link_name` isn't a system call, or is one that would break what the runtime relies on
+ --> system_calls.rt:8:8
+  |
+8 |     fn returns_twice() -> isize;
+  |        ^^^^^^^^^^^^^
+
+error: this `link_name` isn't a system call, or is one that would break what the runtime relies on
+  --> system_calls.rt:11:8
+   |
+11 |     fn nameless() -> isize;
+   |        ^^^^^^^^
+
+error: this attribute has the wrong form
+  --> system_calls.rt:14:8
+   |
+14 |     fn elsewhere() -> isize;
+   |        ^^^^^^^^^
+
+found 3 errors

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+
+unsafe extern "C" {
+    #[link_name = "linux.fork"]
+    safe fn fork() -> isize;
+
+    #[link_name = "linux.vfork"]
+    fn returns_twice() -> isize;
+
+    #[link_name = "linux."]
+    fn nameless() -> isize;
+
+    #[link_name = "darwin.fork"]
+    fn elsewhere() -> isize;
+}

@@ -70,9 +70,39 @@ extern "Rust" {
 
 `rattle shims` writes a Rust function for each import, so rustc refuses a wrong name, type, marker or lifetime.
 
+## System calls
+
+An import can name one of Linux's own calls, and then the link makes it, with no foreign code:
+
+```rattle
+unsafe extern "C" {
+    #[link_name = "linux.fork"]
+    #[unconfined]
+    fn fork() -> isize
+        requires { .. };
+
+    #[link_name = "linux.execve"]
+    #[unconfined]
+    fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize
+        requires { .. };
+
+    #[link_name = "linux.exit_group"]
+    #[unconfined]
+    safe fn exit_group(status: i32) -> !;
+}
+```
+
+A program that imports nothing else needs no image, so it names no `cc_deps` and has no libc. One with an image can import them too. [The table](foreign/src/linux.rt) leaves out the calls whose usual use would break what the runtime relies on, such as `mmap` and `clone`. Others still can, such as `prctl`, `seccomp`, `io_uring_enter` or `process_vm_writev` on the process itself, so an import's contract or its caller has to rule that out. [This test](../../../../tests/ffi/processes) starts programs, and gives one a terminal.
+
+- The result is Linux's, so an error is a negative number, and nothing sets `errno`. A struct is Linux's too, which may not be C's, as for `rt_sigaction`.
+- The contract is an axiom, as for any import.
+- A `fork` isn't `safe`, since its caller has to answer for what the child does. Between it and an `execve`, the child can make any of these calls, with arguments that were ready before the `fork`. It has to end by `linux.exit_group`, since `process::exit` would also write out the text that standard output had buffered. With an image, libc doesn't know of the `fork`, so the child mustn't call it.
+- `rt_sigaction` can only ignore a signal or give it back its default, since no signal may have a handler.
+- An incremental build, `rattle build -O3` and a verdict with no image refuse these imports. To optimize such a program, link what `rattle object -O3` writes.
+
 ## Building
 
-Under Bazel, a crate that has an `extern` block or calls through a C pointer names its libraries in `cc_deps` or `rust_deps`, and so does a binary above one. An empty list is enough for libc and Rust's std. The image is linked with Rust's toolchain and std even if there are only `cc_deps`, which can add a few megabytes of trusted code.
+Under Bazel, a crate that has an `extern` block or calls through a C pointer names its libraries in `cc_deps` or `rust_deps`, and so does a binary above one. One that imports only [system calls](#system-calls) needs neither, unless it is proved: a verdict takes such an import only with an image, so give `cc_deps = []`. An empty list is enough for libc and Rust's std. The image is linked with Rust's toolchain and std even if there are only `cc_deps`, which can add a few megabytes of trusted code.
 
 The system's tools link all the foreign code into an *image*, which is an executable. It may be static or dynamic, and position independent or not. Our linker then adds the Rattle program to it:
 

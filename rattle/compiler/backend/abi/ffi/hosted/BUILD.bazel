@@ -12,6 +12,7 @@ rattle_library(
     threads = 8,
     deps = [
         "//compiler/backend/abi/ffi/adapters",
+        "//compiler/backend/abi/ffi/foreign",
         "//compiler/backend/object",
         "//compiler/backend/runtime",
         "//compiler/backend/x86/assembler",

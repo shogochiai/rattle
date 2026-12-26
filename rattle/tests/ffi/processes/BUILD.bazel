@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# The first is linked with no image, and libc starts the second.
+[
+    program_test(
+        name = name,
+        interpret = False,
+        proved = False,
+        deps = ["//library/std"],
+        **options
+    )
+    for name, options in [
+        ("processes", {}),
+        ("hosted_processes", {"cc_deps": []}),
+    ]
+]

@@ -451,7 +451,8 @@ def rattle_library(name, deps = [], cc_deps = None, rust_deps = None, uses_core 
     """A crate that others can depend on, made of its package's src/, specs/, lemmas/ and proofs/.
 
     A crate with `extern` blocks gives the libraries that define their items, in `cc_deps` or `rust_deps`.
-    An empty list is enough for libc, and for a `rust_path` in `std`.
+    An empty list is enough for libc, and for a `rust_path` in `std`. Imports of Linux's own calls need neither,
+    but a proved binary above them needs `cc_deps = []`.
 
     `test_deps` has the crates that only its tests name, and `unproved_tests` is like `unproved`, for modules that only tests have.
     """
@@ -476,7 +477,7 @@ def rattle_binary(name, deps = [], cc_deps = None, rust_deps = None, axioms = []
     config = _sizes(stack_size, table_space, foreign_stack)
     if cc_deps == None and rust_deps == None:
         if foreign_stack or foreign:
-            fail("%s calls no foreign code, so it has no use for `foreign_stack` or foreign `axioms`" % name)
+            fail("%s has no `cc_deps` or `rust_deps`, so it can't have `foreign_stack` or foreign `axioms`. If all that it imports is system calls, give `cc_deps = []`" % name)
         _binary(name = name, **(_with_tests(name, test_deps, unproved_tests, attributes) | config))
         return
 

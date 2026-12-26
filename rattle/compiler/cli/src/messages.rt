@@ -121,6 +121,10 @@ pub fn needs_image(function: &str) -> String {
     format!("the program calls foreign code through `{function}`, so it needs an `--image`")
 }
 
+pub fn needs_whole_link(function: &str) -> String {
+    format!("an incremental build can't make the system call `{function}`, so build without `--incremental` or `--watch`")
+}
+
 pub fn adapter_error(error: &adapters::Error) -> String {
     format!(
         "a value that `{}` passes to or from foreign code is too large",

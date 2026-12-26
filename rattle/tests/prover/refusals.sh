@@ -808,6 +808,12 @@ step contracts
 step theorem --contracts "$work/contracts"
 refuses verdict "getpid.*which is foreign" "$work/theorem"
 
+# Nor does one that makes a system call by an import.
+echo 'unsafe extern "C" { #[link_name = "linux.getpid"] safe fn id() -> isize; } fn main() -> u8 { id(); 7 }' > "$work/main.rt"
+step contracts
+step theorem --contracts "$work/contracts"
+refuses verdict "id.*which is foreign" "$work/theorem"
+
 # Nothing is assumed of an unsafe one until it says when it may be called, so only unproved code can call it.
 calls='mod calls { fn close_any(it: u32) { unsafe { crate::close(it) } } }'
 echo "unsafe extern \"C\" { fn close(it: u32); } $calls" > "$work/main.rt"
