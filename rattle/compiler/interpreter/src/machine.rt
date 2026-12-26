@@ -37,7 +37,7 @@ use base::ItemId;
 use layout::Concrete;
 use limits::Limit;
 use mir::{AbortKind, PackedDeclaration, Ty};
-use mir_paths::Taken;
+use mir_paths::{LeftThread, Taken};
 use std::mem;
 
 #[derive(Drop)]
@@ -99,21 +99,43 @@ impl<'a> Machine<'a> {
     {
         self.evaluator.taken = Some(Taken::new(limit));
         let outcome = self.run_to_end(entry, arguments);
-        let taken = self.stop_recording(limit);
+        let is_cut_off = self.is_cut_off(outcome);
+        let taken = self.stop_recording(limit, is_cut_off);
         (self.report(outcome), taken)
     }
 
     /// Takes the run's record. The calls that are still running were each on a path, which the
-    /// run's end cuts short.
-    fn stop_recording(&mut self, limit: u64) -> Taken {
+    /// run's end cuts short. A thread that has not ended would have gone on, so the record says that
+    /// it lacks what the thread would have done. The first thread is among them only if the run was
+    /// cut off: where the program ended itself, it had no more to do.
+    fn stop_recording(&mut self, limit: u64, is_cut_off: bool) -> Taken {
         let mut taken = match self.evaluator.taken.take() {
             Some(taken) => taken,
             None => Taken::new(limit),
         };
-        for thread in self.threads.iter() {
+        for (id, thread) in self.threads.iter().enumerate() {
+            let mut left = LeftThread {
+                first: None,
+                open: 0,
+            };
             for frame in thread.frames.iter() {
                 frame.stop(&mut taken);
+                if let Some(function) = frame.recorded() {
+                    left.first = left.first.or(Some(function));
+                    left.open = left.open.saturating_add(1);
+                }
             }
+            let is_left = if id == 0 { is_cut_off } else { !thread.frames.is_empty() };
+            if is_left {
+                taken.incomplete.threads.push(left);
+            }
+        }
+        // The first thread hadn't even started, as where a static has no room.
+        if is_cut_off && self.threads.is_empty() {
+            taken.incomplete.threads.push(LeftThread {
+                first: None,
+                open: 0,
+            });
         }
         taken
     }
@@ -384,6 +406,27 @@ impl<'a> Machine<'a> {
         }
         let reached = self.limit_reached(outcome, Limit::InterpretedSteps);
         Run::new(outcome, reached, &self.evaluator.world, backtrace)
+    }
+
+    /// Whether the interpreter ended the run, by a limit or where it has no way to go on, and not the
+    /// program itself. An abort after a refused block may be the program's answer to that.
+    fn is_cut_off(&self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Returned(_)
+            | Outcome::ReturnedNonScalar
+            | Outcome::Exited(_)
+            | Outcome::Faulted(_)
+            | Outcome::Deadlocked => false,
+            Outcome::Aborted(_) => self.limit_reached(outcome, Limit::InterpretedSteps).is_some(),
+            Outcome::OutOfSteps
+            | Outcome::Undeclared(_)
+            | Outcome::LacksSystemCall
+            | Outcome::NoRoomForStatic(_)
+            | Outcome::NoRoomForArray
+            | Outcome::TooComplex
+            | Outcome::Reached(_)
+            | Outcome::ReadCell => true,
+        }
     }
 
     /// A refused block counts even if the program went on.

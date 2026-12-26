@@ -470,6 +470,14 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// The call's function, if a record has the call, which it does from the call's first step.
+    pub(crate) fn recorded(&self) -> Option<ItemId> {
+        match self.trail.as_ref() {
+            Some(_) => Some(self.id),
+            None => None,
+        }
+    }
+
     /// Takes the value that a callee returned.
     pub(crate) fn finish_call<level l>(
         &mut self,

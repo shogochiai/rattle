@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a record lacks of what its run did. Every record says it, also when it lacks nothing, so a
+//! reader can tell a whole record from one whose writer had no way to say. FORMAT.md gives the keys.
+
+use crate::json::{push_count, push_id};
+use base::ItemId;
+
+/// A thread that was still running when the run ended.
+#[derive(Drop)]
+pub struct LeftThread {
+    /// The function of its first call that the record has, or `None` if it has none.
+    pub first: Option<ItemId>,
+    /// How many of those calls had not returned.
+    pub open: u64,
+}
+
+/// What a record lacks. What runs the program fills it in. No writer here runs a child that `fork`
+/// made, and none meets a call that it can't note, so those two keys are always empty.
+#[derive(Drop)]
+pub struct Incomplete {
+    /// How many times a path ended, or was cut short, where whatever counted it had no room. The
+    /// ones that `Taken` leaves out by its own limit come on top.
+    pub capacity: u64,
+    /// The functions whose paths nothing counted.
+    pub uninstrumented: Vec<ItemId>,
+    /// The threads that had not ended. The first one is among them only if a limit stopped the run.
+    pub threads: Vec<LeftThread>,
+    /// How many messages of a canister began and have no end. Only a WebAssembly module's record
+    /// has the key.
+    pub messages: Option<u64>,
+}
+
+impl Incomplete {
+    /// What a record starts with, which is that it lacks nothing.
+    pub(crate) fn nothing() -> Self {
+        Incomplete {
+            capacity: 0,
+            uninstrumented: Vec::new(),
+            threads: Vec::new(),
+            messages: None,
+        }
+    }
+}
+
+/// Adds the object. `unlisted` is how many times `Taken` left a path out.
+pub(crate) fn push_incomplete(out: &mut String, it: &Incomplete, unlisted: u64) {
+    out.push_str("{\"capacity\":");
+    push_count(out, it.capacity.saturating_add(unlisted));
+    out.push_str(",\"uninstrumented\":[");
+    for (place, id) in it.uninstrumented.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        push_id(out, *id);
+    }
+    out.push_str("],\"threads\":[");
+    for (place, thread) in it.threads.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        match thread.first {
+            Some(id) => push_id(out, id),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"open\":");
+        push_count(out, thread.open);
+        out.push('}');
+    }
+    out.push_str("],\"forks\":0,\"skipped\":[]");
+    if let Some(messages) = it.messages {
+        out.push_str(",\"messages\":");
+        push_count(out, messages);
+    }
+    out.push('}');
+}
