@@ -1,6 +1,6 @@
-# The file of paths
+# The files of paths
 
-This is the reference for the file that `rattle mir --dump-paths` writes. [The README](README.md) says what it is for, and has an example.
+This is the reference for the files that `rattle mir --dump-paths` and `rattle interpret --record-paths` write. [The README](README.md) says what they are for, and has an example.
 
 ## What counts
 
@@ -54,7 +54,7 @@ Each function has these.
 |---|---|
 | `name` | Its path, such as `app::shapes::area` or `app::impl-Shape-for-Square::area`. A closure's is like `app::run::closure-1::Fn::call`, and the `poll` of an `async fn` like `app::fetch::future::impl-Future::poll`. |
 | `id` | The hash of that path, which the compiler's other files name it by, as 16 hex digits |
-| `mir_hash` | Which MIR the function has, [below](#which-code-the-paths-are-of), as 64 hex digits |
+| `mir_hash` | Which MIR the function has, [below](#which-code-a-record-is-of), as 64 hex digits |
 | `entry` | `"start"`, or `"resume"` for a coroutine |
 | `at` | Where the item starts that the function is written in, as `path:line:column`. [Below](#where-a-decision-is-written) says which functions have none. |
 | `decisions` | Each decision: its `kind`, `"cond"` or `"switch"`; how many `arms` it has; for a switch, the `keys` of each arm but the last; `unreachable`, `always` and `dead` as above, where they apply; the `weights` of its arms, as [below](#the-number-of-a-path); and `at`, `from` and `macros` as below, where they are known. A key is the bits of a value as a string of digits, so an `i8`'s -1 is `"255"`. It is a string because it can be as large as a `u128`. |
@@ -99,11 +99,11 @@ What comes next is the number of a decision, or an `end` as a path has it, such 
 - **How many there are** is one sum over `next`, from the last decision to the first. In numbers without a limit it is right also where `paths` stopped.
 - **The arms that some path takes** are those that aren't `null`.
 
-## Which code the paths are of
+## Which code a record is of
 
-A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump gives a function's `mir_hash`. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it.
+A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump and every record of a run give a function's `mir_hash`. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it. **A record whose `mir_hash` for a function isn't the dump's, or that has none, says nothing about that function's paths.**
 
-The functions that a library writes beside a program's `main`, such as the allocator's, have the same `id` in every program, and each program its own.
+The functions that a library writes beside a program's `main`, such as the allocator's, have the same `id` in every program, and each program its own. So read a program's record with that program's dump and those below it.
 
 ## The number of a path
 
@@ -117,7 +117,7 @@ A path's number is that of its start, in `starts`, and the weights of the arms t
 
 Nothing of that depends on what runs the code or where the counts go. Whatever adds it to a program needs just the numbers of the decisions and loops, which are in written order, and which calls never return. The starts and weights are in the dump, and so is each path that a number names, if the function's paths are listed.
 
-To name the path that a call is on before its end takes the number and the last decision that the path has passed, which is none again at each start. That path begins as the one that has the number does, up to and with that decision. Before any decision, only its start is known. Another path may have the same number at that point, so the number isn't enough by itself.
+To name the path that a call is on before its end, as a record's `cut` does, takes the number and the last decision that the path has passed, which is none again at each start. That path begins as the one that has the number does, up to and with that decision. Before any decision, only its start is known. Another path may have the same number at that point, so the number isn't enough by itself.
 
 To read a number back, take the last start whose number is not over it, and what is left after that. Then, at each decision that the path comes to, take the last arm whose weight is not over what is left, and subtract it. A decision that has no arm left to take ends the path. At any other, this chooses no arm that a path can't take, though such an arm has a weight too. Which decision comes next, `graph` says.
 
@@ -150,3 +150,37 @@ Some have no place, or none of these fields.
 - **A closure and the parts of an `async fn`** are written in another item, such as a function or a static, and have that item's `at`. Their decisions have their own.
 
 To find the places, the step checks an item again and lowers nothing, as the `theorem` step does to place a proof's claims. It does so only for an item that has a decision, or that a function with one is written in, and takes the place of any other function from the text of its item. Checking again is most of what the option costs.
+
+## What a run took
+
+`rattle interpret --record-paths FILE.json` also writes the paths that the run took. The step runs the same MIR that the dump reads, and numbers each function's decisions, loops and labels as the dump does. So a path in the record is one of the dump's, by its function's `id` and its own `start`, `choices` and `end`.
+
+```sh
+rattle interpret --crate-name app --output app.outcome --record-paths app.taken.json core.mir app.mir
+```
+
+The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. The interpreter records only when it is asked to, and the run is the same with the record as without it.
+
+`--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
+
+The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `crate` whose `main` ran, the `limit` of that run, and these.
+
+| Field | Meaning |
+|---|---|
+| `functions` | The functions that the run called, in the order of their first calls. One that it never called is not there. A call counts from the first step that it runs, so neither is one that the run ended before any step of. |
+| `totals` | How many `functions` the run called and how many `calls` it made, how many arms it took at least once (`branches`), how many different `paths` and `cut` paths the record lists, and the sum of `unlisted` |
+
+Each function has these.
+
+| Field | Meaning |
+|---|---|
+| `name`, `id`, `mir_hash` | As in the dump |
+| `calls` | How many times the run called it. Each `poll` of a coroutine is a call, and so is one of a coroutine that has finished, which aborts before it reaches a label. |
+| `arms` | For each decision, how many times the run took each of its arms |
+| `taken` | Each path that the run took to its end, in the order that it first did: the path's `start`, `choices` and `end` as in the dump, and the `count` of the times |
+| `cut` | Each path that a call was on when the run ended: its `start`, the `choices` that it had made by then, and a `count`. It has no `end`. |
+| `unlisted` | How many times the run took a path that the limit left out of `taken` or of `cut` |
+
+A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short, unless that path has ended at a call that never returns, as `"diverges"`, or at an `Abort`, as `"abort"`. A panic is a call of a function that never returns, such as `std::rt::panic`, and so is each call that the panic makes on its way to the abort. So those calls and the one that panics have ended their paths, and a call further out is cut short if the function that it called may return. A cut path's choices are the first ones of some of the dump's paths, and that call ran none of those to its end, though another call may have.
+
+Two calls that have not returned are on no path at all. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.

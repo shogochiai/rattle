@@ -59,14 +59,27 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
     options.system_calls = runtime::system_call_names();
     options.limits = arguments.effort();
     options.seed = arguments.seed.unwrap_or(0);
-    let run = program.run(main, &[], &options);
+    let (run, taken) = match arguments.record_output {
+        Some(_) => {
+            let (run, taken) = program.run_recording(main, &[], &options, arguments.record_limit());
+            (run, Some(taken))
+        }
+        None => (program.run(main, &[], &options), None),
+    };
     std::io::stdout().write_all(run.stdout()).map_err(
         |error| format!("error: can't print the program's output: {error}"),
     )?;
     std::io::stderr().write_all(run.stderr()).map_err(
         |error| format!("error: can't print the program's errors: {error}"),
     )?;
-    disk::write(arguments.output, format!("{run}\n").as_bytes())
+    disk::write(arguments.output, format!("{run}\n").as_bytes())?;
+    // The record comes last, so that one that can't be written takes nothing else of the run with it.
+    match (arguments.record_output, taken) {
+        (Some(path), Some(taken)) => {
+            disk::write(path, taken.finish(arguments.crate_name).as_bytes())
+        }
+        _ => Ok(()),
+    }
 }
 
 #[never_panics]

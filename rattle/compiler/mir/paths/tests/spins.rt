@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program that never ends, so a run of it stops when it is out of steps, inside nested calls.
+
+/// Never returns.
+fn spins() -> u8 {
+    let mut n = 0u8;
+    loop {
+        n = n.wrapping_add(1);
+    }
+}
+
+/// Its calls are on three different paths when the run stops inside the innermost one.
+fn descends(n: u8) -> u8 {
+    if n == 0 {
+        spins()
+    } else if n < 3 {
+        descends(n.wrapping_sub(1)).wrapping_add(1)
+    } else {
+        descends(n.wrapping_sub(1)).wrapping_add(2)
+    }
+}
+
+pub fn main() -> u8 {
+    descends(4)
+}

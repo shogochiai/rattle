@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a run has to know of a function to name the paths that it takes: the number of each
+//! decision, each loop and each body. `Run` numbers the decisions and the loops in the same order.
+
+use crate::never::Nevers;
+use mir::{Arm, Body, Function, List, Statement, Walk};
+
+/// What one statement is, to a run that records its paths.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    /// Nothing to record.
+    Plain,
+    /// A `Cond` or a `Switch`: its number, and the number of its first arm's body. Its other arms'
+    /// bodies have the numbers after that one.
+    Decision(usize, usize),
+    /// A `Loop`: its number, and its body's.
+    Loop(usize, usize),
+    /// A `Block`, a `WithStorage` or a `WithWitness`: its body's number.
+    Inner(usize),
+    /// A call that never returns.
+    Diverges,
+}
+
+/// What to do where a body ends.
+#[derive(Drop)]
+enum Frame<'a> {
+    Inner,
+    Storage,
+    /// How many terms and locals there were outside a `WithWitness`.
+    Witness(usize, usize),
+    /// An arm's own number, and the arms after it.
+    Arm(usize, List<'a, Arm<'a>>, Option<Body<'a>>),
+}
+
+/// A label that a coroutine can go on from, with the numbers of the bodies around it. The first is
+/// the function's own body, and the last is the one that the label is in.
+#[derive(Drop)]
+struct Label {
+    label: u32,
+    around: Vec<usize>,
+}
+
+/// The numbers of one function. A body's number is its place among the bodies, and the function's
+/// own body is 0.
+#[derive(Drop)]
+pub struct Chart {
+    /// Each body's statements, in order. What follows a body's last mark here is plain.
+    bodies: Vec<Vec<Mark>>,
+    /// For each body, one more than the number of the loop that it is the body of, or 0.
+    rounds: Vec<usize>,
+    /// For each decision, how many arms the ones before it have together. The last entry is how
+    /// many they all have.
+    arms: Vec<usize>,
+    loops: usize,
+    labels: Vec<Label>,
+}
+
+impl Chart {
+    pub fn new(function: &Function<'_>) -> Self {
+        let mut pass = Pass {
+            chart: Chart {
+                bodies: Vec::new(),
+                rounds: Vec::new(),
+                arms: Vec::new(),
+                loops: 0,
+                labels: Vec::new(),
+            },
+            nevers: Nevers::new(),
+            around: Vec::new(),
+            storages: 0,
+        };
+        pass.chart.bodies.push(Vec::new());
+        pass.chart.rounds.push(0);
+        pass.chart.arms.push(0);
+        pass.around.push(0);
+        pass.nevers.begin(function);
+
+        let mut walk = Walk::new(function.body.clone());
+        'statements: loop {
+            if let Some(statement) = walk.next() {
+                pass.statement(&mut walk, statement);
+            } else if let Some(frame) = walk.leave() {
+                pass.leave(&mut walk, frame);
+            } else {
+                break;
+            }
+        }
+
+        let Pass {
+            mut chart,
+            nevers: _,
+            around: _,
+            storages: _,
+        } = pass;
+        for marks in chart.bodies.iter_mut() {
+            'plain: while matches!(marks.last(), Some(Mark::Plain)) {
+                let _unused = marks.pop();
+            }
+        }
+        chart
+    }
+
+    /// What the statement at this place of a body is. Places count from 1, as a backtrace's do.
+    #[inline]
+    pub fn mark(&self, body: usize, place: usize) -> Mark {
+        let Some(index) = place.checked_sub(1) else {
+            return Mark::Plain;
+        };
+        match self.bodies.get(body) {
+            Some(marks) => match marks.get(index) {
+                Some(mark) => *mark,
+                None => Mark::Plain,
+            },
+            None => Mark::Plain,
+        }
+    }
+
+    /// The first label with these bits that a coroutine can go on from, which is one that is in no
+    /// `WithStorage` or `WithWitness`, and the numbers of the bodies around it.
+    pub fn label(&self, label: u128) -> Option<(u32, &[usize])> {
+        for known in self.labels.iter() {
+            if known.label as u128 == label {
+                return Some((known.label, known.around.as_slice()));
+            }
+        }
+        None
+    }
+
+    /// The number of the loop that this is the body of.
+    pub fn loop_of(&self, body: usize) -> Option<usize> {
+        (*self.rounds.get(body)?).checked_sub(1)
+    }
+
+    pub fn decisions(&self) -> usize {
+        self.arms.len().saturating_sub(1)
+    }
+
+    /// How many arms the decisions before this one have together.
+    pub fn arms_before(&self, decision: usize) -> usize {
+        match self.arms.get(decision) {
+            Some(arms) => *arms,
+            None => self.all_arms(),
+        }
+    }
+
+    pub fn all_arms(&self) -> usize {
+        match self.arms.last() {
+            Some(arms) => *arms,
+            None => 0,
+        }
+    }
+}
+
+/// The pass that numbers a function.
+#[derive(Drop)]
+struct Pass {
+    chart: Chart,
+    nevers: Nevers,
+    /// The numbers of the bodies around the next statement.
+    around: Vec<usize>,
+    /// How many `WithStorage` and `WithWitness` are around it.
+    storages: usize,
+}
+
+impl Pass {
+    fn statement<'a>(&mut self, walk: &mut Walk<'a, Frame<'a>>, statement: Statement<'a>) {
+        match statement {
+            Statement::Call(result, _, _) => {
+                if self.nevers.has(result) {
+                    self.add(Mark::Diverges);
+                } else {
+                    self.add(Mark::Plain);
+                }
+            }
+            Statement::WithStorage(_, _, body) => {
+                let inner = self.add_body();
+                self.add(Mark::Inner(inner));
+                self.storages = self.storages.saturating_add(1);
+                self.around.push(inner);
+                walk.enter(body, Frame::Storage);
+            }
+            Statement::WithWitness(_, _, terms, variables, body) => {
+                let (terms, locals) = self.nevers.open(terms, variables);
+                let inner = self.add_body();
+                self.add(Mark::Inner(inner));
+                self.storages = self.storages.saturating_add(1);
+                self.around.push(inner);
+                walk.enter(body, Frame::Witness(terms, locals));
+            }
+            Statement::Cond(_, on_true, on_false) => {
+                self.decide(walk, 2, on_true, List::empty(), Some(on_false));
+            }
+            Statement::Switch(_, mut arms, last) => {
+                let count = arms.len().saturating_add(1);
+                match arms.next() {
+                    Some(first) => self.decide(walk, count, first.body, arms, Some(last)),
+                    None => self.decide(walk, count, last, arms, None),
+                }
+            }
+            Statement::Block(body) => {
+                let inner = self.add_body();
+                self.add(Mark::Inner(inner));
+                self.around.push(inner);
+                walk.enter(body, Frame::Inner);
+            }
+            Statement::Loop(body) => {
+                let index = self.chart.loops;
+                self.chart.loops = index.saturating_add(1);
+                let inner = self.add_body();
+                if let Some(round) = self.chart.rounds.get_mut(inner) {
+                    *round = index.saturating_add(1);
+                }
+                self.add(Mark::Loop(index, inner));
+                self.around.push(inner);
+                walk.enter(body, Frame::Inner);
+            }
+            Statement::Label(label) => {
+                self.add(Mark::Plain);
+                if self.storages == 0 && self.chart.label(label as u128).is_none() {
+                    self.chart.labels.push(Label {
+                        label,
+                        around: self.around.clone(),
+                    });
+                }
+            }
+            Statement::Assign(..)
+            | Statement::Store(..)
+            | Statement::Vector(..)
+            | Statement::Bulk(..)
+            | Statement::ReadConstant(..)
+            | Statement::Exit(_)
+            | Statement::Return(_)
+            | Statement::Abort(_)
+            | Statement::Unreachable => self.add(Mark::Plain),
+        }
+    }
+
+    fn leave<'a>(&mut self, walk: &mut Walk<'a, Frame<'a>>, frame: Frame<'a>) {
+        let _unused = self.around.pop();
+        match frame {
+            Frame::Inner => {}
+            Frame::Storage => self.storages = self.storages.saturating_sub(1),
+            Frame::Witness(terms, locals) => {
+                self.nevers.close(terms, locals);
+                self.storages = self.storages.saturating_sub(1);
+            }
+            Frame::Arm(number, mut arms, mut last) => {
+                let next = match arms.next() {
+                    Some(arm) => Some(arm.body),
+                    None => last.take(),
+                };
+                if let Some(body) = next {
+                    let number = number.saturating_add(1);
+                    self.around.push(number);
+                    walk.enter(body, Frame::Arm(number, arms, last));
+                }
+            }
+        }
+    }
+
+    /// Numbers a decision and the bodies of its arms, and enters the first. `arms` and `last` are
+    /// the arms after that one.
+    fn decide<'a>(
+        &mut self,
+        walk: &mut Walk<'a, Frame<'a>>,
+        count: usize,
+        first: Body<'a>,
+        arms: List<'a, Arm<'a>>,
+        last: Option<Body<'a>>,
+    ) {
+        let index = self.chart.decisions();
+        let before = self.chart.all_arms();
+        self.chart.arms.push(before.saturating_add(count));
+
+        let number = self.chart.bodies.len();
+        for _ in 0..count {
+            self.chart.bodies.push(Vec::new());
+            self.chart.rounds.push(0);
+        }
+        self.add(Mark::Decision(index, number));
+        self.around.push(number);
+        walk.enter(first, Frame::Arm(number, arms, last));
+    }
+
+    /// Adds a body, and gives its number.
+    fn add_body(&mut self) -> usize {
+        let number = self.chart.bodies.len();
+        self.chart.bodies.push(Vec::new());
+        self.chart.rounds.push(0);
+        number
+    }
+
+    /// Adds the mark of the next statement of the innermost body.
+    fn add(&mut self, mark: Mark) {
+        let body = match self.around.last() {
+            Some(body) => *body,
+            None => return,
+        };
+        if let Some(marks) = self.chart.bodies.get_mut(body) {
+            marks.push(mark);
+        }
+    }
+}
