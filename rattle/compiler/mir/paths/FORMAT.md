@@ -1,6 +1,6 @@
 # The files of paths
 
-This is the reference for the files that `rattle mir --dump-paths` and `rattle interpret --record-paths` write. [The README](README.md) says what they are for, and has an example.
+This is the reference for the files that `rattle mir --dump-paths` and `rattle interpret --record-paths` write, and for what every record of a run says of [what it lacks](#what-a-record-lacks). [The README](README.md) says what they are for, and has an example.
 
 ## What counts
 
@@ -167,6 +167,7 @@ The file is one JSON object like the dump, with each function and each path on a
 
 | Field | Meaning |
 |---|---|
+| `incomplete` | What the record lacks, [below](#what-a-record-lacks), on a line of its own |
 | `functions` | The functions that the run called, in the order of their first calls. One that it never called is not there. A call counts from the first step that it runs, so neither is one that the run ended before any step of. |
 | `totals` | How many `functions` the run called and how many `calls` it made, how many arms it took at least once (`branches`), how many different `paths` and `cut` paths the record lists, and the sum of `unlisted` |
 
@@ -183,7 +184,44 @@ Each function has these.
 
 A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short, unless that path has ended at a call that never returns, as `"diverges"`, or at an `Abort`, as `"abort"`. A panic is a call of a function that never returns, such as `std::rt::panic`, and so is each call that the panic makes on its way to the abort. So those calls and the one that panics have ended their paths, and a call further out is cut short if the function that it called may return. A cut path's choices are the first ones of some of the dump's paths, and that call ran none of those to its end, though another call may have.
 
-Two calls that have not returned are on no path at all. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.
+Two calls that have not returned are on no path at all. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. If it is the first call of a thread, `threads` in `incomplete` still has the thread. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.
+
+## What a record lacks
+
+A path that a record doesn't have was not taken, or the record lacks it. So every record has an object `incomplete` that says what it lacks: the interpreter's, a compiled program's and a WebAssembly module's. It has all of these keys, also where the record lacks nothing, which is then this:
+
+```json
+"incomplete":{"capacity":0,"uninstrumented":[],"threads":[],"forks":0,"skipped":[]}
+```
+
+| Key | Meaning |
+|---|---|
+| `capacity` | How many times a path ended, or was cut short, where there was no room to list or count it |
+| `uninstrumented` | The `id`s of the functions that the program has and whose paths nothing counts. `null` means that the writer can't know them. |
+| `threads` | Each thread that was still running when the record was written, as `{"id":ID,"open":N}`: the function of its first call that was recorded, and how many of its calls had not returned. The `id` is `null` if no such call is known. The first thread is only among them if a limit stopped the run. |
+| `forks` | How many times a forked child is known to have lost some of its paths |
+| `skipped` | The `id`s of the functions that had a call which couldn't be noted. A `null` at the end stands for more of them. |
+| `messages` | Only in a WebAssembly module's record: how many of a canister's messages have no beginning, no end, or not all of their lines in between |
+
+**A record is whole only if it has each of the first five keys, and each is 0 or `[]`,** and so is `messages` where it is. A record with anything else there, or without the object or one of its keys, says which paths a run took, but not which it didn't: a tool that measures coverage has to refuse it. A `null` has to be made up for in another way, or it counts as a loss.
+
+| Key | The interpreter | A compiled program | A WebAssembly module |
+|---|---|---|---|
+| `capacity` | The sum of `unlisted`, which `--record-paths-limit` decides | 0, as it has no limit | What its tables had no room for |
+| `uninstrumented` | `[]` | `null` | The functions with too many paths to number, and others that it doesn't count |
+| `threads` | Yes | Yes | `[]` |
+| `forks` | 0, as it runs no child | Yes | 0 |
+| `skipped` | `[]` | Yes | `[]` |
+
+What `cut` has is no loss: the record says where each of those calls was. Neither is how the program ended its run, by a return, an exit, an abort or a panic, or how it failed. The `--output` of `interpret` says that. But where the interpreter stopped the run, the first thread would have gone on, so `threads` has it, before the others. That is so for a run that is out of steps, for one that reaches another of the interpreter's limits, also if it then aborts, and for one that needs what the interpreter doesn't have, such as a system call. The interpreter ends with 0 whether or not its record lacks something.
+
+In a compiled program's record, a `null` in `threads` can also be a thread that has made calls and is about to end. If the program can't read the system's list of its threads, there is always one `null`, whether or not a thread is left.
+
+**A thread can have another `id` in the interpreter's record than in a compiled program's.** The interpreter records every function, so it names the thread's outermost one, which is the library's for a thread that `std::thread` starts. A compiled program names the first one of a crate that was compiled with the calls, and the library has none. So don't look for an `id` of one in the other.
+
+No key says that a record has a function which no dump has, or a function with another `mir_hash`. The writer doesn't have the dumps, so only a reader can tell. It has to refuse such a record too, as `tests/agrees.awk` does.
+
+A thread that the program has joined can still be there, if `join` returns before the thread has run its last steps. In the interpreter the schedule decides that, and so `--seed`.
 
 ## What a compiled program took
 

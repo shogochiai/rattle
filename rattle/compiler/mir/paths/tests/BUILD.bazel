@@ -30,6 +30,7 @@ logic_test(
         "agrees.awk",
         "falls.json",
         "falls.rt",
+        "leaves.rt",
         "spins.rt",
         "turns.json",
         "turns.rt",

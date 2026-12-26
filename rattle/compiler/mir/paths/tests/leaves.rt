@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program whose `main` returns while two of its three threads still run. The last may not have
+//! taken a step by then, which is up to the schedule. It is compiled as the crate `os`,
+//! which can start threads with no library but core.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+#[intrinsic = "spawn"]
+unsafe fn spawn<T>(entry: unsafe fn(*mut T), argument: *mut T, stack_size: u64) -> bool;
+
+static ENDS: AtomicU32 = AtomicU32::new(0);
+static STAYS: AtomicU32 = AtomicU32::new(0);
+
+/// Says that it runs, and never returns.
+fn stay(flag: &AtomicU32) -> ! {
+    loop {
+        flag.store(1, Ordering::SeqCst);
+    }
+}
+
+fn wait(flag: &AtomicU32) {
+    while flag.load(Ordering::SeqCst) == 0 {}
+}
+
+unsafe fn ends(_: *mut u8) {
+    ENDS.store(1, Ordering::SeqCst);
+}
+
+unsafe fn stays(_: *mut u8) {
+    stay(&STAYS)
+}
+
+unsafe fn is_late(_: *mut u8) {
+    stay(&STAYS)
+}
+
+fn pause(length: u32) {
+    let mut rounds = 0u32;
+    while rounds < length {
+        rounds = rounds.wrapping_add(1);
+    }
+}
+
+/// Starts a thread that is given nothing.
+fn start(entry: unsafe fn(*mut u8)) {
+    let mut nothing = 0u8;
+    unsafe { spawn(entry, &raw mut nothing, 0) };
+}
+
+pub fn main() -> u8 {
+    start(ends);
+    wait(&ENDS);
+    start(stays);
+    wait(&STAYS);
+    // The first thread has set its flag, and gets ample time to return.
+    pause(2000);
+    start(is_late);
+    pause(15);
+    0
+}

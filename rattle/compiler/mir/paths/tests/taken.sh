@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Checks what `interpret --record-paths` writes for programs whose runs take some of their paths, for ones that stop
-# inside a call, and for one that runs out of steps. It runs no code that the compiler emits.
+# inside a call, for one that runs out of steps, and for one that leaves threads that still run. It runs no code that
+# the compiler emits.
 set -euo pipefail
 
 rattle=$(realpath -s "$RATTLE")
@@ -16,9 +17,15 @@ without_hashes() {
     sed -E 's/"mir_hash":"[0-9a-f]{64}"/"mir_hash":""/g' "$1"
 }
 
+# fails WHY
+fails() {
+    echo "$1"
+    exit 1
+}
+
 # step STEP CRATE ARGUMENT...
 step() {
-    "$rattle" "$1" --crate-name "$2" --library-crates core --output "$2.$1" "${@:3}"
+    "$rattle" "$1" --crate-name "$2" --library-crates core,os --output "$2.$1" "${@:3}"
 }
 
 # refuses MESSAGE STEP CRATE ARGUMENT...
@@ -35,9 +42,20 @@ own() {
         is_own' "$2"
 }
 
-# agrees RECORD DUMP...
+# agrees RECORD DUMP...: the record lacks nothing, or just what `lacks` is set to.
 agrees() {
-    awk -v record="$1" -f "$here/agrees.awk" "${@:2}" "$1"
+    awk -v record="$1" -v lacks="${lacks:-}" -f "$here/agrees.awk" "${@:2}" "$1"
+}
+
+# disagrees WHY RECORD DUMP...: such a record is refused.
+disagrees() {
+    ! agrees "${@:2}" > errors || fails "$2 should be refused: $1"
+    grep -qF "$1" errors || { cat errors; fails "$2 should be refused: $1"; }
+}
+
+# lacking CAPACITY [THREADS]: what a record says that lacks only these.
+lacking() {
+    echo "{\"capacity\":$1,\"uninstrumented\":[],\"threads\":[${2:-}],\"forks\":0,\"skipped\":[]}"
 }
 
 # sums RECORD: each function, with how many times the run took a path through it, listed or not.
@@ -55,10 +73,16 @@ sums() {
         END { if (id != "") print id, times }' "$1"
 }
 
-# framed RECORD CRATE LIMIT: the record starts with whose run it is of, and ends with the sums of what it says of each
-# function.
+# framed RECORD CRATE LIMIT [THREADS]: the record starts with whose run it is of and what it lacks, and ends with the
+# sums of what it says of each function. It lacks the paths that are only counted, and what these threads would do.
 framed() {
-    diff <(head -n 1 "$1") <(echo "{\"version\":1,\"crate\":\"$2\",\"limit\":$3,\"functions\":[") || return 1
+    local unlisted
+    unlisted=$(tail -n 1 "$1" | sed -nE 's/.*"unlisted":([0-9]+)\}\}$/\1/p')
+    diff <(head -n 3 "$1") - << END || return 1
+{"version":1,"crate":"$2","limit":$3,
+"incomplete":$(lacking "$unlisted" "${4:-}"),
+"functions":[
+END
     diff <(tail -n 1 "$1") <(awk '
         /^\],"totals":/ { next }
         /^\{"name":/ {
@@ -105,6 +129,24 @@ grep -qx 'returned 0' walks.interpret
 grep -qx 'aborted: UserAbort' falls.interpret
 grep -qx 'aborted: UserAbort' turns.interpret
 
+# A record is refused if it doesn't say whether it lacks something, or has not every key.
+grep -v '^"incomplete":' walks.json > silent.json
+disagrees 'does not say what it lacks' silent.json core.paths.json walks.paths.json
+for key in capacity uninstrumented threads forks skipped; do
+    sed -E "/^\"incomplete\":/s/\"$key\":(0|\[\]),?//" walks.json > silent.json
+    ! cmp -s walks.json silent.json || fails "walks.json has no $key"
+    disagrees 'lacks something' silent.json core.paths.json walks.paths.json
+done
+
+# So is one that was cut off, or that has fewer functions or calls than its totals say.
+head -n 3 walks.json > short.json
+disagrees 'without its totals' short.json core.paths.json walks.paths.json
+sed '/^{"name":"walks::main"/,/"unlisted":/d' walks.json > short.json
+! cmp -s walks.json short.json || fails "walks.json has no main"
+disagrees 'another number of functions' short.json core.paths.json walks.paths.json
+sed -E '/^\],"totals":/s/"calls":/&1/' walks.json > short.json
+disagrees 'another number of calls' short.json core.paths.json walks.paths.json
+
 # Over the limit, the paths that a run took are only counted. No other count depends on the limit.
 step interpret walks --record-paths counted.json --record-paths-limit 0 core.mir walks.mir
 framed counted.json walks 0
@@ -115,9 +157,11 @@ counts() {
 diff <(counts walks.json) <(counts counted.json)
 diff <(sums walks.json) <(sums counted.json)
 grep -q '"unlisted":[1-9]' counted.json
+disagrees 'lacks something' counted.json core.paths.json walks.paths.json
 
 # A run that is out of steps cuts the path of each call that it is inside. `spins` never ends, so that is where its
-# run stops, however many steps the library's functions take.
+# run stops, however many steps the library's functions take. Its first thread would have gone on, so the record names
+# it as one that is left. Beside the seven open calls of `spins`, one of the library's may be open.
 step mir spins "${below[@]}" --dump-paths spins.paths.json "$here/spins.rt"
 out_of_steps() {
     step interpret spins --max-interpreted-steps 10000 "$@" core.mir spins.mir
@@ -127,8 +171,11 @@ out_of_steps
 mv spins.interpret plain.interpret
 out_of_steps --record-paths spins.json
 cmp plain.interpret spins.interpret
-framed spins.json spins 256
-agrees spins.json core.paths.json spins.paths.json
+stopped=$(sed -nE 's/^"incomplete":.*"threads":\[(\{"id":"b3f19ec0414a5de7","open":[78]\})\],"forks":0.*/\1/p' spins.json)
+[[ -n $stopped ]] || fails "the first thread isn't left: $(sed -n 2p spins.json)"
+framed spins.json spins 256 "$stopped"
+disagrees 'lacks something' spins.json core.paths.json spins.paths.json
+lacks=$(lacking 0 "$stopped") agrees spins.json core.paths.json spins.paths.json
 
 # How many times the loop in `spins` came round before the steps ran out. That is up to the library's functions, so
 # it is the one number of `spins`'s own functions that the expected records take from the run.
@@ -152,8 +199,9 @@ END
 # each next round of the loop in `spins`.
 out_of_steps --record-paths one.json --record-paths-limit 1
 cmp plain.interpret spins.interpret
-framed one.json spins 1
-agrees one.json core.paths.json spins.paths.json
+framed one.json spins 1 "$stopped"
+disagrees 'lacks something' one.json core.paths.json spins.paths.json
+lacks=$(lacking $((rounds + 3)) "$stopped") agrees one.json core.paths.json spins.paths.json
 diff <(counts spins.json) <(counts one.json)
 diff <(sums spins.json) <(sums one.json)
 diff - <(own spins one.json | without_hashes -) << END
@@ -165,6 +213,47 @@ diff - <(own spins one.json | without_hashes -) << END
  {"start":["entry"],"choices":[],"end":["repeat",0],"count":1}],"cut":[
  {"start":["loop",0],"choices":[],"count":1}],"unlisted":$rounds}
 END
+
+# Another limit stops a run in the same way, also one that ends it as an abort would. An abort of the program's own
+# does not, as in `falls`.
+step interpret spins --max-interpreted-call-depth 3 --record-paths deep.json core.mir spins.mir
+grep -qx 'aborted: StackOverflow' spins.interpret
+stopped='{"id":"b3f19ec0414a5de7","open":3}'
+framed deep.json spins 256 "$stopped"
+disagrees 'lacks something' deep.json core.paths.json spins.paths.json
+lacks=$(lacking 0 "$stopped") agrees deep.json core.paths.json spins.paths.json
+# Here the first thread doesn't even start, as a static of the library has no room.
+step interpret spins --max-interpreted-block-bytes 0 --record-paths none.json core.mir spins.mir
+grep -q '^has no room for the static' spins.interpret
+framed none.json spins 256 '{"id":null,"open":0}'
+
+# When `main` returns, what the other threads would still have done isn't in the record. So it names each by its first
+# call, and says how many of its calls are open. One that had no turn yet has none. The schedule decides whether the
+# last thread did, and one that has ended isn't named. The crate goes by the name of one that can start threads.
+step mir os "${below[@]}" --dump-paths leaves.paths.json "$here/leaves.rt"
+id() {
+    sed -nE "s/^\{\"name\":\"$1\",\"id\":(\"[0-9a-f]{16}\").*/\1/p" leaves.paths.json
+}
+stays="{\"id\":$(id os::stays),\"open\":[23]}"
+late="{\"id\":$(id os::is_late),\"open\":[123]}"
+never='{"id":null,"open":0}'
+had_turn=0 had_none=0
+for seed in {0..23}; do
+    step interpret os --seed $seed --record-paths leaves.json core.mir os.mir
+    grep -qx 'returned 0' os.interpret
+    threads=$(sed -nE 's/^"incomplete":.*"threads":\[(.*)\],"forks":0.*/\1/p' leaves.json)
+    if [[ $threads == $stays,$late ]]; then
+        had_turn=1
+    elif [[ $threads == $stays,$never ]]; then
+        had_none=1
+    else
+        fails "with seed $seed these threads are left: $threads"
+    fi
+    framed leaves.json os 256 "$threads"
+    disagrees 'lacks something' leaves.json core.paths.json leaves.paths.json
+    lacks=$(lacking 0 "$threads") agrees leaves.json core.paths.json leaves.paths.json
+done
+[[ $had_turn$had_none = 11 ]] || fails "no seed gives the last thread a turn, or each does: $had_turn$had_none"
 
 # A program that can't start leaves no record, and an old one doesn't outlive that.
 ! step interpret core --record-paths walks.json core.mir 2> errors || exit 1

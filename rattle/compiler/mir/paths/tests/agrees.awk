@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# awk -v record=RECORD -f agrees.awk DUMP... RECORD
+# awk -v record=RECORD [-v lacks=OBJECT] -f agrees.awk DUMP... RECORD
 #
-# Fails unless a record of a run is in the numbers of the dumps:
+# Fails unless a record of a run is whole and in the numbers of the dumps:
 #
+# - Its `incomplete` says that it lacks nothing. A record without that, or without one of its keys, is refused as one
+#   that lacks something is. OBJECT is what a record has there that is meant to lack something.
+# - It ends with its totals, and has as many functions and calls as they say. So one that was cut off is refused.
 # - Each function that the record has is one that the dumps have, with the same name, the same hash of
 #   its MIR and as many arms in each decision.
 # - Where the dumps list its paths, each path that the run took to its end is one of them, and each one
@@ -12,6 +15,7 @@
 #   from the entry or a label, but for a coroutine's call that aborts before a label. And each time that
 #   it took an arm, it was on a path that takes that arm.
 
+BEGIN { whole = "{\"capacity\":0,\"uninstrumented\":[],\"threads\":[],\"forks\":0,\"skipped\":[]" }
 function fail(why) { print FILENAME ":" FNR ": " why; failed = 1; exit 1 }
 function settle(  key) {
     if (current == "" || unlisted > 0) return
@@ -48,7 +52,24 @@ FILENAME != record && /^ \{"start":/ {
     next
 }
 FILENAME != record { next }
-/^\],"totals":/ { settle(); next }
+/^"incomplete":/ {
+    says = substr($0, 14)
+    sub(/,$/, "", says)
+    has_said += 1
+    # A module's record has one key more.
+    if (lacks == "" ? says != whole "}" && says != whole ",\"messages\":0}" : says != lacks)
+        fail("a record that lacks something: " says)
+    next
+}
+/^\],"totals":/ {
+    settle()
+    has_ended += 1
+    match($0, /"functions":[0-9]+/)
+    if (substr($0, RSTART + 12, RLENGTH - 12) + 0 != functions + 0) fail("totals of another number of functions")
+    match($0, /"calls":[0-9]+/)
+    if (substr($0, RSTART + 8, RLENGTH - 8) + 0 != all_calls + 0) fail("totals of another number of calls")
+    next
+}
 /^\{"name":/ {
     settle()
     match($0, /"id":"[0-9a-f]+"/)
@@ -56,6 +77,8 @@ FILENAME != record { next }
     current = id
     match($0, /"calls":[0-9]+/)
     calls = substr($0, RSTART + 8, RLENGTH - 8) + 0
+    functions += 1
+    all_calls += calls
     starts = 0
     unlisted = 0
     split("", took)
@@ -108,5 +131,7 @@ id in counted { next }
 }
 END {
     if (!failed) settle()
+    if (!failed && has_said != 1) fail("a record that does not say what it lacks")
+    if (!failed && has_ended != 1) fail("a record without its totals")
     exit failed
 }

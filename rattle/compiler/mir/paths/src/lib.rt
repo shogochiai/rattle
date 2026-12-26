@@ -11,6 +11,7 @@ mod calls;
 mod chart;
 mod graph;
 mod hash;
+mod incomplete;
 mod json;
 mod never;
 mod plan;
@@ -21,6 +22,7 @@ mod written;
 pub use crate::calls::{RECORDER, with_calls};
 pub use crate::chart::{Chart, Mark};
 pub use crate::hash::MirHash;
+pub use crate::incomplete::{Incomplete, LeftThread};
 pub use crate::plan::{Plan, Route};
 pub use crate::run::{End, Start};
 pub use crate::taken::{Taken, Trail};
@@ -28,7 +30,7 @@ pub use crate::written::{Source, Whence, Written};
 use crate::graph::push_graph;
 use crate::hash::push_hash;
 use crate::json::{
-    push_choices, push_count, push_end, push_index, push_indices, push_start, push_string,
+    push_choices, push_count, push_end, push_id, push_index, push_indices, push_start, push_string,
 };
 use crate::run::{Decision, Ends, Found, Run};
 use crate::written::{fits, push_written};
@@ -125,8 +127,8 @@ impl Dump {
         }
         self.text.push_str("\n{\"name\":");
         push_string(&mut self.text, name);
-        self.text
-            .push_str(&format!(",\"id\":\"{:016x}\"", id.to_bits()));
+        self.text.push_str(",\"id\":");
+        push_id(&mut self.text, id);
         self.text.push_str(",\"mir_hash\":");
         push_hash(&mut self.text, &hash);
         self.hashes.push(hash);
