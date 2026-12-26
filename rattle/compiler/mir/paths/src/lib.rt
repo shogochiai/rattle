@@ -7,14 +7,19 @@
 #![total(derives)]
 #![never_panics]
 
+mod chart;
 mod graph;
 mod hash;
 mod json;
 mod never;
 mod plan;
 mod run;
+mod taken;
 mod written;
 
+pub use crate::chart::Mark;
+pub use crate::run::End;
+pub use crate::taken::{Taken, Trail};
 pub use crate::written::{Source, Whence, Written};
 use crate::graph::push_graph;
 use crate::hash::{MirHash, push_hash};

@@ -28,6 +28,7 @@ use mir::{
     AbortKind, Arm, Body, BulkOp, Entry, Function, FunctionRef, GenericArg, Generics, List, Local,
     Operand, Place, Rvalue, Statement, Term, Ty, VectorOp,
 };
+use mir_paths::{End, Mark, Taken, Trail};
 use stack::{Machine, Step};
 use std::{mem, vec};
 
@@ -83,6 +84,33 @@ pub(crate) struct Frame<'a> {
     scopes: Vec<Scope<'a>>,
     /// Where the result of the latest call goes.
     destination: Local,
+    id: ItemId,
+    /// Which arm the latest `Cond` or `Switch` took, counting from 0. A switch's last body comes
+    /// after its arms.
+    arm: usize,
+    /// The path that the call is on, once it has taken a step in a run that records its paths.
+    trail: Option<Trail>,
+}
+
+/// What a step is about to do to the path that its call is on, in a run that records its paths.
+#[derive(Clone, Copy)]
+enum Seen {
+    /// Nothing that a path shows.
+    Other,
+    /// It takes an arm of the decision with this number. The other number is the first arm's
+    /// body's, as `Mark` gives it.
+    Decision(usize, usize),
+    /// It goes into the body with this number, which is a block's, a loop's or a storage's.
+    Inner(usize),
+    /// It calls a function that never returns.
+    Diverges,
+    /// A loop goes round. This is how many scopes there are up to the loop's own.
+    Round(usize),
+    Return,
+    Abort,
+    Unreachable,
+    /// It leaves the function's body by its end, or exits what isn't there.
+    Fault,
 }
 
 fn resolve_all<level l>(
@@ -242,6 +270,9 @@ impl<'a> Frame<'a> {
             result,
             scopes: Vec::new(),
             destination: 0,
+            id,
+            arm: 0,
+            trail: None,
         };
         frame.begin(ScopeKind::Plain, body);
         Ok(frame)
@@ -258,6 +289,10 @@ impl<'a> Frame<'a> {
               result
         }
     {
+        if evaluator.taken.is_some() {
+            return self.step_recorded(evaluator);
+        }
+
         if let Entry::Resume(tag, tag_local, label_count) = mem::replace(
             &mut self.entry,
             Entry::Start,
@@ -268,6 +303,170 @@ impl<'a> Frame<'a> {
         match self.next_statement() {
             Some(statement) => self.run_statement(evaluator, statement),
             None => self.finish_body(evaluator),
+        }
+    }
+
+    /// Takes a step as `step` does, in a run that records its paths: it also tells the record what
+    /// the step does to the path that the call is on.
+    #[inline(never)]
+    fn step_recorded<level l>(&mut self, evaluator: &mut Evaluator<'_>) -> Result<Next, Outcome>
+        logic l
+        requires { (CanRun {l}) evaluator.old.types self.old }
+        ensures {
+            (Gives {l}) evaluator.old.types evaluator.new.types
+              (λ known it. (CanRun {l}) known self.new × (CanFollow {l}) known it)
+              result
+        }
+    {
+        let program = evaluator.program;
+        if let Entry::Resume(tag, tag_local, label_count) = mem::replace(
+            &mut self.entry,
+            Entry::Start,
+        ) {
+            open(
+                &mut self.trail,
+                &mut evaluator.taken,
+                program,
+                self.id,
+                self.name,
+                false,
+            );
+            let next = self.resume(evaluator, tag, tag_local, label_count)?;
+            let label = self.resumed_at(tag_local);
+            note_label(&mut self.trail, &evaluator.taken, label);
+            return Ok(next);
+        }
+        open(
+            &mut self.trail,
+            &mut evaluator.taken,
+            program,
+            self.id,
+            self.name,
+            true,
+        );
+
+        let depth = self.scopes.len();
+        match self.next_statement() {
+            Some(statement) => {
+                let seen = self.see(&evaluator.taken, &statement);
+                match self.run_statement(evaluator, statement) {
+                    Ok(next) => {
+                        let arm = self.arm;
+                        note_done(
+                            &mut self.trail,
+                            &mut evaluator.taken,
+                            seen,
+                            depth,
+                            arm,
+                            &next,
+                        );
+                        Ok(next)
+                    }
+                    Err(outcome) => {
+                        note_failed(&mut self.trail, &mut evaluator.taken, seen);
+                        Err(outcome)
+                    }
+                }
+            }
+            None => {
+                let seen = self.see_end(depth);
+                match self.finish_body(evaluator) {
+                    Ok(next) => {
+                        let arm = self.arm;
+                        note_done(
+                            &mut self.trail,
+                            &mut evaluator.taken,
+                            seen,
+                            depth,
+                            arm,
+                            &next,
+                        );
+                        Ok(next)
+                    }
+                    Err(outcome) => {
+                        note_failed(&mut self.trail, &mut evaluator.taken, seen);
+                        Err(outcome)
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the statement that is about to run does to the path that the call is on. The
+    /// innermost scope already stands on the statement.
+    fn see(&self, taken: &Option<Taken>, statement: &Statement<'_>) -> Seen {
+        match statement {
+            Statement::Cond(..) | Statement::Switch(..) => match self.mark(taken) {
+                Mark::Decision(decision, first) => Seen::Decision(decision, first),
+                _ => Seen::Other,
+            },
+            Statement::Block(_) | Statement::WithStorage(..) | Statement::WithWitness(..) =>
+                match self.mark(taken) {
+                    Mark::Inner(body) => Seen::Inner(body),
+                    _ => Seen::Other,
+                },
+            Statement::Loop(_) => match self.mark(taken) {
+                Mark::Loop(_, body) => Seen::Inner(body),
+                _ => Seen::Other,
+            },
+            Statement::Call(..) => match self.mark(taken) {
+                Mark::Diverges => Seen::Diverges,
+                _ => Seen::Other,
+            },
+            Statement::Exit(depth) => match self.exit_target(*depth) {
+                Ok(target) => self.see_end(target.saturating_add(1)),
+                Err(_) => Seen::Fault,
+            },
+            Statement::Return(_) => Seen::Return,
+            Statement::Abort(_) => Seen::Abort,
+            Statement::Unreachable => Seen::Unreachable,
+            Statement::Assign(..)
+            | Statement::Store(..)
+            | Statement::Vector(..)
+            | Statement::Bulk(..)
+            | Statement::ReadConstant(..)
+            | Statement::Label(_) => Seen::Other,
+        }
+    }
+
+    /// What the record's chart of the function says of the statement that the innermost scope
+    /// stands on.
+    fn mark(&self, taken: &Option<Taken>) -> Mark {
+        match (taken.as_ref(), self.trail.as_ref(), self.scopes.last()) {
+            (Some(taken), Some(trail), Some(scope)) => taken.mark(
+                trail,
+                self.scopes.len(),
+                scope.position,
+            ),
+            _ => Mark::Plain,
+        }
+    }
+
+    /// What it does to the call's path to finish the body of the scope that this many scopes
+    /// reach up to. The scope is the innermost, or one that an exit is about to finish.
+    fn see_end(&self, depth: usize) -> Seen {
+        let Some(index) = depth.checked_sub(1) else {
+            return Seen::Fault;
+        };
+        if index == 0 {
+            return Seen::Fault;
+        }
+        match self.scopes.get(index) {
+            Some(scope) if matches!(scope.kind, ScopeKind::Loop) => Seen::Round(depth),
+            _ => Seen::Other,
+        }
+    }
+
+    /// The bits of the label that a coroutine's call has just gone on from.
+    fn resumed_at(&self, tag_local: Local) -> Option<u128> {
+        let (ty, integer) = self.context.local(tag_local).ok()?.as_int().ok()?;
+        Some(integer.to_bits(ty))
+    }
+
+    /// Tells a record that the run has ended while the call was on a path.
+    pub(crate) fn stop(&self, taken: &mut Taken) {
+        if let Some(trail) = self.trail.as_ref() {
+            taken.cut(trail);
         }
     }
 
@@ -514,6 +713,7 @@ impl<'a> Frame<'a> {
         }
     {
         let holds = evaluator.read(&self.context, condition)?.as_bool()?;
+        self.arm = if holds { 0 } else { 1 };
         Ok(self.begin(ScopeKind::Plain, if holds { on_true } else { on_false }))
     }
 
@@ -533,10 +733,9 @@ impl<'a> Frame<'a> {
         }
     {
         let (ty, integer) = evaluator.read(&self.context, source)?.as_int()?;
-        Ok(self.begin(
-            ScopeKind::Plain,
-            choose_arm(integer.to_bits(ty), arms, otherwise),
-        ))
+        let (arm, body) = choose_arm(integer.to_bits(ty), arms, otherwise);
+        self.arm = arm;
+        Ok(self.begin(ScopeKind::Plain, body))
     }
 
     #[inline(always)]
@@ -783,14 +982,101 @@ fn resumable_bodies<level l>(statement: Statement<'_>) -> Vec<(ScopeKind, Body<'
     }
 }
 
-/// The first arm whose keys include these bits.
-fn choose_arm<'a>(bits: u128, arms: List<'a, Arm<'a>>, otherwise: Body<'a>) -> Body<'a> {
+/// The first arm whose keys include these bits, with its place among the arms. The body for any
+/// other bits comes after them all.
+fn choose_arm<'a>(bits: u128, arms: List<'a, Arm<'a>>, otherwise: Body<'a>) -> (usize, Body<'a>) {
+    let mut place = 0usize;
     for Arm { keys, body } in arms {
         for key in keys {
             if key == bits {
-                return body;
+                return (place, body);
             }
         }
+        place = place.saturating_add(1);
     }
-    otherwise
+    (place, otherwise)
+}
+
+/// Gives a call its trail at its first step in a run that records its paths. The call's path
+/// starts there, unless it is a coroutine's, whose path starts at a label.
+fn open(
+    trail: &mut Option<Trail>,
+    taken: &mut Option<Taken>,
+    program: &Program,
+    id: ItemId,
+    name: &str,
+    is_start: bool,
+) {
+    if trail.is_some() {
+        return;
+    }
+    let Some(taken) = taken.as_mut() else {
+        return;
+    };
+    let mut new = match taken.enter(id) {
+        Some(new) => new,
+        None => match program.packed(id) {
+            Some(function) => taken.enter_new(id, name, function),
+            None => return,
+        },
+    };
+    if is_start {
+        taken.start(&mut new);
+    }
+    *trail = Some(new);
+}
+
+/// Starts the path of a coroutine's call at the label that it has gone on from.
+fn note_label(trail: &mut Option<Trail>, taken: &Option<Taken>, label: Option<u128>) {
+    let Some(trail) = trail.as_mut() else {
+        return;
+    };
+    let Some(taken) = taken.as_ref() else {
+        return;
+    };
+    // No label has these bits, so the call is then on no path.
+    taken.resume(trail, label.unwrap_or(u128::MAX));
+}
+
+/// Tells the record what a step that went well did to the path that its call is on. `depth` is how
+/// many scopes there were before the step, and `arm` is the arm that a decision took.
+fn note_done(
+    trail: &mut Option<Trail>,
+    taken: &mut Option<Taken>,
+    seen: Seen,
+    depth: usize,
+    arm: usize,
+    next: &Next,
+) {
+    let Some(trail) = trail.as_mut() else {
+        return;
+    };
+    let Some(taken) = taken.as_mut() else {
+        return;
+    };
+    match seen {
+        Seen::Decision(decision, first) => taken.choose(trail, depth, decision, first, arm),
+        Seen::Inner(body) => taken.go_in(trail, depth, body),
+        Seen::Diverges if matches!(next, Next::Call(_)) => taken.end(trail, End::Diverges),
+        Seen::Round(depth) => taken.repeat(trail, depth),
+        Seen::Return if matches!(next, Next::Return(_)) => taken.end(trail, End::Return),
+        _ => {}
+    }
+}
+
+/// Tells the record what a step that ended the run did to the path that its call is on. Only a
+/// statement that is a path's end ends it. Any other leaves the path for the run's end to cut.
+fn note_failed(trail: &mut Option<Trail>, taken: &mut Option<Taken>, seen: Seen) {
+    let Some(trail) = trail.as_mut() else {
+        return;
+    };
+    let Some(taken) = taken.as_mut() else {
+        return;
+    };
+    match seen {
+        Seen::Abort => taken.end(trail, End::Abort),
+        Seen::Unreachable => taken.end(trail, End::Unreachable),
+        Seen::Fault => taken.end(trail, End::Fault),
+        _ => {}
+    }
 }

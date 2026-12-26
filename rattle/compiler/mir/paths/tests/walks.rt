@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program whose run takes some of its paths and leaves others. `walks.json` is what the run's
+//! record says of them.
+
+use core::future::Future;
+use core::task::{Context, Poll, Waker};
+
+enum Shape {
+    Dot,
+    Line(u8),
+    Square(u8, u8),
+}
+
+/// Two calls take both of its paths.
+fn larger(a: u8, b: u8) -> u8 {
+    if a < b { b } else { a }
+}
+
+/// Two calls take two of its three paths.
+fn grade(n: u8) -> u8 {
+    if n < 3 {
+        1
+    } else if n < 10 {
+        2
+    } else {
+        3
+    }
+}
+
+/// A call takes one path into the loop, one for each next round, and one out of it.
+fn count(limit: u8) -> u8 {
+    let mut n = 0;
+    while n < limit {
+        n = n.wrapping_add(1);
+    }
+    n
+}
+
+/// A call takes one arm of a switch.
+fn corners(shape: &Shape) -> u8 {
+    match shape {
+        Shape::Dot => 0,
+        Shape::Line(_) => 2,
+        Shape::Square(_, _) => 4,
+    }
+}
+
+/// Three calls are on their paths at once.
+fn depth(n: u8) -> u8 {
+    if n == 0 {
+        0
+    } else {
+        depth(n.wrapping_sub(1)).wrapping_add(1)
+    }
+}
+
+/// Nothing calls it, so the record leaves it out.
+pub fn unused(n: u8) -> u8 {
+    if n > 1 { 1 } else { 0 }
+}
+
+/// Is pending once, and then ready.
+#[derive(Drop)]
+struct Pause {
+    is_over: bool,
+}
+
+impl Future for Pause {
+    type Output = ();
+
+    fn poll(&pin mut self, _context: &mut Context<'_>) -> Poll<()> {
+        if self.is_over {
+            return Poll::Ready(());
+        }
+        self.is_over = true;
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+/// A coroutine. Its first call starts at one label and stops at the pause, and its second goes on
+/// from another.
+async fn waits(n: u8) -> u8 {
+    Pause { is_over: false }.await;
+    n
+}
+
+fn polled() -> u8 {
+    let mut future = waits(7);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(n) = Future::poll(&pin mut future, &mut context) {
+            return n;
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    let mut sum = larger(1, 2).wrapping_add(larger(2, 1));
+    sum = sum.wrapping_add(grade(1)).wrapping_add(grade(5));
+    sum = sum.wrapping_add(count(3));
+    sum = sum.wrapping_add(corners(&Shape::Line(1)));
+    sum = sum.wrapping_add(depth(2));
+    sum = sum.wrapping_add(polled());
+    sum.wrapping_sub(21)
+}
