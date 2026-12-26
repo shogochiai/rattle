@@ -8,6 +8,7 @@ use crate::crossings;
 use crate::kept;
 use crate::lower::{self, Linking, Signature};
 use crate::owned;
+use crate::paths::Rows;
 use crate::program::{self, Functions, Imports, Instances};
 use crate::types;
 use base::ItemId;
@@ -23,6 +24,9 @@ pub struct Row {
     pub symbol: &'static str,
     pub signature: Signature,
 }
+
+/// The place of `ic0_debug_print` in the table, by which a module that counts paths prints them.
+pub const DEBUG_PRINT: u32 = 6;
 
 /// The table of section 8.4. Its order is the order of the import section.
 pub fn table() -> Vec<Row> {
@@ -227,6 +231,40 @@ pub fn module_plain(units: &[Unit], limits: CompilationConfig, kept: bool) -> Re
     module_from(units, &functions, &mut table, &plan, kept)
 }
 
+/// `canister-paths`: the module of `canister-plain`, which also counts the paths that its functions take
+/// (`paths.rt`), and the names of the functions that it doesn't count.
+pub fn module_paths(units: &[Unit], limits: CompilationConfig) -> Result<(Vec<u8>, Vec<String>), String> {
+    let functions = program::index(units);
+    let items = types::items(units, limits);
+    let mut table = Types::new(&items);
+    let plan = plan(units, &functions, &mut table)?;
+    let names = crate::dump::declared_names(units);
+    let mut reached = program::walk(&functions, &plan.roots, &plan.imports, &mut table, &names);
+    reached.rows.insert(DEBUG_PRINT);
+    let rows = Rows::new(&reached);
+    let linking = linking(&plan, &reached);
+    let exports = exports(&plan, &linking);
+    let module = lower::module_of(units, &mut table, &reached, &linking, &exports, None, Some(&rows))?;
+    Ok((module, rows.uncounted()))
+}
+
+/// `paths-canister`: the record of what a module of `module_paths` counted, from the text that has it. `name` is for
+/// a reader of the record.
+pub fn record(
+    units: &[Unit],
+    limits: CompilationConfig,
+    name: &str,
+    text: &str,
+) -> Result<(String, u64), String> {
+    let functions = program::index(units);
+    let items = types::items(units, limits);
+    let mut table = Types::new(&items);
+    let plan = plan(units, &functions, &mut table)?;
+    let names = crate::dump::declared_names(units);
+    let reached = program::walk(&functions, &plan.roots, &plan.imports, &mut table, &names);
+    crate::paths::record(&Rows::new(&reached), name, text)
+}
+
 /// The module of a plan, on the plain path or the optimized one.
 fn module_from(
     units: &[Unit],
@@ -240,10 +278,10 @@ fn module_from(
     let linking = linking(plan, &reached);
     if kept {
         let (exports, extra) = kept_exports(plan, &linking, &reached);
-        return lower::module_of(units, table, &reached, &linking, &exports, Some(&extra));
+        return lower::module_of(units, table, &reached, &linking, &exports, Some(&extra), None);
     }
     let exports = exports(plan, &linking);
-    lower::module_of(units, table, &reached, &linking, &exports, None)
+    lower::module_of(units, table, &reached, &linking, &exports, None, None)
 }
 
 /// What the optimized path keeps of the plan across the optimizer, by section 8.2 of `SPEC-step-5.md`: the entry

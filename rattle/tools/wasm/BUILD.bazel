@@ -18,6 +18,7 @@ DEPS = [
     "//compiler/lemmas/goals:goal_lemmas",
     "//compiler/limits",
     "//compiler/mir",
+    "//compiler/mir/paths:mir_paths",
     "//compiler/pool",
     "//library/std",
     "//tools/wasm/encoder:wasm_encoder",

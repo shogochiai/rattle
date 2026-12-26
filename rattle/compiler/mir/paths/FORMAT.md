@@ -101,7 +101,7 @@ What comes next is the number of a decision, or an `end` as a path has it, such 
 
 ## Which code a record is of
 
-A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump and every record give a function's `mir_hash`: the interpreter's and a compiled program's. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it, and neither do the calls that record. **A record whose `mir_hash` for a function isn't the dump's, or that has none, says nothing about that function's paths.**
+A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump and every record give a function's `mir_hash`: the interpreter's, a compiled program's and a WebAssembly module's. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it, and neither do the calls that record. **A record whose `mir_hash` for a function isn't the dump's, or that has none, says nothing about that function's paths.**
 
 The functions that a library writes beside a program's `main`, such as the allocator's, have the same `id` in every program, and each program its own. So read a program's record with that program's dump and those below it.
 
@@ -115,7 +115,7 @@ A path's number is that of its start, in `starts`, and the weights of the arms t
 - **At the start of an arm,** it adds the arm's weight. Many are 0.
 - **At an end,** it counts the path that has the number: before a `Return` or an `Abort`, before a call that never returns, and before a jump back to a loop's top, which is an `Exit` to the loop or the end of its body.
 
-Nothing of that depends on what runs the code or where the counts go. Whatever adds it to a program needs just the numbers of the decisions and loops, which are in written order, and which calls never return. The starts and weights are in the dump, and so is each path that a number names, if the function's paths are listed.
+Nothing of that depends on what runs the code or where the counts go. Whatever adds it to a program needs just the numbers of the decisions and loops, which are in written order, and which calls never return, which `Chart` says. In a compiler, `Plan` gives the starts and weights of one function, and `Plan::route` the path that a number names. Outside one, the starts and weights are in the dump, and so is each path that a number names, if the function's paths are listed.
 
 To name the path that a call is on before its end, as a record's `cut` does, takes the number and the last decision that the path has passed, which is none again at each start. That path begins as the one that has the number does, up to and with that decision. Before any decision, only its start is known. Another path may have the same number at that point, so the number isn't enough by itself.
 
@@ -159,7 +159,7 @@ To find the places, the step checks an item again and lowers nothing, as the `th
 rattle interpret --crate-name app --output app.outcome --record-paths app.taken.json core.mir app.mir
 ```
 
-The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. The interpreter records only when it is asked to, and the run is the same with the record as without it.
+The record has the functions of every crate that the run called, so the dumps to read it with are the program's and those of the libraries below it. The interpreter records only when it is asked to, and the run is the same with the record as without it. A WebAssembly module can count its paths, and gives the same record (`tools/wasm/PATHS.md`).
 
 `--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
 
