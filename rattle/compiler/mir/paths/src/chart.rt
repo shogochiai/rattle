@@ -7,7 +7,7 @@ use crate::never::Nevers;
 use mir::{Arm, Body, Function, List, Statement, Walk};
 
 /// What one statement is, to a run that records its paths.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     /// Nothing to record.
     Plain,

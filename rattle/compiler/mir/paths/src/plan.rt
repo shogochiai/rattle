@@ -9,7 +9,8 @@
 //! the order of the choices.
 
 use crate::never::is_set;
-use crate::run::{End, Found, Start, Step};
+use crate::run::{End, Found, Run, Start, Step};
+use mir::{Entry, Function};
 
 /// What a path comes to next.
 #[derive(Clone, Copy)]
@@ -62,6 +63,22 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The plan of a function, unless it has too many paths for a `u64` to number.
+    pub fn new(function: &Function<'_>) -> Option<Self> {
+        let mut run = Run::new();
+        run.count(function);
+        let is_coroutine = match &function.entry {
+            Entry::Start => false,
+            Entry::Resume(..) => true,
+        };
+        let plan = Plan::of(&run.found, is_coroutine);
+        if plan.paths == u64::MAX {
+            None
+        } else {
+            Some(plan)
+        }
+    }
+
     /// The plan of what a count found. If its `paths` stopped at `u64::MAX`, it numbers nothing.
     pub(crate) fn of(found: &Found, is_coroutine: bool) -> Self {
         let mut onward = ending(End::Fault);

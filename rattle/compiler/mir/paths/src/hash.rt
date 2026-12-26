@@ -21,7 +21,7 @@ impl MirHash {
         hasher.finish()
     }
 
-    /// The hash of these hashes in their order, for all the functions of a crate.
+    /// The hash of these hashes in their order, for all the functions of a crate or a module.
     pub fn of_all(hashes: &[MirHash]) -> Self {
         let mut hasher = Hasher::new();
         for hash in hashes {
