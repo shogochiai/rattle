@@ -8,8 +8,7 @@
 
 use core::alloc::{AllocError, Allocator};
 use heap::Heap;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::{env, thread};
@@ -205,22 +204,8 @@ fn fork_among_threads(n: u32) -> bool {
     are_well
 }
 
-/// Leaves what a child would that was stopped inside a line. The next line is still to be read.
-fn cut_off() {
-    if let Ok(record) = env::var("RATTLE_PATHS") {
-        let lines = OpenOptions::new()
-            .append(true)
-            .open(format!("{record}.forked"));
-        lines
-            .unwrap()
-            .write_all(b"\n0000000000000005 00000000")
-            .unwrap();
-    }
-}
-
 fn main() {
     mark(0);
-    cut_off();
     for n in 1..=10 {
         // SAFETY: no other thread runs here, so none held a lock or was in the allocator.
         let process = unsafe { fork() };

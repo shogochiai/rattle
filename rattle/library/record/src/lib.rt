@@ -8,12 +8,18 @@
 
 mod forked;
 mod roots;
+mod skipped;
 mod text;
+mod threads;
+mod told;
 
-use crate::forked::Forked;
+use crate::forked::{Forked, NotMade};
+use crate::text::Incomplete;
+use crate::threads::{Entry, Threads};
+use crate::told::Told;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, FoldState, Hash, Hasher};
+use std::collections::HashMap;
+use std::hash::FoldState;
 use std::io::{self, Write};
 use std::marker::Unconditional;
 use std::path::PathBuf;
@@ -57,6 +63,7 @@ struct Record {
     /// The ids of the functions that paths belong to, in order.
     roots: Vec<u64>,
     counted: Mutex<Counted>,
+    threads: Threads,
     /// What forked children have told.
     forked: Forked,
 }
@@ -96,8 +103,10 @@ struct Thread {
     ways: Vec<u64>,
     /// The paths that this thread has taken to their ends, each with the hash that its call had.
     known: HashMap<Way, (MirHash, Arc<AtomicU64>), FoldState>,
-    /// In a forked child, the hashes of those that it has told of since, and its latest line.
-    told: HashSet<u64>,
+    /// Where the record sees how many calls are open. A forked child's own threads have none.
+    entry: Option<Entry>,
+    /// In a forked child, the paths that it has told of since, and its latest line.
+    told: Told,
     line: String,
 }
 
@@ -116,7 +125,8 @@ impl Thread {
             calls: Vec::new(),
             ways: Vec::new(),
             known: HashMap::with_hasher(FoldState),
-            told: HashSet::with_hasher(FoldState),
+            entry: None,
+            told: Told::new(),
             line: String::new(),
         }
     }
@@ -126,7 +136,7 @@ impl Thread {
         let record = match self.run {
             Run::Recorded(record) => record,
             Run::Plain => return,
-            Run::Unknown => match self.ask() {
+            Run::Unknown => match self.ask(function) {
                 Some(record) => record,
                 None => return,
             },
@@ -143,15 +153,29 @@ impl Thread {
         self.ways.push(root);
         self.ways.push(function);
         self.ways.push(start);
+        self.tell_open();
     }
 
+    /// Lets the thread that writes the record see how many calls are open here.
+    #[inline]
+    fn tell_open(&self) {
+        if let Some(entry) = &self.entry {
+            entry.set_open(self.calls.len());
+        }
+    }
+
+    /// The function is that of the thread's first recorded call.
     #[inline(never)]
     #[unconfined]
-    fn ask(&mut self) -> Option<&'static Record> {
+    fn ask(&mut self, function: u64) -> Option<&'static Record> {
         match RECORD.get_or_init(open) {
             Some(record) => {
                 self.run = Run::Recorded(record);
                 self.make_room();
+                // Its list has a lock, which a child mustn't take. The record isn't about its threads.
+                if !record.forked.is_child() {
+                    self.entry = Some(record.threads.enter(function));
+                }
                 Some(record)
             }
             None => {
@@ -162,12 +186,12 @@ impl Thread {
     }
 
     /// A forked child of this thread uses no heap until it needs more than this: 256 open calls,
-    /// 4,096 numbers for the paths that they are on, 256 paths that are new to the child, and a
-    /// line of a path with some 200 choices.
+    /// 4,096 numbers for the paths that they are on, 256 paths that are new to the child, which may
+    /// have 22 choices each, and a line of a path with some 200 choices.
     fn make_room(&mut self) {
         self.calls.reserve(256);
         self.ways.reserve(4096);
-        self.told.reserve(256);
+        self.told.reserve(256, 8192);
         self.line.reserve(4096);
     }
 
@@ -205,6 +229,7 @@ impl Thread {
         };
         self.count(&call, RETURN);
         self.ways.truncate(call.base);
+        self.tell_open();
     }
 
     /// The innermost call's path ends, but not the call, which goes on no more.
@@ -237,18 +262,11 @@ impl Thread {
         if !record.forked.is_child() {
             let count = record.count_first(way, call.hash);
             self.known.insert(way.to_vec(), (call.hash, count));
-        } else if self.told.insert(hash_of(call.hash, way)) {
+        } else if self.told.add(call.hash, way) {
             forked::write_way(&mut self.line, call.hash, way);
             record.forked.send(&self.line);
         }
     }
-}
-
-fn hash_of(function: MirHash, way: &[u64]) -> u64 {
-    let mut hasher = FoldState.build_hasher();
-    function.hash(&mut hasher);
-    way.hash(&mut hasher);
-    hasher.finish()
 }
 
 impl Record {
@@ -273,7 +291,7 @@ impl Record {
         count
     }
 
-    /// The record's text, with every path so far and its count.
+    /// The text of every path so far, with its count.
     fn text(&self) -> String {
         let counted = self.counted.lock();
         let mut all = Vec::new();
@@ -281,7 +299,7 @@ impl Record {
             all.push((way.clone(), count.load(Ordering::Relaxed)));
         }
         all.sort_unstable();
-        text::of(&all, &counted.hashes)
+        text::roots_of(&all, &counted.hashes)
     }
 }
 
@@ -303,27 +321,46 @@ fn asked() -> Result<Option<Record>, String> {
         return Ok(None);
     };
     let output = absolute(&name);
+    let forked = match Forked::new(&format!("{name}.forked")) {
+        Ok(forked) => Ok(forked),
+        // The record will be that process's, such as one that started this one. So its files stay.
+        Err(NotMade::InUse) => return Err(format!("another process records to {name}")),
+        Err(NotMade::Failed(why)) => Err(why),
+    };
+    match (forked, prepared(&output, &name)) {
+        (Ok(forked), Ok(roots)) => Ok(Some(Record {
+            output,
+            name,
+            roots,
+            counted: Mutex::new(Counted {
+                counts: HashMap::new(),
+                hashes: HashMap::new(),
+            }),
+            threads: Threads::new(),
+            forked,
+        })),
+        (Ok(forked), Err(why)) => {
+            forked.remove();
+            Err(why)
+        }
+        (Err(_), Err(why)) | (Err(why), Ok(_)) => Err(why),
+    }
+}
+
+/// Removes the old record, and gives the roots.
+#[unconfined]
+fn prepared(output: &PathBuf, name: &str) -> Result<Vec<u64>, String> {
     // A run that stops before `main` returns writes no record, and an older one isn't its own.
     // What isn't a plain file, such as a pipe or a link, stays.
-    if fs::symlink_metadata(&output).is_ok_and(|it| it.is_file())
-        && let Err(error) = fs::remove_file(&output)
+    if fs::symlink_metadata(output).is_ok_and(|it| it.is_file())
+        && let Err(error) = fs::remove_file(output)
     {
         return Err(format!("can't remove the old {name}: {error}"));
     }
-    let roots = match value_of(ROOTS)? {
-        Some(path) => roots::read(&path)?,
-        None => Vec::new(),
-    };
-    Ok(Some(Record {
-        forked: Forked::new(&format!("{name}.forked"))?,
-        output,
-        name,
-        roots,
-        counted: Mutex::new(Counted {
-            counts: HashMap::new(),
-            hashes: HashMap::new(),
-        }),
-    }))
+    match value_of(ROOTS)? {
+        Some(path) => roots::read(&path),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// The program may change its folder before the record is written.
@@ -352,7 +389,8 @@ fn complain(why: &str) {
 }
 
 /// Runs `act` on the thread's calls. It does nothing once the thread has dropped its locals, or if
-/// this is a call from inside the recorder, which only an allocator with calls of its own can make.
+/// this is a call from inside the recorder, which an allocator with calls of its own can make, or a
+/// signal's handler.
 #[inline]
 fn on_thread<F: FnOnce(&mut Thread) + Unconditional + Drop>(act: F) {
     let _unused = THREAD.try_with(|thread| {
@@ -362,16 +400,30 @@ fn on_thread<F: FnOnce(&mut Thread) + Unconditional + Drop>(act: F) {
     });
 }
 
+/// Starts a call, or else notes that its paths are lost. The calls below do nothing in that case.
+#[inline]
+#[unconfined]
+fn start(function: u64, hash: MirHash, start: u64) {
+    let mut has_started = false;
+    on_thread(|thread| {
+        thread.enter(function, hash, start);
+        has_started = true;
+    });
+    if !has_started {
+        skipped::note(function);
+    }
+}
+
 /// A call of a function starts, and with it a path. The four numbers are the hash of its MIR.
 #[unconfined]
 pub fn enter(function: u64, a: u64, b: u64, c: u64, d: u64) {
-    on_thread(|thread| thread.enter(function, [a, b, c, d], ENTRY));
+    start(function, [a, b, c, d], ENTRY);
 }
 
 /// A coroutine's call goes on from a label, and starts a path there.
 #[unconfined]
 pub fn resume(function: u64, a: u64, b: u64, c: u64, d: u64, label: u64) {
-    on_thread(|thread| thread.enter(function, [a, b, c, d], LABEL | label));
+    start(function, [a, b, c, d], LABEL | label);
 }
 
 /// The path takes an arm of a decision.
@@ -416,14 +468,28 @@ pub fn finish() {
     });
 }
 
+/// What is missing is found out before the counts are read, and the children's losses before their
+/// paths. So whatever ends in between is in the record, and at worst it is said to be missing too.
 #[unconfined]
 fn write(record: &Record) {
-    for (hash, way) in record.forked.take() {
+    let threads = record.threads.left();
+    let mut forks = record.forked.losses();
+    let (ways, lost) = record.forked.take();
+    forks = forks.saturating_add(lost);
+    for (hash, way) in ways {
         let _count = record.count_first(&way, hash);
     }
-    let text = record.text();
+    let roots = record.text();
+    let missing = Incomplete {
+        threads,
+        forks,
+        skipped: skipped::all(),
+    };
+    let text = text::of(&missing, &roots);
     if let Err(error) = fs::write(&record.output, text.as_bytes()) {
         let name = record.name.as_str();
         complain(&format!("no paths are recorded: can't write {name}: {error}"));
     }
+    // Until here it keeps others from the record.
+    record.forked.remove();
 }
