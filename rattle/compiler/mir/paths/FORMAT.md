@@ -208,7 +208,7 @@ A path that a record doesn't have was not taken, or the record lacks it. So ever
 | Key | The interpreter | A compiled program | A WebAssembly module |
 |---|---|---|---|
 | `capacity` | The sum of `unlisted`, which `--record-paths-limit` decides | 0, as it has no limit | What its tables had no room for |
-| `uninstrumented` | `[]` | `null`: [the lists of the `bodies` steps](#which-functions-record) say it | The functions with too many paths to number, and others that it doesn't count |
+| `uninstrumented` | `[]` | `null`: [the lists of the `bodies` steps](#which-functions-record) say it | The functions with too many paths to number |
 | `threads` | Yes | Yes | `[]` |
 | `forks` | 0, as it runs no child | Yes | 0 |
 | `skipped` | `[]` | Yes | `[]` |
