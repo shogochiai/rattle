@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! One decision of each kind that the dump says the place of, and of each that it can't place.
+//! `spots.json` is what it says of them.
+
+mod inner;
+mod rusty;
+
+use core::future::Future;
+use core::task::{Context, Poll};
+
+macro_rules! make_sign {
+    ($name:ident) => {
+        pub fn $name(n: i8) -> i8 {
+            if n < 0 { -1 } else { 1 }
+        }
+    };
+}
+
+macro_rules! each {
+    ($make:ident) => {
+        $make!(first);
+        $make!(second);
+    };
+}
+
+// A macro writes two functions, through another macro. Their decisions are at this call.
+each!(make_sign);
+
+macro_rules! positive {
+    ($n:expr) => {
+        $n > 0
+    };
+}
+
+macro_rules! check {
+    ($test:expr) => {
+        if !$test {
+            return 0;
+        }
+    };
+}
+
+/// Nobody wrote the methods that it derives, so their decisions have no place.
+#[derive(Clone, Drop, PartialEq)]
+pub enum Shape {
+    Dot,
+    Line(u8),
+}
+
+pub struct Held {
+    pub value: u8,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {}
+}
+
+fn consume(held: Held) -> u8 {
+    held.value
+}
+
+/// Both operands of `&&` are decisions, each at its own place.
+pub fn both(a: bool, b: bool) -> u8 {
+    if a && b { 1 } else { 0 }
+}
+
+/// What a call passes to a macro is where the call has it, and what the macro's rules wrote is at
+/// the call. The second line is the same for a macro of the library.
+pub fn inside(n: i8) -> u8 {
+    check!(positive!(n) && n < 100);
+    assert!(matches!(n, 1 | 2 | 3));
+    1
+}
+
+/// A column counts characters, not bytes.
+pub fn wide(n: u8) -> u8 {
+    /* 日本語 */ if n > 3 { 1 } else { 0 }
+}
+
+/// Only one way moves the value out, so its drop at the end has a test.
+pub fn kept(held: Held, keep: bool) -> u8 {
+    let mut sum = 0;
+    if keep {
+        sum = consume(held);
+    }
+    sum
+}
+
+/// `?` and `for` are decisions too.
+pub fn total(limit: u8, found: Option<u8>) -> Option<u8> {
+    let mut sum = found?;
+    for n in 0..limit {
+        sum = sum.wrapping_add(n);
+    }
+    Some(sum)
+}
+
+/// A closure's body is a function of its own, written in this one.
+pub fn through(n: u8) -> u8 {
+    let clamp = |m: u8| if m > 9 { 9 } else { m };
+    clamp(n)
+}
+
+/// A nested pattern takes several decisions, which are all at the `match`.
+pub fn pair(a: Option<u8>, b: Option<u8>) -> u8 {
+    match (a, b) {
+        (Some(x), Some(y)) => x.wrapping_add(y),
+        (Some(x), None) | (None, Some(x)) => x,
+        (None, None) => 0,
+    }
+}
+
+#[derive(Drop)]
+pub struct Pause {
+    is_over: bool,
+}
+
+impl Future for Pause {
+    type Output = ();
+
+    fn poll(&pin mut self, _context: &mut Context<'_>) -> Poll<()> {
+        if self.is_over {
+            return Poll::Ready(());
+        }
+        self.is_over = true;
+        Poll::Pending
+    }
+
+    fn finish(pin self) {}
+}
+
+/// A future's `poll` has the body's decisions, and two for the `.await`. Its `drop` has one for where
+/// the future stopped, and the test of the drop that canceling runs.
+pub async fn waits(held: Held, keep: bool) -> u8 {
+    let mut sum = 0;
+    if keep {
+        sum = consume(held);
+    }
+    Pause { is_over: false }.await;
+    sum
+}
+
+macro_rules! pick {
+    ($test:expr, $then:expr) => {
+        if $test { $then } else { 0 }
+    };
+}
+
+macro_rules! twice {
+    ($test:expr) => {
+        pick!($test, 1u8).wrapping_add(pick!(!$test, 2u8))
+    };
+}
+
+/// A call that a macro's rules write is in no item's text, so `macros` has only the outer call.
+pub fn picked(n: u8) -> u8 {
+    twice!(n == 4)
+}
+
+macro_rules! make_checker {
+    ($name:ident) => {
+        pub fn $name(n: u8) -> u8 {
+            assert!(n > 1);
+            n
+        }
+    };
+}
+
+// The function that this writes has the `assert!` in its text, so that call is listed.
+make_checker!(checker);
+
+/// A static's closure is written in the static, though a function has the same path as its module.
+pub fn chosen(n: u8) -> u8 {
+    n
+}
+
+pub mod chosen {
+    pub static PICK: fn(u8) -> u8 = |x| if x > 2 { 2 } else { 0 };
+}
+
+macro_rules! Smaller {
+    derive() ($(#[$attribute:meta])* pub enum $name:ident { $($variant:ident,)+ }) => {
+        impl $name {
+            pub fn smaller(n: u8) -> u8 {
+                if n < 3 { n } else { 3 }
+            }
+        }
+    };
+}
+
+// A derive that is a macro writes code as a call does, so its decisions are at its name.
+#[derive(Smaller)]
+pub enum Level {
+    Low,
+    High,
+}
+
+/// A comparison that calls `partial_cmp` switches on what it returns.
+pub fn less<T: PartialOrd>(a: &T, b: &T) -> bool {
+    a < b
+}
+
+pub enum Tree {
+    Leaf,
+    Node(Held),
+    Pair(Held, Held),
+}
+
+/// After its own `drop`, an enum's fields are dropped by a switch on its variant, once for each way
+/// out of the body.
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if let Tree::Leaf = self {
+            return;
+        }
+    }
+}
+
+const LIMIT: u8 = 3;
+
+/// The drop of `h` is at the end of the arm, which is the last character of a word. That of `o` is at
+/// the `{` of the body.
+pub fn arm_end(o: Option<Held>, test: bool) -> bool {
+    match o {
+        Some(h) => test && consume(h) == LIMIT,
+        None => false,
+    }
+}
+
+/// The drop of a closure's parameter is at its first `|`.
+pub fn mapped(test: bool) -> u8 {
+    Some(Held { value: 1 }).map(|h| if test { consume(h) } else { 0 }).unwrap_or(0)
+}
+
+pub enum Kind {
+    A,
+    B,
+    C,
+    D,
+}
+
+/// An arm with a `|` switches again, with arms for values that the first switch sent elsewhere.
+pub fn or_split(k: Kind) -> u8 {
+    match k {
+        Kind::D | Kind::A => 1,
+        Kind::C => 3,
+        _ => 9,
+    }
+}
+
+/// Arms that are tried one after another have their tests where the pattern has them.
+pub fn flags(a: bool, b: bool) -> u8 {
+    match (a, b) {
+        (true, false) => 1,
+        (false, true) => 2,
+        _ => 3,
+    }
+}
+
+/// A labelled `while` is at its label.
+pub fn labelled(mut n: u8) -> u8 {
+    'down: while n > 0 {
+        n = n.wrapping_sub(1);
+        if n == 5 {
+            break 'down;
+        }
+    }
+    n
+}
+
+/// An `async` block's future stopped in the function that it is written in.
+pub fn later(n: u8) -> impl Future<Output = u8> {
+    async move {
+        if n > 1 {
+            Pause { is_over: false }.await;
+        }
+        n
+    }
+}
+
+pub fn main() -> u8 {
+    let shape = Shape::Line(1);
+    let same = shape.clone() == Shape::Dot;
+    let mut sum = both(same, true);
+    sum = sum.wrapping_add(inside(first(1).wrapping_add(second(1))));
+    sum = sum.wrapping_add(wide(1));
+    sum = sum.wrapping_add(kept(Held { value: 1 }, true));
+    sum = sum.wrapping_add(total(2, Some(0)).unwrap_or(0));
+    sum = sum.wrapping_add(through(1));
+    sum = sum.wrapping_add(pair(Some(1), None));
+    sum = sum.wrapping_add(picked(4)).wrapping_add(checker(2)).wrapping_add(chosen(1));
+    sum = sum.wrapping_add((chosen::PICK)(3)).wrapping_add(Level::smaller(1));
+    sum = sum.wrapping_add(less(&1u8, &2u8) as u8).wrapping_add(arm_end(None, true) as u8);
+    sum = sum.wrapping_add(mapped(true)).wrapping_add(or_split(Kind::B)).wrapping_add(flags(true, false));
+    let _tree = Tree::Leaf;
+    sum = sum.wrapping_add(labelled(9)).wrapping_add(rusty::sum(1, 2));
+    sum.wrapping_add(inner::small(1))
+}

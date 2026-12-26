@@ -54,6 +54,10 @@ Each entry names a work, and the idea that we take from it. `NOTICE` has the att
 - Larsen and Amarasinghe, *Exploiting Superword Level Parallelism with Multimedia Instruction Sets* (PLDI 2000): packing neighboring operations.
 - LLVM: three thresholds in `passes/expand`. The lowering's float sequences are those cited for `compiler/backend/codegen/baseline`.
 
+## compiler/mir/paths
+
+- Ball and Larus, *Efficient Path Profiling* (MICRO 1996): what a path is, with each loop's next round as the start of another, and the weights that give each path its number.
+
 ## compiler/pool
 
 - Polychronopoulos and Kuck, *Guided Self-Scheduling* (IEEE Transactions on Computers, 1987): threads claim chunks that shrink with the work that is left.

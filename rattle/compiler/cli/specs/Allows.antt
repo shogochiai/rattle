@@ -69,6 +69,7 @@ allowances = [
   ("exports::write", calls_named [ "close", "openat", "write" ]),
   ("finish", calls_named [ "write" ]),
   ("header::Kind::impl-Clone::clone", no_more),
+  ("places::of_unit", unrestricted),
   ("queries::answer", calls_named [ "readlink" ]),
   ("queries::compiler_path", calls_named [ "readlink" ]),
   ("steps", unrestricted),

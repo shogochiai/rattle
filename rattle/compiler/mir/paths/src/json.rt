@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The few forms of JSON that the dump needs, and its words for a path.
+
+use crate::run::{End, Start};
+
+/// Adds a string, with its quotes.
+pub(crate) fn push_string(out: &mut String, text: &str) {
+    out.push('"');
+    for it in text.chars() {
+        match it {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => push_character(out, it),
+        }
+    }
+    out.push('"');
+}
+
+/// Adds a character that has no short escape. JSON allows no control character as it is.
+fn push_character(out: &mut String, it: char) {
+    if it.is_ascii_control() {
+        out.push_str("\\u");
+        out.push_str(&format!("{:04x}", it as u32));
+    } else {
+        out.push(it);
+    }
+}
+
+pub(crate) fn push_count(out: &mut String, count: u64) {
+    out.push_str(&format!("{count}"));
+}
+
+pub(crate) fn push_index(out: &mut String, index: usize) {
+    out.push_str(&format!("{index}"));
+}
+
+/// Adds a list of numbers, with its brackets.
+pub(crate) fn push_indices(out: &mut String, indices: &[usize]) {
+    out.push('[');
+    for (place, index) in indices.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        push_index(out, *index);
+    }
+    out.push(']');
+}
+
+/// Adds where a path starts.
+pub(crate) fn push_start(out: &mut String, start: Start) {
+    match start {
+        Start::Entry => out.push_str("[\"entry\"]"),
+        Start::Label(label) => push_numbered(out, "label", label as usize),
+        Start::Loop(index) => push_numbered(out, "loop", index),
+    }
+}
+
+/// Adds each decision with the arm that a path takes there.
+pub(crate) fn push_choices(out: &mut String, choices: &[(usize, usize)]) {
+    out.push('[');
+    for (place, (decision, arm)) in choices.iter().enumerate() {
+        if place != 0 {
+            out.push(',');
+        }
+        out.push('[');
+        push_index(out, *decision);
+        out.push(',');
+        push_index(out, *arm);
+        out.push(']');
+    }
+    out.push(']');
+}
+
+/// Adds where a path ends.
+pub(crate) fn push_end(out: &mut String, end: End) {
+    match end {
+        End::Return => out.push_str("[\"return\"]"),
+        End::Repeat(index) => push_numbered(out, "repeat", index),
+        End::Abort => out.push_str("[\"abort\"]"),
+        End::Diverges => out.push_str("[\"diverges\"]"),
+        End::Unreachable => out.push_str("[\"unreachable\"]"),
+        End::Fault => out.push_str("[\"fault\"]"),
+    }
+}
+
+/// Adds a word and a number, as a list.
+fn push_numbered(out: &mut String, word: &str, number: usize) {
+    out.push_str("[\"");
+    out.push_str(word);
+    out.push_str("\",");
+    push_index(out, number);
+    out.push(']');
+}
