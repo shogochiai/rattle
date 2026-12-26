@@ -5,7 +5,10 @@
 
 use crate::chart::{Chart, Mark};
 use crate::hash::{MirHash, push_hash};
-use crate::json::{push_choices, push_count, push_end, push_index, push_start, push_string};
+use crate::incomplete::{Incomplete, push_incomplete};
+use crate::json::{
+    push_choices, push_count, push_end, push_id, push_index, push_start, push_string,
+};
 use crate::plan::Route;
 use crate::run::{End, Start};
 use base::ItemId;
@@ -157,6 +160,11 @@ impl Tally {
             *count = count.saturating_add(times);
         }
     }
+
+    /// How many times the run took a path that isn't listed.
+    fn unlisted(&self) -> u64 {
+        self.ended.unlisted.saturating_add(self.cut.unlisted)
+    }
 }
 
 /// What a run took, which grows as it runs.
@@ -167,6 +175,8 @@ pub struct Taken {
     /// The functions that the run called, in the order of their first calls.
     tallies: Vec<Tally>,
     numbers: HashMap<ItemId, usize>,
+    /// What the record lacks, but for what the limit leaves out, which this counts itself.
+    pub incomplete: Incomplete,
 }
 
 impl Taken {
@@ -175,6 +185,7 @@ impl Taken {
             limit,
             tallies: Vec::new(),
             numbers: HashMap::new(),
+            incomplete: Incomplete::nothing(),
         }
     }
 
@@ -373,6 +384,15 @@ impl Taken {
         }
     }
 
+    /// How many times the run took a path that isn't listed, through any function.
+    fn unlisted(&self) -> u64 {
+        let mut times = 0u64;
+        for tally in &self.tallies {
+            times = times.saturating_add(tally.unlisted());
+        }
+        times
+    }
+
     /// The whole record, as JSON.
     pub fn finish(&self, krate: &str) -> String {
         let mut text = String::from("{\"version\":");
@@ -381,7 +401,9 @@ impl Taken {
         push_string(&mut text, krate);
         text.push_str(",\"limit\":");
         push_count(&mut text, self.limit);
-        text.push_str(",\"functions\":[");
+        text.push_str(",\n\"incomplete\":");
+        push_incomplete(&mut text, &self.incomplete, self.unlisted());
+        text.push_str(",\n\"functions\":[");
 
         let mut totals = Totals {
             calls: 0,
@@ -430,7 +452,8 @@ struct Totals {
 fn push_tally(out: &mut String, tally: &Tally, totals: &mut Totals) {
     out.push_str("\n{\"name\":");
     push_string(out, tally.name.as_str());
-    out.push_str(&format!(",\"id\":\"{:016x}\"", tally.id.to_bits()));
+    out.push_str(",\"id\":");
+    push_id(out, tally.id);
     out.push_str(",\"mir_hash\":");
     push_hash(out, &tally.hash);
     out.push_str(",\"calls\":");
@@ -466,7 +489,7 @@ fn push_tally(out: &mut String, tally: &Tally, totals: &mut Totals) {
     out.push_str("],\"cut\":[");
     push_paths(out, &tally.cut);
     out.push_str("],\"unlisted\":");
-    let unlisted = tally.ended.unlisted.saturating_add(tally.cut.unlisted);
+    let unlisted = tally.unlisted();
     push_count(out, unlisted);
     out.push('}');
 
