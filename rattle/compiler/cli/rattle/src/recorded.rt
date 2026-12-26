@@ -5,12 +5,17 @@
 use base::ItemId;
 use cli::arguments::Arguments;
 use mir_library::{Bodies, Source};
+use mir_paths::Instrumented;
 
 /// The same bodies, with calls of the recorder in each of the crate's own functions. A program's
 /// crate also has the ones that lead to its allocator, which stay as they are, since the recorder
-/// allocates too.
+/// allocates too. With `--instrumented-output` this also lists every function, and says which have
+/// the calls.
 #[never_panics]
-pub fn with_calls(bodies: Bodies, arguments: &Arguments<'_>) -> Result<Bodies, String> {
+pub fn with_calls(
+    bodies: Bodies,
+    arguments: &Arguments<'_>,
+) -> Result<(Bodies, Option<Instrumented>), String> {
     let krate = arguments.crate_name;
     let is_below = arguments.library_crates.iter().any(|it| *it == krate);
     if is_below || krate == mir_paths::RECORDER {
@@ -23,13 +28,30 @@ pub fn with_calls(bodies: Bodies, arguments: &Arguments<'_>) -> Result<Bodies, S
     let (mut functions, declarations) = bodies.into_items();
 
     let (main, own) = (ItemId::root(krate).child("main"), format!("{krate}::"));
+    let mut list = match arguments.instrumented_output {
+        Some(_) => Some(Instrumented::new(krate)),
+        None => None,
+    };
     for function in functions.iter_mut() {
-        if !function.name.as_str().starts_with(own.as_str()) {
+        // The step has just lowered the crate, so each of its functions has a body.
+        let Some(source) = &function.source else {
+            return Err(format!(
+                "error: internal: `{}` has no body that can record its paths",
+                function.name.as_str()
+            ));
+        };
+        let is_instrumented = function.name.as_str().starts_with(own.as_str());
+        if let Some(list) = list.as_mut() {
+            list.add(
+                function.id,
+                function.name.as_str(),
+                &source.function,
+                is_instrumented,
+            );
+        }
+        if !is_instrumented {
             continue;
         }
-        let Some(source) = &function.source else {
-            continue;
-        };
         let is_main = function.id == main;
         match mir_paths::with_calls(function.id, &source.function, is_main) {
             Some(it) => function.source = Some(Source::new(it, source.summary.hint)),
@@ -41,5 +63,6 @@ pub fn with_calls(bodies: Bodies, arguments: &Arguments<'_>) -> Result<Bodies, S
             }
         }
     }
-    Ok(Bodies::with_foreign(functions, declarations, roots, foreign).with_linked(linked))
+    let bodies = Bodies::with_foreign(functions, declarations, roots, foreign).with_linked(linked);
+    Ok((bodies, list))
 }

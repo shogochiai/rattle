@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The list of a crate's functions with whether each records its paths, as JSON. A compiled program
+//! can't say which of its functions don't. FORMAT.md gives the format.
+
+use crate::hash::{MirHash, push_hash};
+use crate::json::{push_count, push_id, push_string};
+use base::ItemId;
+use mir::PackedFunction;
+use std::mem::replace;
+
+/// A reader checks this. It changes when a field's meaning does.
+const VERSION: u64 = 1;
+
+/// The list for one crate, which grows by a function at a time.
+#[derive(Drop)]
+pub struct Instrumented {
+    text: String,
+    is_empty: bool,
+}
+
+impl Instrumented {
+    pub fn new(krate: &str) -> Self {
+        let mut text = String::from("{\"version\":");
+        push_count(&mut text, VERSION);
+        text.push_str(",\"crate\":");
+        push_string(&mut text, krate);
+        text.push_str(",\"functions\":[");
+        Instrumented {
+            text,
+            is_empty: true,
+        }
+    }
+
+    /// Adds a function, whose MIR has to be as it was before it got the calls that record, since
+    /// its hash is the dump's.
+    pub fn add(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &PackedFunction,
+        is_instrumented: bool,
+    ) {
+        if !replace(&mut self.is_empty, false) {
+            self.text.push(',');
+        }
+        self.text.push_str("\n{\"name\":");
+        push_string(&mut self.text, name);
+        self.text.push_str(",\"id\":");
+        push_id(&mut self.text, id);
+        self.text.push_str(",\"mir_hash\":");
+        push_hash(&mut self.text, &MirHash::of(id, function));
+        self.text.push_str(if is_instrumented {
+            ",\"is_instrumented\":true}"
+        } else {
+            ",\"is_instrumented\":false}"
+        });
+    }
+
+    /// The whole text.
+    pub fn finish(mut self) -> String {
+        self.text.push_str("\n]}\n");
+        replace(&mut self.text, String::new())
+    }
+}
