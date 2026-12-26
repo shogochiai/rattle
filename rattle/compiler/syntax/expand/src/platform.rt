@@ -16,6 +16,10 @@ impl Platform {
         matches!(self, Platform::Windows)
     }
 
+    pub fn is_linux(self) -> bool {
+        matches!(self, Platform::Linux)
+    }
+
     /// The file `NAME.SUFFIX.rt` stands in for `NAME.rt`.
     pub fn twin_suffix(self) -> Option<&'static str> {
         match self {

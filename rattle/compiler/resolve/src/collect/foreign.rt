@@ -50,6 +50,8 @@ struct Block<'s> {
     /// The one that `#[link(name = "..")]` says all its functions are in. Only a block of Windows
     /// functions has one.
     library: Option<&'static str>,
+    /// Whether its functions may be Linux's own calls. Those take their arguments as C's functions do.
+    may_have_calls: bool,
 }
 
 impl<'a, 's> Collector<'a, 's> {
@@ -60,7 +62,8 @@ impl<'a, 's> Collector<'a, 's> {
         abi: LiteralToken<'s>,
         members: &[syntax::ItemIn<'s>],
     ) -> Outcome<()> {
-        let block = Block::new(item, abi, self.is_windows)?;
+        let mut block = Block::new(item, abi, self.is_windows)?;
+        block.may_have_calls = self.is_linux && !block.is_win64;
         for index in 0..members.len() {
             if let Err((span, error)) = self.collect_foreign(module, block, members[index]) {
                 let file = self.file;
@@ -200,6 +203,7 @@ impl<'s> Block<'s> {
             is_unsafe,
             is_win64,
             library,
+            may_have_calls: false,
         })
     }
 
@@ -241,6 +245,9 @@ impl<'s> Block<'s> {
             None => {
                 let symbol = link_name(attributes, name, Kind::Function)?;
                 self.check_library(name, &symbol)?;
+                if foreign::system_call(symbol.as_str()).is_some() && !self.may_have_calls {
+                    return Err((name.span(), Error::Foreign(ForeignError::MisplacedCall)));
+                }
                 Implementation::C(symbol)
             }
         };
@@ -284,8 +291,12 @@ impl<'s> Block<'s> {
         if name.as_str() == "_" {
             return Err((name.span(), Error::MisplacedItem));
         }
+        let symbol = link_name(item.attributes(), name, Kind::Static)?;
+        if foreign::system_call(symbol.as_str()).is_some() {
+            return Err((name.span(), Error::Foreign(ForeignError::MisplacedCall)));
+        }
         Ok(Foreign::Static {
-            symbol: link_name(item.attributes(), name, Kind::Static)?,
+            symbol,
             is_unsafe: !item.is_safe(),
         })
     }
@@ -408,10 +419,13 @@ pub(crate) fn check_marks(attributes: Attributes<'_>) -> Outcome<()> {
 fn link_name<'s>(attributes: Attributes<'s>, name: Ident<'s>, kind: Kind) -> Outcome<Name> {
     check_only(attributes, Some("link_name"), kind)?;
     let symbol = string(attributes, "link_name")?.unwrap_or(name.bare());
-    if !is_identifier(symbol) {
-        return Err((name.span(), Error::MalformedAttribute));
+    if is_identifier(symbol) || foreign::system_call(symbol).is_some() {
+        Ok(Name::new(symbol))
+    } else if symbol.starts_with(foreign::LINUX) {
+        Err((name.span(), Error::Foreign(ForeignError::UnknownCall)))
+    } else {
+        Err((name.span(), Error::MalformedAttribute))
     }
-    Ok(Name::new(symbol))
 }
 
 fn path_below<'s>(

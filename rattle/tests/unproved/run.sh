@@ -16,6 +16,8 @@ mkdir -p "$2"
 out=$(realpath "$2")
 mkdir -p "$out/library/core" "$out/tests/unproved" "$out/scratch"
 core=$out/library/core/core
+# `system_calls` compiles `core` itself.
+ln -sfn "$(realpath "$here/../../library/core/src")" "$out/library/core/src"
 
 options=(--library-crates core --crate-name core)
 "$RATTLE" interface "${options[@]}" --output "$core.rti" --codegen-output "$core.rtc" "$root"
@@ -43,7 +45,7 @@ for script in incremental sessions entries; do
     test_script "$script"
     test_script "$script" --baseline
 done
-for script in by_item few_files macro_modules pointers; do
+for script in by_item few_files macro_modules pointers system_calls; do
     test_script "$script"
 done
 echo "$passed of $((passed + ${#failed[@]})) scripts passed"

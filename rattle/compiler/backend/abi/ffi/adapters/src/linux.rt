@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The system calls that a program imports, each as a function that has C's calling convention.
+
+use assembler::Assembler;
+use assembler::Instruction::{Mov, Ret, Syscall};
+use assembler::Register::{R10, Rax, Rcx};
+use assembler::Source::{Imm, Reg};
+use base::Name;
+use object::{Contents, Declaration, Definition};
+use std::collections::HashSet;
+
+/// Defines the system calls among these imports, which may come more than once.
+pub fn system_calls(imports: &[Name]) -> Vec<Definition> {
+    let (mut defined, mut all) = (HashSet::new(), Vec::new());
+    for name in imports {
+        if let Some(number) = foreign::system_call(name.as_str())
+            && defined.insert(number)
+        {
+            all.push(stub(name.as_str(), number));
+        }
+    }
+    all
+}
+
+/// Linux takes its arguments where C does, but for the fourth, since `syscall` overwrites `rcx`. The
+/// result is Linux's own, so an error is a negative number.
+fn stub(name: &str, number: u16) -> Definition {
+    let mut asm = Assembler::new();
+    asm.emit(Mov(R10, Reg(Rcx)));
+    asm.emit(Mov(Rax, Imm(number as i32)));
+    asm.emit(Syscall);
+    asm.emit(Ret);
+    Definition::new(
+        Declaration::foreign(name),
+        Contents::Code(asm.finish_short()),
+    )
+}

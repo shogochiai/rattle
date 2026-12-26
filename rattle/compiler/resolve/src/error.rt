@@ -197,6 +197,8 @@ pub enum ForeignError {
     /// It has the name of the one that has the function.
     OtherLibrary(&'static str),
     UnlistedImport,
+    UnknownCall,
+    MisplacedCall,
 }
 
 /// In an impl's header or name.
@@ -550,6 +552,10 @@ impl ForeignError {
             }
             ForeignError::UnlistedImport =>
                 "this isn't in the list of Windows functions that a program may import; a block for the DLL of `--image` has no `link`",
+            ForeignError::UnknownCall =>
+                "this `link_name` isn't a system call, or is one that would break what the runtime relies on",
+            ForeignError::MisplacedCall =>
+                "a system call of Linux is a function of an `extern \"C\"` block, in a build for Linux",
         })
     }
 }

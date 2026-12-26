@@ -22,7 +22,7 @@ pub struct Executable {
     partial: String,
     /// What the last link left.
     last: Option<(Program, Stamp)>,
-    /// None of these needs an image.
+    /// None of these imports a foreign function.
     standalone: Seen,
 }
 
@@ -57,7 +57,7 @@ impl Executable {
         arguments: &Arguments<'_>,
         pool: &Pool,
     ) -> Result<(), String> {
-        self.check_needs_no_image(&objects)?;
+        self.check_imports_nothing(&objects)?;
 
         let mut program = match self.take_patchable() {
             Some(program) => program,
@@ -81,9 +81,9 @@ impl Executable {
     }
 
     #[never_panics]
-    fn check_needs_no_image(&mut self, objects: &[Arc<Object>]) -> Result<(), String> {
+    fn check_imports_nothing(&mut self, objects: &[Arc<Object>]) -> Result<(), String> {
         let added = Object::from_batches(self.standalone.take_new(objects), Vec::new());
-        let outcome = steps::check_needs_no_image(&[added]);
+        let outcome = steps::check_imports_nothing(&[added]);
 
         if outcome.is_err() {
             self.standalone = Seen::new();

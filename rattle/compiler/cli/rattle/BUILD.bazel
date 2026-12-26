@@ -21,6 +21,7 @@ rattle_binary(
     deps = [
         "//compiler/antt",
         "//compiler/backend/abi/ffi/adapters",
+        "//compiler/backend/abi/ffi/foreign",
         "//compiler/backend/abi/ffi/hosted",
         "//compiler/backend/abi/layout",
         "//compiler/backend/bodies:mir_library",
