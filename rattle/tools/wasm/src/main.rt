@@ -16,6 +16,7 @@ mod kept;
 mod lower;
 mod optimize;
 mod owned;
+mod paths;
 mod program;
 mod statics;
 mod types;
@@ -36,7 +37,11 @@ const USAGE: &str = "usage: mir_to_wasm list MIR...
        mir_to_wasm dump-canister [--kept] MIR...
        mir_to_wasm dump-canister-plain [--kept] MIR...
        mir_to_wasm canister [--kept] OUTPUT MIR...
-       mir_to_wasm canister-plain [--kept] OUTPUT MIR...";
+       mir_to_wasm canister-plain [--kept] OUTPUT MIR...
+       mir_to_wasm compile-paths CRATE OUTPUT MIR...
+       mir_to_wasm paths CRATE OUTPUT TEXT MIR...
+       mir_to_wasm canister-paths OUTPUT MIR...
+       mir_to_wasm paths-canister CRATE OUTPUT TEXT MIR...";
 
 fn main() -> ExitCode {
     let Ok(mut arguments) = std::env::try_args() else {
@@ -125,8 +130,48 @@ fn run(words: &[String]) -> Result<(), String> {
             fs::write(output.as_str(), &bytes)
                 .map_err(|error| format!("error: can't write {output}: {error}"))
         }
+        // The plain path, with a count of the paths that the module's functions take (`paths.rt`).
+        [command, name, output, files @ ..] if command.as_str() == "compile-paths" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            write_counting(output, lower::program_paths(&units, limits, name)?)
+        }
+        [command, output, files @ ..] if command.as_str() == "canister-paths" && !files.is_empty() => {
+            let (units, limits) = read_all(files)?;
+            write_counting(output, canister::module_paths(&units, limits)?)
+        }
+        // What such a module counted, as a record.
+        [command, name, output, text, files @ ..]
+            if (command.as_str() == "paths" || command.as_str() == "paths-canister") && !files.is_empty() =>
+        {
+            let (units, limits) = read_all(files)?;
+            let bytes = read(text)?;
+            // A log may have anything beside the lines of paths, which are ASCII.
+            let text = String::from_utf8_lossy(&bytes);
+            let (record, missed) = if command.as_str() == "paths" {
+                lower::program_record(&units, limits, name, &text)?
+            } else {
+                canister::record(&units, limits, name, &text)?
+            };
+            write(output, record.as_bytes())?;
+            if missed != 0 {
+                return Err(format!("error: {missed} times there was no room to count a path: the record lacks them"));
+            }
+            Ok(())
+        }
         _ => Err(String::from(USAGE)),
     }
+}
+
+fn write(output: &str, bytes: &[u8]) -> Result<(), String> {
+    fs::write(output, bytes).map_err(|error| format!("error: can't write {output}: {error}"))
+}
+
+/// Writes a module that counts paths, and warns of the functions that it doesn't count.
+fn write_counting(output: &str, (bytes, uncounted): (Vec<u8>, Vec<String>)) -> Result<(), String> {
+    for name in uncounted {
+        print(&format!("warning: {name} has too many paths to number, so they aren't counted"));
+    }
+    write(output, &bytes)
 }
 
 /// Prints a dump. The dump shows its errors in place; they also go to standard error, and the status says so.

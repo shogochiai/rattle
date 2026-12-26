@@ -6,6 +6,7 @@
 use crate::chart::{Chart, Mark};
 use crate::hash::{MirHash, push_hash};
 use crate::json::{push_choices, push_count, push_end, push_index, push_start, push_string};
+use crate::plan::Route;
 use crate::run::{End, Start};
 use base::ItemId;
 use mir::PackedFunction;
@@ -103,18 +104,18 @@ impl Paths {
         }
     }
 
-    fn add(&mut self, way: &Way, limit: u64) {
+    fn add(&mut self, way: &Way, times: u64, limit: u64) {
         if let Some(path) = self.listed.get_mut(self.latest)
             && path.way == *way
         {
-            path.count = path.count.saturating_add(1);
+            path.count = path.count.saturating_add(times);
             return;
         }
 
         let known = self.places.get(way).copied();
         if let Some(place) = known {
             if let Some(path) = self.listed.get_mut(place) {
-                path.count = path.count.saturating_add(1);
+                path.count = path.count.saturating_add(times);
             }
             self.latest = place;
         } else if (self.listed.len() as u64) < limit {
@@ -122,10 +123,10 @@ impl Paths {
             self.places.insert(way.clone(), self.listed.len());
             self.listed.push(Path {
                 way: way.clone(),
-                count: 1,
+                count: times,
             });
         } else {
-            self.unlisted = self.unlisted.saturating_add(1);
+            self.unlisted = self.unlisted.saturating_add(times);
         }
     }
 }
@@ -148,12 +149,12 @@ struct Tally {
 
 impl Tally {
     /// An arm that the decision doesn't have is counted nowhere.
-    fn count_arm(&mut self, decision: usize, arm: usize) {
+    fn count_arm(&mut self, decision: usize, arm: usize, times: u64) {
         let place = self.chart.arms_before(decision).saturating_add(arm);
         if place < self.chart.arms_before(decision.saturating_add(1))
             && let Some(count) = self.counts.get_mut(place)
         {
-            *count = count.saturating_add(1);
+            *count = count.saturating_add(times);
         }
     }
 }
@@ -190,6 +191,17 @@ impl Taken {
 
     /// Counts the first call of a function, whose name is only for a reader.
     pub fn enter_new(&mut self, id: ItemId, name: &str, function: &PackedFunction) -> Trail {
+        Trail::new(self.add_tally(id, name, function, 1))
+    }
+
+    /// Adds a function that the run has not called before, and gives its place.
+    fn add_tally(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &PackedFunction,
+        calls: u64,
+    ) -> usize {
         let chart = Chart::new(&function.get());
         let mut counts = Vec::new();
         for _ in 0..chart.all_arms() {
@@ -202,12 +214,57 @@ impl Taken {
             hash: MirHash::of(id, function),
             name: String::from(name),
             chart,
-            calls: 1,
+            calls,
             counts,
             ended: Paths::new(),
             cut: Paths::new(),
         });
-        Trail::new(number)
+        number
+    }
+
+    /// Adds a path that something else counted, by its number in the function's `Plan`: a program
+    /// that carries its own counters, for one. `times` is how many times it was taken. If the run's
+    /// end cut the path short, `cut` has the decision that it had passed last, or `None` if it had
+    /// passed none, and `route` is any path that starts as it does.
+    ///
+    /// A call has one path from the entry, so these add up to what `enter`, `choose`, `repeat`,
+    /// `end` and `cut` count of a function that is no coroutine.
+    pub fn add(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        function: &PackedFunction,
+        route: &Route,
+        cut: Option<Option<usize>>,
+        times: u64,
+    ) {
+        let place = match self.numbers.get(&id).copied() {
+            Some(place) => place,
+            None => self.add_tally(id, name, function, 0),
+        };
+        let mut trail = Trail::new(place);
+        trail.begin(route.start);
+        let Some(tally) = self.tallies.get_mut(place) else {
+            return;
+        };
+        if matches!(route.start, Start::Entry) {
+            tally.calls = tally.calls.saturating_add(times);
+        }
+        let mut is_past = matches!(cut, Some(None));
+        for (decision, arm) in route.choices.iter() {
+            if is_past {
+                break;
+            }
+            trail.way.choices.push((*decision, *arm));
+            tally.count_arm(*decision, *arm, times);
+            is_past = cut == Some(Some(*decision));
+        }
+        if cut.is_some() {
+            tally.cut.add(&trail.way, times, self.limit);
+        } else {
+            trail.way.end = Some(route.end);
+            tally.ended.add(&trail.way, times, self.limit);
+        }
     }
 
     /// Starts the path of a call that runs its function from the top.
@@ -270,7 +327,7 @@ impl Taken {
             trail.way.choices.push((decision, arm));
         }
         if let Some(tally) = self.tallies.get_mut(trail.function) {
-            tally.count_arm(decision, arm);
+            tally.count_arm(decision, arm, 1);
         }
     }
 
@@ -302,7 +359,7 @@ impl Taken {
         }
         trail.way.end = Some(end);
         if let Some(tally) = self.tallies.get_mut(trail.function) {
-            tally.ended.add(&trail.way, self.limit);
+            tally.ended.add(&trail.way, 1, self.limit);
         }
     }
 
@@ -312,7 +369,7 @@ impl Taken {
             return;
         }
         if let Some(tally) = self.tallies.get_mut(trail.function) {
-            tally.cut.add(&trail.way, self.limit);
+            tally.cut.add(&trail.way, 1, self.limit);
         }
     }
 

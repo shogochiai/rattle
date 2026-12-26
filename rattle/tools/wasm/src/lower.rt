@@ -9,6 +9,7 @@
 use crate::frame;
 use crate::kept;
 use crate::owned;
+use crate::paths::{self, Counting, Track};
 use crate::program;
 use crate::statics;
 use crate::types::{self, Aggregate, Class};
@@ -20,6 +21,7 @@ use mir::{
     Arm, BinaryOp, Body, BulkOp, Entry, FunctionRef, IntTy, Intrinsic, List, Mode, Operand, Place, Projection, Rvalue,
     Statement, Ty, UnaryOp, WideOp,
 };
+use mir_paths::Mark;
 use std::collections::{BTreeMap, HashMap};
 use wasm_encoder::{
     Code, Custom, Data, Export, Function, Import, Memory, Module, ValType, encode, module_with_table, op,
@@ -47,7 +49,42 @@ pub fn program_plain(units: &[Unit], limits: CompilationConfig, name: &str) -> R
     let names = crate::dump::declared_names(units);
     let reached = program::instances(&functions, main, &mut types, &names);
     let exports = vec![Export { name: String::from("main"), function: 0 }];
-    module_of(units, &mut types, &reached, &Linking::program(), &exports, None)
+    module_of(units, &mut types, &reached, &Linking::program(), &exports, None, None)
+}
+
+/// `compile-paths`: the same module, which also counts the paths that its functions take (`paths.rt`), and the names
+/// of the functions that it doesn't count.
+pub fn program_paths(
+    units: &[Unit],
+    limits: CompilationConfig,
+    name: &str,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    let functions = program::index(units);
+    let main = program::find_main(&functions, name)?;
+    let items = types::items(units, limits);
+    let mut types = Types::new(&items);
+    let names = crate::dump::declared_names(units);
+    let reached = program::instances(&functions, main, &mut types, &names);
+    let rows = paths::Rows::new(&reached);
+    let exports = vec![Export { name: String::from("main"), function: 0 }];
+    let module = module_of(units, &mut types, &reached, &Linking::program(), &exports, None, Some(&rows))?;
+    Ok((module, rows.uncounted()))
+}
+
+/// `paths`: the record of what a module of `program_paths` counted, from the text that has it.
+pub fn program_record(
+    units: &[Unit],
+    limits: CompilationConfig,
+    name: &str,
+    text: &str,
+) -> Result<(String, u64), String> {
+    let functions = program::index(units);
+    let main = program::find_main(&functions, name)?;
+    let items = types::items(units, limits);
+    let mut types = Types::new(&items);
+    let names = crate::dump::declared_names(units);
+    let reached = program::instances(&functions, main, &mut types, &names);
+    paths::record(&paths::Rows::new(&reached), name, text)
 }
 
 /// `compile`: the module of a program from its optimized MIR, by section 8.5 of `SPEC-step-5.md`. `main` is found on
@@ -88,7 +125,8 @@ impl Linking {
 }
 
 /// The module of the instances that the walk reached, or every error. With `extra` it is a kept module (`kept.rt`),
-/// whose two functions follow the instances.
+/// whose two functions follow the instances. With `rows` it counts paths, and the functions for that follow the
+/// instances. No module is both.
 pub fn module_of(
     units: &[Unit],
     types: &mut Types<'_>,
@@ -96,18 +134,44 @@ pub fn module_of(
     linking: &Linking,
     exports: &[Export],
     extra: Option<&kept::Extra>,
+    rows: Option<&paths::Rows<'_>>,
 ) -> Result<Vec<u8>, String> {
+    if extra.is_some() && rows.is_some() {
+        return Err(String::from("error: internal error: a kept module that counts paths"));
+    }
     // Section 8.13 of `SPEC-step-3.md`: past the limit, that is the only error.
     if reached.too_many {
         return Err(reached.errors.join("\n"));
     }
     let mut errors = reached.errors.clone();
     let laid_out = statics::lay_out(units, &reached.functions(), types, extra.is_some());
-    let statics = match laid_out {
+    let mut statics = match laid_out {
         Ok(statics) => statics,
         Err(found) => {
             errors.extend(found);
             statics::Statics::empty()
+        }
+    };
+
+    let mut counters = Vec::new();
+    let counting = match rows {
+        None => None,
+        Some(rows) => {
+            let area = paths::Area::new(&mut statics.data, rows.stamp);
+            let debug_print = linking.rows.get(&crate::canister::DEBUG_PRINT).map(|row| row.0);
+            if linking.canister && debug_print.is_none() {
+                return Err(String::from("error: internal error: a canister that counts paths and can't print them"));
+            }
+            let first = linking.offset() + reached.order.len() as u32;
+            let (functions, calls) = paths::functions(area, first, debug_print);
+            counters = functions;
+            if reached.order.len() + counters.len() > program::MAX_INSTANCES {
+                return Err(format!(
+                    "error: more than {} functions, with the ones that count paths",
+                    program::MAX_INSTANCES
+                ));
+            }
+            Some(Counting { rows, area, calls })
         }
     };
 
@@ -138,6 +202,8 @@ pub fn module_of(
             thread_locals: &statics.thread_locals,
             linking,
             in_runtime: reached.runtime.get(number).copied().unwrap_or(false),
+            counting: counting.as_ref(),
+            is_entry: linking.canister && number < exports.len(),
         };
         match lower(it, &context, types) {
             Ok(function) => lowered.push(function),
@@ -151,6 +217,26 @@ pub fn module_of(
     let mut table = Vec::new();
     for &number in &reached.table {
         table.push(linking.offset() + number);
+    }
+    if let Some(counting) = &counting {
+        let mut exports = exports.to_vec();
+        if !linking.canister {
+            exports.push(Export { name: String::from(paths::EXPORT), function: counting.calls.count + 1 });
+        }
+        lowered.append(&mut counters);
+        let memory = Memory { stack_top: STACK_TOP as i64, data_base: STATICS_BASE, data: statics.data };
+        let module = Module {
+            imports: &linking.imports,
+            functions: &lowered,
+            table: &table,
+            exports: &exports,
+            memory: &memory,
+            start: None,
+            data: Data::Active,
+            custom: &[],
+            pages: Some(counting.area.pages()),
+        };
+        return encode(&module).ok_or_else(|| String::from("error: the module is too large"));
     }
     let Some(extra) = extra else {
         let memory = Memory { stack_top: STACK_TOP as i64, data_base: STATICS_BASE, data: statics.data };
@@ -208,6 +294,10 @@ struct Context<'c> {
     linking: &'c Linking,
     /// Whether the instance is one of the page runtime's (`BRIEF-step-7.md` section 4.2).
     in_runtime: bool,
+    /// The counts, in a module that counts paths.
+    counting: Option<&'c Counting<'c, 'c>>,
+    /// Whether the instance is one of a canister's entry points.
+    is_entry: bool,
 }
 
 /// The Wasm type of a function, by section 8.5: an aggregate result is written through a hidden first
@@ -322,6 +412,17 @@ fn lower(it: &program::Instance<'_>, context: &Context<'_>, table: &mut Types<'_
     variables.push(ValType::I64);
     variables.push(ValType::I32);
     variables.push(ValType::I64);
+    let mut spare = t64 + 1;
+    let track = match context.counting {
+        Some(counting) => Track::new(counting, it.key.id, spare),
+        None => None,
+    };
+    if track.is_some() {
+        spare += paths::LOCALS;
+        for _ in 0..paths::LOCALS {
+            variables.push(ValType::I64);
+        }
+    }
 
     let mut lowering = Lowering {
         table,
@@ -337,16 +438,20 @@ fn lower(it: &program::Instance<'_>, context: &Context<'_>, table: &mut Types<'_
         t64,
         bulk_locals: None,
         high_locals: None,
-        spare: t64 + 1,
+        spare,
         extra: Vec::new(),
         result_pointer,
         context,
         code: Code::new(),
         frames: Vec::new(),
         result,
+        track,
     };
 
     lowering.prologue()?;
+    if let Some(track) = &lowering.track {
+        track.enter(&mut lowering.code);
+    }
     for (parameter, slot, size) in incoming {
         if size > 0 {
             lowering.slot_address(slot)?;
@@ -355,7 +460,7 @@ fn lower(it: &program::Instance<'_>, context: &Context<'_>, table: &mut Types<'_
             lowering.code.memory_copy();
         }
     }
-    lowering.body(function.body.clone())?;
+    lowering.body(function.body.clone(), 0)?;
     if lowering.storage_used != lowering.storage.len() {
         return Err(String::from("internal error: the frame's plan and the body disagree"));
     }
@@ -401,6 +506,8 @@ struct Lowering<'c, 't, 'a> {
     /// One entry for each open `block`, `loop` and `if`: whether it is a MIR `Block` or `Loop`.
     frames: Vec<bool>,
     result: Class,
+    /// What the function adds to count its paths, if it does.
+    track: Option<Track<'c>>,
 }
 
 /// The width of an integer type of at most 64 bits.
@@ -582,11 +689,63 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
         self.frames.pop();
     }
 
-    fn body(&mut self, body: Body<'_>) -> Result<(), String> {
+    /// `number` is the body's number in the function's chart, which only a function that counts its paths has.
+    fn body(&mut self, body: Body<'_>, number: usize) -> Result<(), String> {
+        let outer = self.track.as_ref().map(|track| (track.body, track.at));
+        let mut at = 0;
         for statement in body {
+            at += 1;
+            if let Some(track) = &mut self.track {
+                track.body = number;
+                track.at = at;
+            }
             self.statement(statement)?;
         }
+        if let (Some(track), Some((body, at))) = (&mut self.track, outer) {
+            track.body = body;
+            track.at = at;
+        }
         Ok(())
+    }
+
+    fn mark(&self) -> Mark {
+        match &self.track {
+            Some(track) => track.mark(),
+            None => Mark::Plain,
+        }
+    }
+
+    /// The number of the body of a `Block`, a `Loop` or a `WithStorage`, from its mark.
+    fn inner(&self) -> usize {
+        match self.mark() {
+            Mark::Inner(body) | Mark::Loop(_, body) => body,
+            _ => 0,
+        }
+    }
+
+    /// The body of an arm of the decision with this mark.
+    fn arm(&mut self, mark: Mark, arm: usize, body: Body<'_>) -> Result<(), String> {
+        let Mark::Decision(decision, first) = mark else {
+            return self.body(body, 0);
+        };
+        if let Some(track) = &self.track {
+            track.arm(&mut self.code, decision, arm);
+        }
+        self.body(body, first + arm)
+    }
+
+    /// In a canister that counts paths, prints them.
+    fn print_paths(&mut self, is_trap: bool) {
+        if let Some(counting) = self.context.counting {
+            counting.print(&mut self.code, is_trap);
+        }
+    }
+
+    /// The path of a call that aborts ends here.
+    fn stop(&mut self) {
+        if let Some(track) = &self.track {
+            track.stop(&mut self.code);
+        }
     }
 
     fn statement(&mut self, statement: Statement<'_>) -> Result<(), String> {
@@ -618,29 +777,44 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 self.storage_used += 1;
                 self.slot_address(slot)?;
                 self.code.local_set(index);
-                self.body(body)
+                self.body(body, self.inner())
             }
             Statement::Cond(test, on_true, on_false) => {
                 if self.operand(test)? != Class::Bool {
                     return Err(String::from("a condition that isn't a Bool"));
                 }
+                let mark = self.mark();
                 self.begin(op::IF, false);
-                self.body(on_true)?;
+                self.arm(mark, 0, on_true)?;
                 self.code.op(op::ELSE);
-                self.body(on_false)?;
+                self.arm(mark, 1, on_false)?;
                 self.end();
                 Ok(())
             }
             Statement::Switch(test, arms, otherwise) => self.switch(test, arms, otherwise),
             Statement::Block(body) => {
                 self.begin(op::BLOCK, true);
-                self.body(body)?;
+                if let Some(track) = &mut self.track {
+                    track.scopes.push(None);
+                }
+                self.body(body, self.inner())?;
+                if let Some(track) = &mut self.track {
+                    track.scopes.pop();
+                }
                 self.end();
                 Ok(())
             }
             Statement::Loop(body) => {
                 self.begin(op::LOOP, true);
-                self.body(body)?;
+                let mark = self.mark();
+                if let (Some(track), Mark::Loop(index, _)) = (&mut self.track, mark) {
+                    track.scopes.push(Some(index));
+                }
+                self.body(body, self.inner())?;
+                if let (Some(track), Mark::Loop(index, _)) = (&mut self.track, mark) {
+                    track.scopes.pop();
+                    track.repeat(&mut self.code, index);
+                }
                 // A MIR loop starts again when its body ends.
                 self.code.br(0);
                 self.end();
@@ -648,11 +822,22 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
             }
             Statement::Exit(depth) => {
                 let target = self.exit_target(depth)?;
+                if let Some(track) = &self.track {
+                    if let Some(Some(index)) = track.scopes.iter().rev().nth(depth as usize).copied() {
+                        track.repeat(&mut self.code, index);
+                    }
+                }
                 self.code.br(target);
                 Ok(())
             }
             Statement::Return(value) => self.return_(value),
-            Statement::Abort(_) | Statement::Unreachable => {
+            Statement::Abort(_) => {
+                self.stop();
+                self.print_paths(true);
+                self.code.op(op::UNREACHABLE);
+                Ok(())
+            }
+            Statement::Unreachable => {
                 self.code.op(op::UNREACHABLE);
                 Ok(())
             }
@@ -692,6 +877,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
             return Err(format!("a Switch on a {scalar:?}"));
         };
         let eq = if scalar.is_wide() { op::I64_EQ } else { op::I32_EQ };
+        let mark = self.mark();
 
         let mut opened = 0;
         for Arm { keys, body } in arms {
@@ -710,11 +896,11 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 self.code.i32_const(0);
             }
             self.begin(op::IF, false);
+            self.arm(mark, opened, body)?;
             opened += 1;
-            self.body(body)?;
             self.code.op(op::ELSE);
         }
-        self.body(otherwise)?;
+        self.arm(mark, opened, otherwise)?;
         for _ in 0..opened {
             self.end();
         }
@@ -2245,6 +2431,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
 
     fn call(&mut self, target: u32, callee: FunctionRef<'_>, arguments: List<'_, Operand>) -> Result<(), String> {
         let linking = self.context.linking;
+        let mut traps = false;
         let (callee_index, signature) = match program::resolve(self.table, &self.environment, &linking.functions, callee)? {
             program::Target::Instance(key) => {
                 let Some(number) = self.context.numbers.get(&key).copied() else {
@@ -2260,12 +2447,23 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 let Some(Ok(row)) = linking.functions.get(&id) else {
                     return Err(String::from("a call to an import that fits no row of the table"));
                 };
+                // Row 0 is `ic0.trap`.
+                traps = *row == 0;
                 let Some((index, signature)) = linking.rows.get(row) else {
                     return Err(String::from("internal error: a row that the module doesn't import"));
                 };
                 (*index, signature.clone())
             }
         };
+
+        if self.mark() == Mark::Diverges {
+            self.stop();
+        } else if let Some(track) = &self.track {
+            track.save(&mut self.code);
+        }
+        if traps {
+            self.print_paths(true);
+        }
 
         let (class, index) = self.local(target)?;
         let mut pushed = Vec::new();
@@ -2303,6 +2501,12 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
     }
 
     fn return_(&mut self, value: Operand) -> Result<(), String> {
+        if let Some(track) = &self.track {
+            track.leave(&mut self.code);
+        }
+        if self.context.is_entry {
+            self.print_paths(false);
+        }
         if let Class::Memory(aggregate) = self.result {
             let Operand::Copy(local) = value else {
                 return Err(String::from("a return of a constant of an aggregate type"));
@@ -2419,7 +2623,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 };
                 let index = self.page_runtime("MapPages", "map_pages", &[ValType::I64], &[ValType::I64])?;
                 self.operand_of(Class::Int(IntTy::U64), *size)?;
-                self.code.call(index);
+                self.call_runtime(index);
                 Ok(Class::Pointer)
             }
             // Section 8.6 of `SPEC-step-6.md`, with the code of `SPEC-step-3.md` section 8.10: `memory.grow` by
@@ -2458,7 +2662,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 let index = self.page_runtime("UnmapPages", "unmap_pages", &[ValType::I64, ValType::I64], &[])?;
                 self.operand_of(Class::Pointer, *pointer)?;
                 self.operand_of(Class::Int(IntTy::U64), *size)?;
-                self.code.call(index);
+                self.call_runtime(index);
                 Ok(Class::Unit)
             }
             // Decision 3 of `SPEC-step-6.md`, in the page runtime: nothing is given back.
@@ -2592,6 +2796,11 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 let [start, size] = list.as_slice() else {
                     return Err(String::from("SystemCall(report) without two operands"));
                 };
+                if self.context.linking.canister {
+                    // `ic0.trap` stands for the abort that follows the report, so the path ends here as it does there.
+                    self.stop();
+                    self.print_paths(true);
+                }
                 self.operand_of(Class::Pointer, *start)?;
                 self.operand_of(Class::Int(IntTy::U64), *size)?;
                 if self.context.linking.canister {
@@ -2748,6 +2957,17 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 Ok(())
             }
             other => Err(format!("Bulk {other:?}")),
+        }
+    }
+
+    /// Calls a function of the page runtime, whose paths aren't counted here.
+    fn call_runtime(&mut self, index: u32) {
+        if let Some(counting) = self.context.counting {
+            paths::pause(counting.area, true, &mut self.code);
+        }
+        self.code.call(index);
+        if let Some(counting) = self.context.counting {
+            paths::pause(counting.area, false, &mut self.code);
         }
     }
 

@@ -19,16 +19,17 @@ mod taken;
 mod written;
 
 pub use crate::calls::{RECORDER, with_calls};
-pub use crate::chart::Mark;
-pub use crate::run::End;
+pub use crate::chart::{Chart, Mark};
+pub use crate::hash::MirHash;
+pub use crate::plan::{Plan, Route};
+pub use crate::run::{End, Start};
 pub use crate::taken::{Taken, Trail};
 pub use crate::written::{Source, Whence, Written};
 use crate::graph::push_graph;
-use crate::hash::{MirHash, push_hash};
+use crate::hash::push_hash;
 use crate::json::{
     push_choices, push_count, push_end, push_index, push_indices, push_start, push_string,
 };
-use crate::plan::{Plan, Route};
 use crate::run::{Decision, Ends, Found, Run};
 use crate::written::{fits, push_written};
 use base::ItemId;
