@@ -31,6 +31,9 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     if let Some(path) = arguments.export_output {
         disk::remove_old(path)?;
     }
+    if let Some(path) = arguments.instrumented_output {
+        disk::remove_old(path)?;
+    }
     let (mut session, mut versions) = open_for_linking(arguments, pool)?;
     let outcome = session.bodies_and_interfaces(pool);
     check_layouts(arguments, &session)?;
@@ -38,10 +41,10 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         Ok(all) => all,
         Err(errors) => return Err(render::errors(&session, &errors)),
     };
-    let bodies = if arguments.instruments_paths {
+    let (bodies, list) = if arguments.instruments_paths {
         recorded::with_calls(bodies, arguments)?
     } else {
-        bodies
+        (bodies, None)
     };
     add_own_versions(&mut versions, &interface, &layouts);
     let parts = mir_library::to_parts(&bodies, false);
@@ -56,7 +59,11 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     // The process is about to exit, so freeing these would only waste time.
     let outcome = exports::write(arguments.output, versions, arguments.limits, parts);
     std::mem::forget((session, bodies));
-    outcome
+    outcome?;
+    match (arguments.instrumented_output, list) {
+        (Some(path), Some(list)) => disk::write(path, list.finish().as_bytes()),
+        _ => Ok(()),
+    }
 }
 
 #[never_panics]

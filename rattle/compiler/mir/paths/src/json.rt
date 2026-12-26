@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The few forms of JSON that the dump and the record need, and their words for a path.
+//! The few forms of JSON that the dump, the record and the list need, and their words for a path.
 
 use crate::run::{End, Start};
 use base::ItemId;
