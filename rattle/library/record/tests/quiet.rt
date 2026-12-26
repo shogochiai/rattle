@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that is compiled without the calls of the recorder. It starts threads that never end.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::thread;
+use std::time::Duration;
+
+fn stay() -> ! {
+    loop {
+        thread::park();
+    }
+}
+
+pub fn start() {
+    thread::spawn(|| {
+        stay();
+    });
+}
+
+/// Its thread calls the work after a while.
+pub fn start_late(work: fn()) {
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        work();
+        stay();
+    });
+}

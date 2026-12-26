@@ -1,4 +1,6 @@
-{"version":2,"roots":[
+{"version":2,
+"incomplete":{"capacity":0,"uninstrumented":null,"threads":[],"forks":0,"skipped":[]},
+"roots":[
 {"root":null,"functions":[
 {"id":"0778ad72a3fd5883","mir_hash":"..","calls":2,"taken":[{"start":["entry"],"choices":[[0,0]],"end":["return"],"count":2}]},
 {"id":"586728d04c966f0a","mir_hash":"..","calls":1,"taken":[{"start":["entry"],"choices":[],"end":["return"],"count":1}]},
