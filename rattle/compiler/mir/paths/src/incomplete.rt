@@ -26,8 +26,8 @@ pub struct Incomplete {
     pub uninstrumented: Vec<ItemId>,
     /// The threads that had not ended. The first one is among them only if a limit stopped the run.
     pub threads: Vec<LeftThread>,
-    /// How many messages of a canister began and have no end. Only a WebAssembly module's record
-    /// has the key.
+    /// How many messages of a canister aren't whole: one has no beginning, no end, or not all of its
+    /// lines. Only a WebAssembly module's record has the key.
     pub messages: Option<u64>,
 }
 

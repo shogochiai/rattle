@@ -255,7 +255,7 @@ pub fn record(
     limits: CompilationConfig,
     name: &str,
     text: &str,
-) -> Result<(String, u64), String> {
+) -> Result<crate::paths::Reading, String> {
     let functions = program::index(units);
     let items = types::items(units, limits);
     let mut table = Types::new(&items);

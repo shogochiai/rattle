@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `many` has 64 decisions, one after another, so its paths are too many for a 64-bit number, and a module can't
+//! count them. It is called and `few` is too, whose paths are counted.
+
+macro_rules! ones {
+    ($bits:ident: $($at:literal)*) => {{
+        let mut sum = 0u64;
+        $(
+            if ($bits >> $at) & 1 == 1 {
+                sum += 1;
+            }
+        )*
+        sum
+    }};
+}
+
+fn many(bits: u64) -> u64 {
+    ones!(bits: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+        32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63)
+}
+
+fn few(bits: u64) -> u64 {
+    ones!(bits: 0 1)
+}
+
+fn main() -> u8 {
+    (many(0xf0f0) + few(2) + few(3)) as u8
+}

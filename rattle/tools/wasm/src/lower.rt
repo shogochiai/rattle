@@ -77,7 +77,7 @@ pub fn program_record(
     limits: CompilationConfig,
     name: &str,
     text: &str,
-) -> Result<(String, u64), String> {
+) -> Result<paths::Reading, String> {
     let functions = program::index(units);
     let main = program::find_main(&functions, name)?;
     let items = types::items(units, limits);
@@ -448,10 +448,14 @@ fn lower(it: &program::Instance<'_>, context: &Context<'_>, table: &mut Types<'_
         track,
     };
 
-    lowering.prologue()?;
+    // First of all, so that a call which finds no room on the stack is known too.
+    if let (Some(counting), true) = (context.counting, context.is_entry) {
+        counting.begin(&mut lowering.code, it.key.id);
+    }
     if let Some(track) = &lowering.track {
         track.enter(&mut lowering.code);
     }
+    lowering.prologue()?;
     for (parameter, slot, size) in incoming {
         if size > 0 {
             lowering.slot_address(slot)?;
@@ -838,6 +842,8 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 Ok(())
             }
             Statement::Unreachable => {
+                // No path has a number for this arm, so the call's place keeps the path as it was at the last call.
+                self.print_paths(true);
                 self.code.op(op::UNREACHABLE);
                 Ok(())
             }
@@ -1704,6 +1710,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
         self.code.op(op::I64_LT_U);
         // Plain opcodes, which don't count as blocks for `Exit`.
         self.code.begin(op::IF);
+        self.print_paths(true);
         self.code.op(op::UNREACHABLE);
         self.code.op(op::END);
         self.code.global_get(0);
@@ -2432,6 +2439,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
     fn call(&mut self, target: u32, callee: FunctionRef<'_>, arguments: List<'_, Operand>) -> Result<(), String> {
         let linking = self.context.linking;
         let mut traps = false;
+        let mut import = None;
         let (callee_index, signature) = match program::resolve(self.table, &self.environment, &linking.functions, callee)? {
             program::Target::Instance(key) => {
                 let Some(number) = self.context.numbers.get(&key).copied() else {
@@ -2449,6 +2457,7 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
                 };
                 // Row 0 is `ic0.trap`.
                 traps = *row == 0;
+                import = Some(id);
                 let Some((index, signature)) = linking.rows.get(row) else {
                     return Err(String::from("internal error: a row that the module doesn't import"));
                 };
@@ -2462,6 +2471,9 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
             track.save(&mut self.code);
         }
         if traps {
+            if let (Some(counting), Some(id)) = (self.context.counting, import) {
+                counting.enter_import(&mut self.code, id);
+            }
             self.print_paths(true);
         }
 
@@ -2496,6 +2508,9 @@ impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
         self.code.call(callee_index);
         if let Some(index) = index {
             self.code.local_set(index);
+        }
+        if let (Some(counting), Some(id), false) = (self.context.counting, import, traps) {
+            counting.count_import(&mut self.code, id);
         }
         Ok(())
     }

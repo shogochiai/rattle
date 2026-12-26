@@ -147,16 +147,17 @@ fn run(words: &[String]) -> Result<(), String> {
             let bytes = read(text)?;
             // A log may have anything beside the lines of paths, which are ASCII.
             let text = String::from_utf8_lossy(&bytes);
-            let (record, missed) = if command.as_str() == "paths" {
+            let found = if command.as_str() == "paths" {
                 lower::program_record(&units, limits, name, &text)?
             } else {
                 canister::record(&units, limits, name, &text)?
             };
-            write(output, record.as_bytes())?;
-            if missed != 0 {
-                return Err(format!("error: {missed} times there was no room to count a path: the record lacks them"));
+            write(output, found.record.as_bytes())?;
+            if found.others != 0 {
+                print(&format!("warning: {} lines of paths are of modules made from other MIR files", found.others));
             }
-            Ok(())
+            // The record is there to look at, but nobody may take it for a whole one.
+            if found.lacks.is_empty() { Ok(()) } else { Err(found.lacks.join("\n")) }
         }
         _ => Err(String::from(USAGE)),
     }

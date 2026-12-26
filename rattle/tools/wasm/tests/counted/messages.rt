@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister whose messages end in each of the ways that a message can.
+
+#![dialect(Rust)]
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(export_name = "canister_init")]
+pub extern "C" fn init() {
+    COUNT.store(1, Ordering::SeqCst);
+}
+
+/// One entry point calls another here, and it is still one message.
+#[unsafe(export_name = "canister_post_upgrade")]
+pub extern "C" fn post_upgrade() {
+    init();
+    COUNT.fetch_add(1, Ordering::SeqCst);
+}
+
+#[unsafe(export_name = "canister_update_add")]
+pub extern "C" fn add() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    ic0::reply(b"added");
+}
+
+#[unsafe(export_name = "canister_query_silent")]
+pub extern "C" fn silent() {}
+
+/// The code traps.
+#[unsafe(export_name = "canister_update_stop")]
+pub extern "C" fn stop() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    ic0::trap(b"stop");
+}
+
+fn even() -> u64 {
+    1
+}
+
+fn odd() -> u64 {
+    3
+}
+
+/// Two messages of it in a row print as many lines, but not the same ones.
+#[unsafe(export_name = "canister_update_turn")]
+pub extern "C" fn turn() {
+    let step = if COUNT.load(Ordering::SeqCst) % 2 == 0 { even() } else { odd() };
+    COUNT.fetch_add(step, Ordering::SeqCst);
+}
+
+fn deeper(level: usize) -> usize {
+    let mut levels = [level; 100];
+    levels[level % 100] = 1;
+    levels[deeper(level + 1) % 100]
+}
+
+/// The code finds no room on the stack, and traps.
+#[unsafe(export_name = "canister_update_deep")]
+pub extern "C" fn deep() {
+    ic0::reply(&ic0::le_bytes(deeper(0) as u64));
+}
+
+/// The code comes where it says that it never does.
+#[unsafe(export_name = "canister_update_wrong")]
+pub extern "C" fn wrong() {
+    if COUNT.load(Ordering::SeqCst) != 0 {
+        unsafe { core::hint::unreachable_unchecked() }
+    }
+}
+
+/// The system traps, so the code can print nothing: there is no performance counter with that number.
+#[unsafe(export_name = "canister_update_refused")]
+pub extern "C" fn refused() {
+    ic0::reply(&ic0::le_bytes(ic0::performance_counter(1000)));
+}
