@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The paths that a forked child has told of.
+
+use crate::MirHash;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, FoldState, Hash, Hasher};
+
+/// It compares whole paths, since two may have one hash. It uses no heap while it has room.
+#[derive(Drop)]
+pub(crate) struct Told {
+    paths: Vec<Path>,
+    /// The numbers of all of the paths, one path after another.
+    numbers: Vec<u64>,
+    /// The latest path with each hash, by its place in `paths`.
+    latest: HashMap<u64, usize, FoldState>,
+}
+
+#[derive(Clone, Copy)]
+struct Path {
+    hash: MirHash,
+    /// Where its numbers start in `numbers`, and how many it has.
+    start: usize,
+    len: usize,
+    /// The path before this one that has the same hash.
+    before: Option<usize>,
+}
+
+impl Told {
+    pub(crate) const fn new() -> Self {
+        Told {
+            paths: Vec::new(),
+            numbers: Vec::new(),
+            latest: HashMap::with_hasher(FoldState),
+        }
+    }
+
+    pub(crate) fn reserve(&mut self, paths: usize, numbers: usize) {
+        self.paths.reserve(paths);
+        self.numbers.reserve(numbers);
+        self.latest.reserve(paths);
+    }
+
+    /// Adds a path of the function whose MIR has this hash, and says whether it is new.
+    pub(crate) fn add(&mut self, hash: MirHash, way: &[u64]) -> bool {
+        let mut hasher = FoldState.build_hasher();
+        hash.hash(&mut hasher);
+        way.hash(&mut hasher);
+        let key = hasher.finish();
+
+        let before = self.latest.get(&key).copied();
+        let mut next = before;
+        while let Some(place) = next {
+            let Some(path) = self.paths.get(place) else {
+                break;
+            };
+            if path.hash == hash
+                && self
+                    .numbers
+                    .get(path.start..path.start.saturating_add(path.len))
+                    == Some(way)
+            {
+                return false;
+            }
+            next = path.before;
+        }
+        self.latest.insert(key, self.paths.len());
+        self.paths.push(Path {
+            hash,
+            start: self.numbers.len(),
+            len: way.len(),
+            before,
+        });
+        self.numbers.extend_from_slice(way);
+        true
+    }
+}

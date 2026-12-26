@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Checks the paths that compiled programs record. They are to be the ones that the interpreter records of the same
-# programs, with the same counts. It also checks what each variable does, and the paths of forked children. It runs
-# code that the compiler emits.
+# programs, with the same counts. It also checks what each variable does, the paths of forked children, and that a record
+# says what it is missing. It runs code that the compiler emits.
 #
 #   RATTLE=../../../build/rattle ./recorded.sh WORK
 set -euo pipefail
@@ -70,6 +70,18 @@ paths_of() {
         }' "$1" | LC_ALL=C sort
 }
 
+# lacks RECORD [THREADS [FORKS [SKIPPED]]]: the record says that it is missing this, and no more. Each is as in the record.
+lacks() {
+    local expected="\"incomplete\":{\"capacity\":0,\"uninstrumented\":null"
+    expected+=",\"threads\":[${2:-}],\"forks\":${3:-0},\"skipped\":[${4:-}]},"
+    diff <(echo "$expected") <(sed -n 2p "$1") || fails "$1 should say that it lacks this"
+}
+
+# without_threads RECORD: without the threads that are left, whose ids aren't those of functions with a hash.
+without_threads() {
+    sed 's/{"id":[^,]*,"open":[0-9]*}//g' "$1"
+}
+
 # hashes_of FILE...: each function's id and hash, from dumps or records.
 hashes_of() {
     cat "$@" | grep -oE '"id":"[0-9a-f]{16}","mir_hash":"[0-9a-f]{64}"' | LC_ALL=C sort -u
@@ -79,7 +91,7 @@ hashes_of() {
 has_dumped_hashes() {
     hashes_of "$1" > recorded.hashes
     [ -s recorded.hashes ] || fails "$1 has no hashes"
-    [ "$(grep -o '"id":"' "$1" | wc -l)" = "$(grep -oE '"mir_hash":"' "$1" | wc -l)" ] || fails "a function of $1 has no hash"
+    [ "$(without_threads "$1" | grep -o '"id":"' | wc -l)" = "$(grep -oE '"mir_hash":"' "$1" | wc -l)" ] || fails "a function of $1 has no hash"
     hashes_of "${dumps[@]}" "$2" > dumped.hashes
     [ -z "$(LC_ALL=C comm -23 recorded.hashes dumped.hashes)" ] || fails "$1 has a hash that no dump has"
 }
@@ -106,8 +118,15 @@ for program in loops matches calls threads tasks; do
     # Neither record has a function twice.
     for record in $program.taken.json $program.record; do
         has_dumped_hashes $record $program.json
-        [ "$(grep -c '"id":"' $record)" = "$(wc -l < recorded.hashes)" ] || fails "$record has a function twice"
+        [ "$(without_threads $record | grep -c '"id":"')" = "$(wc -l < recorded.hashes)" ] || fails "$record has a function twice"
     done
+
+    # One thread is left, in a closure and in the function that it called.
+    if [ $program = threads ]; then
+        lacks $program.record "{\"id\":\"$(id "threads::main::closure-2::FnOnce::call_once")\",\"open\":2}"
+    else
+        lacks $program.record
+    fi
 
     # Without the variable there is no record, and the program does the same.
     rm $program.record
@@ -171,7 +190,11 @@ step mir forks --dump-paths forks.json "${options[@]}" "$here/forks.rt"
 # A child that waits for a lock that no thread of it holds would wait for ever.
 RATTLE_PATHS=forks.record timeout 100 ./forks.link > printed 2> errors || fails "the program that forks ended with $?"
 [ ! -s printed ] || { cat printed; exit 1; }
-diff <(echo "a forked process's path isn't recorded: its line is cut off") errors
+[ ! -s errors ] || { cat errors; exit 1; }
+# The recorder's own calls of the program's allocator can't be recorded.
+allocator="forks::impl-Allocator-for-Counting"
+lacks forks.record "" 0 \
+    "$(printf '"%s"\n' "$(id "$allocator::allocate")" "$(id "$allocator::deallocate")" | sort | paste -sd,)"
 [ ! -e forks.record.forked ] || fails "what the children wrote is still there"
 
 # told FUNCTION: its paths and their counts, as `arms ends count`.
@@ -181,6 +204,116 @@ told() {
 diff <(for arm in {0..11}; do echo "[0,$arm] [\"return\"] 1"; done; echo '[0,12] ["return"] 100') <(told forks::mark)
 # One of the ten is killed, and one returns from `main`.
 diff <(echo '[0,0] ["diverges"] 8') <(told forks::child)
+
+# A record says what it is missing.
+for kind in interface codegen-interface bodies; do
+    step $kind quiet "${options[@]}" "$here/quiet.rt"
+done
+object quiet "${bodies[@]}"
+options+=(--interface quiet.interface --codegen-interface quiet.codegen-interface)
+bodies+=(quiet.bodies) objects+=(quiet.object)
+compiled losses
+step mir losses --dump-paths losses.json "${options[@]}" "$here/losses.rt"
+# loses HOW ARMS [THREADS [FORKS [SKIPPED]]]: such a run has these arms of `mark`, and lacks this. Its errors are in `errors`.
+loses() {
+    runs "$1" "$2"
+    lacks losses.record "${@:3}"
+}
+runs() {
+    rm -f losses.record
+    RATTLE_PATHS=losses.record timeout 20 ./losses.link "$1" > printed 2> errors || fails "losing by $1 ended with $?"
+    diff <(tr ' ' '\n' <<< "$2") <(paths_of losses.record |
+        sed -nE "s/^$(id losses::mark) .*\"choices\":\[\[0,([0-9]+)\]\].*/\1/p" | sort -n) || fails "$1 has other arms"
+    [ ! -e losses.record.forked ] || fails "what the children wrote is still there after $1"
+}
+# says TEXT PRINTED: what the latest run had to say.
+says() {
+    diff <(printf '%s' "$1") errors || fails "that is what it should say"
+    diff <(printf '%s' "$2") printed || fails "that is what it should print"
+}
+# leaves HOW ARMS FUNCTION: such a run has one thread left, whose first call is of this function. How many calls it has open
+# by then is up to chance.
+leaves() {
+    runs "$1" "$2"
+    sed -i -E '2s/"open":[1-9][0-9]*/"open":1/' losses.record
+    lacks losses.record "{\"id\":\"$(id "$3")\",\"open\":1}"
+}
+loses none "0 1 2 3"
+says "" ""
+loses left 0 "{\"id\":\"$(id losses::main::closure-2::FnOnce::call_once)\",\"open\":2}"
+leaves starting 0 losses::main::closure-3::FnOnce::call_once
+loses unseen 0 '{"id":null,"open":0}'
+leaves entering 0 losses::stay
+leaves watched 0 losses::watch
+loses idle "0 3" "{\"id\":\"$(id losses::pass)\",\"open\":0}"
+says "" ""
+loses late 0 "" 0 \
+    "$(printf '"%s"\n' "$(id losses::impl-Drop-for-Late::drop)" "$(id losses::mark)" | sort | paste -sd,)"
+
+# loses_many HOW ARMS: a child of such a run loses each of its paths, which is a loss for each of them.
+loses_many() {
+    runs "$1" "$2"
+    sed -i -E '2s/"forks":([2-9]|[1-9][0-9]+)/"forks":"many"/' losses.record
+    lacks losses.record "" '"many"'
+}
+# A write past the limit would end the child by this signal.
+trap '' XFSZ
+loses_many full 0
+# Its limit holds for the file of its errors too, so only the record can say it.
+says "" ""
+RATTLE_PATHS=losses.record ./losses.link full 2>&1 | cat > errors
+says "some paths of a forked process aren't recorded"$'\n' ""
+loses_many full-closed 0
+says "" ""
+trap - XFSZ
+# With few descriptors, the recorder's have low numbers, which the program's own files may get.
+(
+    ulimit -n 512
+    loses replaced 0 "" 1
+    says "" ""
+    loses replaced-in-child "0 1"
+    says "" ""
+    [ ! -s replaced ] || fails "a path went to a file of the program"
+)
+loses alive 0 "" 1
+says "" ""
+is_cut="a forked process's path isn't recorded: its line is cut off"$'\n'
+loses cut 0 "" 1
+says "$is_cut" ""
+loses cut-early 0 "" 1
+says "$is_cut" ""
+loses garbled 0 "" 1
+says "the paths of forked processes aren't recorded: stream did not contain valid UTF-8"$'\n' ""
+loses removed 0 "" 1
+says "the paths of forked processes aren't recorded: No such file or directory (os error 2)"$'\n' ""
+
+# The one that is started doesn't touch the record. One that comes after the record is written makes its own.
+loses starts "0 1 2" "" 1
+says "no paths are recorded: another process records to losses.record"$'\n' ""
+loses none "0 1 2 3"
+
+# Threads that have ended, or are about to, are never said to be left, also when the processors are busy.
+rm -f busy.*
+for run in {1..16}; do
+    for how in threads message flag; do
+        for _ in {1..25}; do
+            RATTLE_PATHS=busy.$run ./losses.link $how
+            lacks busy.$run
+        done
+    done > busy.$run.printed 2>&1 &
+done
+wait
+cat busy.*.printed > printed
+[ ! -s printed ] || { cat printed; fails "a thread that has ended is said to be left"; }
+
+# Without /proc there may always be a thread that nobody knows of.
+hidden=(unshare --user --map-root-user --mount sh -c 'mount -t tmpfs none /proc && "$@"' sh)
+if "${hidden[@]}" true 2> /dev/null; then
+    RATTLE_PATHS=losses.record "${hidden[@]}" ./losses.link threads
+    lacks losses.record '{"id":null,"open":0}'
+else
+    echo "not checked: a run without /proc, as this machine doesn't let a user hide it"
+fi
 
 # Bodies without the option don't name the recorder, and those with it need its object.
 step bodies loops "${options[@]}" "$here/loops.rt"

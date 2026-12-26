@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs that lose paths, each in its own way, and one that loses none. The argument says which.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, mpsc};
+use std::time::Duration;
+use std::{env, thread};
+
+unsafe extern "C" {
+    /// The child has only the thread that called this, so a lock that another one held stays held.
+    #[link_name = "linux.fork"]
+    fn fork() -> isize;
+
+    #[link_name = "linux.wait4"]
+    fn wait4(child: isize, status: &mut i32, options: i32, usage: *mut u8) -> isize;
+
+    #[link_name = "linux.execve"]
+    fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize;
+
+    #[link_name = "linux.exit_group"]
+    safe fn exit_group(status: i32) -> !;
+
+    #[link_name = "linux.close_range"]
+    safe fn close_range(first: u32, last: u32, flags: u32) -> isize;
+
+    #[link_name = "linux.dup2"]
+    safe fn dup2(from: i32, to: i32) -> isize;
+
+    #[link_name = "linux.setrlimit"]
+    safe fn setrlimit(resource: u32, limit: &[u64; 2]) -> isize;
+}
+
+const RLIMIT_FSIZE: u32 = 1;
+
+fn mark(n: u32) -> u32 {
+    match n {
+        0 => 10,
+        1 => 11,
+        2 => 12,
+        3 => 13,
+        _ => 0,
+    }
+}
+
+/// Runs this in a child, and gives its number.
+fn in_child<F: FnOnce()>(work: F) -> isize {
+    // SAFETY: no other thread of this program runs here.
+    let process = unsafe { fork() };
+    if process == 0 {
+        work();
+        exit_group(0);
+    }
+    process
+}
+
+fn wait_for(process: isize) {
+    let mut status = -1;
+    let ended = unsafe { wait4(process, &mut status, 0, 0 as *mut u8) };
+    if ended != process || status != 0 {
+        println!("a child ended with {status:#x}");
+    }
+}
+
+/// Runs a program in a child, with this program's variables.
+fn start(command: &[&str]) -> isize {
+    let words: Vec<String> = command.iter().map(|it| format!("{it}\0")).collect();
+    let variables: Vec<String> = env::vars()
+        .map(|(name, value)| format!("{name}={value}\0"))
+        .collect();
+    let (words, variables) = (pointers_to(&words), pointers_to(&variables));
+    in_child(|| {
+        // SAFETY: each list ends with a null pointer, and each text with a zero.
+        unsafe { execve(words[0], words.as_ptr(), variables.as_ptr()) };
+        exit_group(127);
+    })
+}
+
+fn pointers_to(texts: &[String]) -> Vec<*const u8> {
+    let mut pointers: Vec<*const u8> = texts.iter().map(|it| it.as_ptr()).collect();
+    pointers.push(0 as *const u8);
+    pointers
+}
+
+/// From now on the process can't make a file longer.
+fn fill_disk() {
+    if setrlimit(RLIMIT_FSIZE, &[0, 0]) != 0 {
+        println!("the limit can't be set");
+    }
+}
+
+/// Its destructor runs after the recorder's own locals are gone, as it uses no other local.
+struct Late;
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        mark(1);
+    }
+}
+
+access::thread_local! {
+    static LATE: Option<Late> = None;
+}
+
+fn stay() {
+    loop {
+        thread::park();
+    }
+}
+
+/// Ends the program, unless `main` returns long before.
+fn watch() {
+    thread::sleep(Duration::from_millis(500));
+    exit_group(3);
+}
+
+fn pass() {
+    mark(3);
+}
+
+fn threads_that_end() {
+    let mut threads = Vec::new();
+    for n in 0..4 {
+        threads.push(thread::spawn(move || mark(n)));
+    }
+    thread::scope(|scope| {
+        for n in 0..4 {
+            scope.spawn(move || mark(n));
+        }
+    });
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+/// Puts a file in place of the descriptors after the first three.
+fn replace_descriptors(file: &File) {
+    for number in 3..20 {
+        if number != file.as_raw_fd() && dup2(file.as_raw_fd(), number) != number as isize {
+            println!("{number} can't be replaced");
+        }
+    }
+}
+
+/// Adds these bytes to what children have written.
+fn write_as_child(bytes: &[u8]) {
+    let name = format!("{}.forked", env::var("RATTLE_PATHS").unwrap());
+    let file = OpenOptions::new().append(true).open(name);
+    file.unwrap().write_all(bytes).unwrap();
+}
+
+fn main() {
+    let mode = env::args().nth(1).unwrap_or_default();
+    mark(0);
+    match mode.as_str() {
+        "none" => {
+            wait_for(in_child(|| {
+                mark(1);
+            }));
+            // A program that a child starts doesn't hold what the child held.
+            start(&["/bin/sh", "-c", "sleep 2"]);
+            threads_that_end();
+        }
+        "threads" => threads_that_end(),
+        "left" => {
+            let meeting = Arc::new(Barrier::new(2));
+            let met = Arc::clone(&meeting);
+            thread::spawn(move || {
+                met.wait();
+                stay();
+            });
+            meeting.wait();
+        }
+        // It may not have started when `main` returns.
+        "starting" => {
+            thread::spawn(stay);
+        }
+        "unseen" => quiet::start(),
+        "entering" => quiet::start_late(stay),
+        "idle" => quiet::start_late(pass),
+        "watched" => quiet::start_late(watch),
+        // The thread has said that it is done, but it hasn't returned.
+        "message" => {
+            let (sender, receiver) = mpsc::channel();
+            thread::spawn(move || {
+                mark(1);
+                sender.send(()).unwrap();
+            });
+            receiver.recv().unwrap();
+        }
+        "flag" => {
+            static IS_DONE: AtomicBool = AtomicBool::new(false);
+            thread::spawn(|| {
+                mark(1);
+                IS_DONE.store(true, Ordering::Release);
+            });
+            while !IS_DONE.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+        }
+        "late" => {
+            let thread = thread::spawn(|| {
+                LATE.replace(Some(Late));
+            });
+            thread.join().unwrap();
+        }
+        "full" => wait_for(in_child(|| {
+            fill_disk();
+            mark(1);
+            mark(2);
+        })),
+        "full-closed" => wait_for(in_child(|| {
+            close_range(0, u32::MAX, 0);
+            fill_disk();
+            mark(1);
+        })),
+        "replaced" => replace_descriptors(&File::open("/dev/null").unwrap()),
+        "replaced-in-child" => {
+            let file = File::create("replaced").unwrap();
+            wait_for(in_child(|| {
+                replace_descriptors(&file);
+                mark(1);
+            }));
+        }
+        "alive" => {
+            in_child(|| thread::sleep(Duration::from_secs(2)));
+        }
+        "cut" => write_as_child(b"\n0000000000000005 00000000"),
+        "cut-early" => write_as_child(b"\n"),
+        "garbled" => write_as_child(b"\n\xff"),
+        "removed" => {
+            fs::remove_file(format!("{}.forked", env::var("RATTLE_PATHS").unwrap())).unwrap();
+        }
+        "starts" => {
+            wait_for(in_child(|| {
+                mark(1);
+            }));
+            let own = env::current_exe().unwrap();
+            wait_for(start(&[own.to_str().unwrap(), "threads"]));
+            wait_for(in_child(|| {
+                mark(2);
+            }));
+        }
+        _ => println!("there is no such way: {mode}"),
+    }
+}

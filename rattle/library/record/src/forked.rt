@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The paths of forked children. A child has a copy of the counts, which ends with it. So it writes
-//! each path that is new to it into a file, and the process that the record is of adds those.
+//! each path that is new to it into a file, and the process that the record is of adds those. If a
+//! child can't, it puts a byte into a pipe, which needs no room on a disk. The pipe also says whether
+//! a child is left, since each holds its other end.
 //!
 //! At the fork another thread may have held a lock, or been inside a call of the heap. A child has
 //! no such thread, and would wait for it for ever. So what runs in a child here takes no lock, and
@@ -10,18 +12,37 @@
 use crate::text::number_in;
 use crate::{MirHash, Way, absolute, complain};
 use std::ffi::CString;
-use std::fmt::Write;
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write as _;
+use std::os::fd::IntoRawFd;
 use std::os::linux;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::process;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::{fs, process};
+use std::thread;
+use std::time::Duration;
 
-/// `O_WRONLY | O_NOCTTY | O_APPEND | O_CLOEXEC`
-const TO_APPEND: u32 = 0x8_0501;
+/// `O_WRONLY | O_NOCTTY | O_APPEND | O_NONBLOCK | O_CLOEXEC`
+const TO_ADD: u32 = 0x8_0d01;
+/// `O_CLOEXEC | O_NONBLOCK`
+const OF_PIPE: u32 = 0x8_0800;
 const F_DUPFD_CLOEXEC: u32 = 1030;
+const EINTR: isize = 4;
 const EBADF: isize = 9;
+const EAGAIN: isize = 11;
 
-/// The least number that the file's descriptor gets, if the limit on those allows it. So the
+/// What a process that may not write the record leaves in the file, after a break.
+const LOST: &str = "lost";
+
+/// How many milliseconds the first process waits for a child that is about to end.
+const LONGEST_WAIT: u64 = 100;
+
+/// No descriptor has this number.
+const CLOSED: u32 = u32::MAX;
+
+/// The least number that a descriptor here gets, if the limit on those allows it. So the
 /// program's own files have the numbers that they would have without a record, and a child that
 /// puts another file in place of a low number doesn't get its lines.
 const LEAST: u32 = 1000;
@@ -29,39 +50,81 @@ const LEAST: u32 = 1000;
 /// The longest path that Linux takes, with its zero.
 const PATH_BYTES: usize = 4096;
 
-/// The file that children write to.
+/// The size of a `struct stat`.
+const STATUS_BYTES: usize = 144;
+
+/// What children write to.
+#[derive(Drop)]
 pub(crate) struct Forked {
     /// The process that the record is of.
     first: u32,
     path: PathBuf,
-    /// The same path, as Linux takes it.
-    string: CString,
-    descriptor: AtomicU32,
-    /// Whether a line couldn't be written.
+    /// It keeps the lock.
+    lines: Opened,
+    /// The pipe's ends. The first process closes the second one to see whether a child is left. That
+    /// one's name is good while the first process has it.
+    reader: u32,
+    writer: Opened,
+    /// Whether the process has said that something is lost.
     has_failed: AtomicBool,
+}
+
+/// A file, or a pipe's end, that children add to.
+#[derive(Drop)]
+struct Opened {
+    /// The program may close it, and open something else that then gets the number.
+    descriptor: AtomicU32,
+    /// Its name, as Linux takes it.
+    name: CString,
+    identity: Identity,
+}
+
+/// The device and the inode of an open file. Both ends of a pipe have the same.
+type Identity = (u64, u64);
+
+/// Why there is no file for the children.
+#[derive(Drop)]
+pub(crate) enum NotMade {
+    /// Another process writes the same record.
+    InUse,
+    Failed(String),
 }
 
 impl Forked {
     /// Makes the file, or empties it.
     #[unconfined]
-    pub(crate) fn new(name: &str) -> Result<Self, String> {
+    pub(crate) fn new(name: &str) -> Result<Self, NotMade> {
         let path = absolute(name);
-        if let Err(error) = fs::write(&path, "") {
-            return Err(format!("can't write {name}: {error}"));
+        let failed = |why: &str| NotMade::Failed(String::from(why));
+        let Ok(string) = CString::new(path.as_path().as_os_str().as_bytes()) else {
+            return Err(NotMade::Failed(format!("can't open {name}")));
+        };
+        let file = locked(&path, name)?;
+        if let Err(error) = file.set_len(0) {
+            return Err(NotMade::Failed(format!("can't write {name}: {error}")));
         }
-        let string = CString::new(path.as_path().as_os_str().as_bytes());
-        if let Ok(string) = string
-            && let Some(descriptor) = open(&string)
-        {
-            return Ok(Forked {
-                first: process::id(),
-                path,
-                string,
-                descriptor: AtomicU32::new(descriptor),
-                has_failed: AtomicBool::new(false),
-            });
-        }
-        Err(format!("can't open {name}"))
+        let Some((reader, writer)) = pipe() else {
+            return Err(failed("can't make a pipe"));
+        };
+        let first = process::id();
+        let Ok(writer_string) = CString::new(format!("/proc/{first}/fd/{writer}")) else {
+            return Err(failed("can't name a pipe"));
+        };
+        let descriptor = moved_up(file.into_raw_fd().cast_unsigned());
+        let (Some(lines), Some(writer)) = (
+            Opened::new(descriptor, string),
+            Opened::new(writer, writer_string),
+        ) else {
+            return Err(failed("can't tell which files are open"));
+        };
+        Ok(Forked {
+            first,
+            path,
+            lines,
+            reader,
+            writer,
+            has_failed: AtomicBool::new(false),
+        })
     }
 
     #[unconfined]
@@ -70,65 +133,215 @@ impl Forked {
     }
 
     /// Writes a line with one call, so that the lines of several children don't mix.
+    #[inline(never)]
     #[unconfined]
     pub(crate) fn send(&self, line: &str) {
-        let line = line.as_bytes();
-        let mut answer = linux::write(self.descriptor.load(Ordering::Relaxed), line);
-        // A child often closes every descriptor that isn't for the program that it starts.
-        if answer == -EBADF
-            && let Some(descriptor) = open(&self.string)
-        {
-            self.descriptor.store(descriptor, Ordering::Relaxed);
-            answer = linux::write(descriptor, line);
+        if !self.lines.write(line.as_bytes()) {
+            self.lose();
         }
-        let is_whole = usize::try_from(answer).is_ok_and(|it| it == line.len());
-        if !is_whole && !self.has_failed.swap(true, Ordering::Relaxed) {
+    }
+
+    /// A child tells the first process that something of it is lost, and says so once itself, in
+    /// case it can't.
+    #[unconfined]
+    pub(crate) fn lose(&self) {
+        let _is_told = self.writer.write(b"!");
+        if !self.has_failed.swap(true, Ordering::Relaxed) {
             let _answer = linux::write(2, b"some paths of a forked process aren't recorded\n");
         }
     }
 
-    /// The paths that children have written, each as often as they have. It removes the file.
+    /// How often children have said that something is lost, and 1 more if one of them is left, or if
+    /// the pipe can't tell. No child writes to the file after this if it gives 0.
     #[unconfined]
-    pub(crate) fn take(&self) -> Vec<(MirHash, Way)> {
-        let text = fs::read_to_string(&self.path);
-        let _unused = fs::remove_file(&self.path);
-        let text = match text {
+    pub(crate) fn losses(&self) -> u64 {
+        let writer = self.writer.descriptor.swap(CLOSED, Ordering::Relaxed);
+        // The program may have closed them, and have files of its own under their numbers.
+        let pipe = Some(self.writer.identity);
+        if identity_of(writer) != pipe || identity_of(self.reader) != pipe {
+            return 1;
+        }
+        // SAFETY: it is this process's end of the pipe, whose number nothing has any more.
+        let _answer = unsafe { linux::close(writer) };
+        let mut waited = 0u64;
+        let mut losses = 0u64;
+        let mut bytes = [0; 256];
+        loop {
+            let answer = linux::read(self.reader, &mut bytes);
+            if answer == 0 {
+                return losses;
+            }
+            if let Ok(count) = u64::try_from(answer) {
+                losses = losses.saturating_add(count);
+            } else if answer == -EAGAIN && waited < LONGEST_WAIT {
+                waited = waited.saturating_add(1);
+                let _unused = thread::try_sleep(Duration::from_millis(1));
+            } else if answer != -EINTR {
+                return losses.saturating_add(1);
+            }
+        }
+    }
+
+    /// The paths that children have written, each as often as they have, and how many lines or files
+    /// can't be read.
+    #[unconfined]
+    pub(crate) fn take(&self) -> (Vec<(MirHash, Way)>, u64) {
+        let mut ways = Vec::new();
+        let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(error) => {
                 complain(&format!("the paths of forked processes aren't recorded: {error}"));
-                return Vec::new();
+                return (ways, 1);
             }
         };
-        let mut ways = Vec::new();
-        for line in text.lines() {
-            // The first line has only its break.
-            if line.is_empty() {
+        let mut lost = 0u64;
+        // Each line starts with its break, so nothing is before the first one.
+        for (place, line) in text.split('\n').enumerate() {
+            if place == 0 && line.is_empty() {
                 continue;
             }
             match way_in(line) {
                 Some(way) => ways.push(way),
-                None => complain("a forked process's path isn't recorded: its line is cut off"),
+                None => {
+                    lost = lost.saturating_add(1);
+                    // The process that left this has said why.
+                    if line != LOST {
+                        complain("a forked process's path isn't recorded: its line is cut off");
+                    }
+                }
             }
         }
-        ways
+        (ways, lost)
+    }
+
+    /// Removes the file, which others may then make for a record of their own.
+    #[unconfined]
+    pub(crate) fn remove(&self) {
+        let _unused = fs::remove_file(&self.path);
     }
 }
 
-/// Opens the file to append to it.
+/// Makes the file if it isn't there, and takes its lock. Children share the lock, so nobody else has
+/// it until the last of them has ended or closed the file.
+#[unconfined]
+fn locked(path: &PathBuf, name: &str) -> Result<File, NotMade> {
+    let failed = |why: &str| NotMade::Failed(format!("can't write {name}: {why}"));
+    for _ in 0..100 {
+        let mut file = match OpenOptions::new().append(true).create(true).open(path) {
+            Ok(file) => file,
+            Err(error) => return Err(failed(&format!("{error}"))),
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                let _unused = file.write_all(format!("\n{LOST}").as_bytes());
+                return Err(NotMade::InUse);
+            }
+            Err(TryLockError::Error(error)) => return Err(failed(&format!("{error}"))),
+        }
+        // The one that had the lock may have removed the file in between.
+        if let (Ok(own), Ok(named)) = (file.metadata(), fs::metadata(path))
+            && own.ino() == named.ino()
+            && own.dev() == named.dev()
+        {
+            return Ok(file);
+        }
+    }
+    Err(failed("another process removes it"))
+}
+
+/// A pipe's end to read from and its end to write to. Neither ever waits.
+#[unconfined]
+fn pipe() -> Option<(u32, u32)> {
+    let mut ends = [0; 8];
+    if linux::pipe2(&mut ends, OF_PIPE) != 0 {
+        return None;
+    }
+    let [a, b, c, d, e, f, g, h] = ends;
+    let (reader, writer) = (
+        u32::from_le_bytes([a, b, c, d]),
+        u32::from_le_bytes([e, f, g, h]),
+    );
+    Some((moved_up(reader), moved_up(writer)))
+}
+
+impl Opened {
+    #[unconfined]
+    fn new(descriptor: u32, name: CString) -> Option<Self> {
+        Some(Opened {
+            descriptor: AtomicU32::new(descriptor),
+            name,
+            identity: identity_of(descriptor)?,
+        })
+    }
+
+    /// Writes all of the bytes with one call, or says that it can't.
+    #[unconfined]
+    fn write(&self, bytes: &[u8]) -> bool {
+        let descriptor = self.descriptor.load(Ordering::Relaxed);
+        let mut answer = if self.is_other(descriptor) {
+            -EBADF
+        } else {
+            linux::write(descriptor, bytes)
+        };
+        // A child often closes every descriptor that isn't for the program that it starts.
+        if answer == -EBADF
+            && let Some(opened) = open(&self.name)
+        {
+            // The name may be another file's by now.
+            if self.is_other(opened) {
+                // SAFETY: it has just been opened, and nothing else knows its number.
+                let _answer = unsafe { linux::close(opened) };
+                return false;
+            }
+            self.descriptor.store(opened, Ordering::Relaxed);
+            answer = linux::write(opened, bytes);
+        }
+        usize::try_from(answer).is_ok_and(|it| it == bytes.len())
+    }
+
+    /// Whether the number is now that of another file.
+    #[unconfined]
+    fn is_other(&self, descriptor: u32) -> bool {
+        identity_of(descriptor).is_some_and(|it| it != self.identity)
+    }
+}
+
+/// It has `None` if no file has the number, or if Linux doesn't say.
+#[unconfined]
+fn identity_of(descriptor: u32) -> Option<Identity> {
+    let mut status = [0; STATUS_BYTES];
+    if linux::fstat(descriptor, &mut status) != 0 {
+        return None;
+    }
+    // It starts with them.
+    let device = status.first_chunk::<8>()?;
+    let inode = status.get(8..)?.first_chunk::<8>()?;
+    Some((u64::from_le_bytes(*device), u64::from_le_bytes(*inode)))
+}
+
+/// Opens the file, or a pipe's end, to add to it.
 #[unconfined]
 fn open(path: &CString) -> Option<u32> {
     let path = path.as_bytes_with_nul();
     if path.len() > PATH_BYTES {
         return None;
     }
-    let low = u32::try_from(linux::open(path, TO_APPEND, 0)).ok()?;
+    let low = u32::try_from(linux::open(path, TO_ADD, 0)).ok()?;
+    Some(moved_up(low))
+}
+
+/// Gives an open file a high number, if it can, in place of the one that it has. Nothing else may
+/// know that one.
+#[unconfined]
+fn moved_up(low: u32) -> u32 {
     match u32::try_from(linux::fcntl_dupfd_cloexec(low, F_DUPFD_CLOEXEC, LEAST)) {
         Ok(high) => {
-            // SAFETY: the call above opened it, and nothing else knows its number.
+            // SAFETY: the caller has just opened it, and nothing else knows its number.
             let _answer = unsafe { linux::close(low) };
-            Some(high)
+            high
         }
-        Err(_) => Some(low),
+        Err(_) => low,
     }
 }
 

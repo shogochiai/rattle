@@ -10,10 +10,53 @@ type Hashes = HashMap<u64, Option<MirHash>>;
 /// A reader checks this. The interpreter's record, which has no roots, is version 1.
 const VERSION: u64 = 2;
 
+/// What the record doesn't have.
+#[derive(Drop)]
+pub(crate) struct Incomplete {
+    /// For each thread that is left, the function of its first recorded call, if it has made one,
+    /// and how many of its calls are open.
+    pub(crate) threads: Vec<(Option<u64>, u64)>,
+    /// How many times a forked child is known to have lost something.
+    pub(crate) forks: u64,
+    /// The functions whose calls couldn't be noted. `None` stands for more than there is room for.
+    pub(crate) skipped: Vec<Option<u64>>,
+}
+
+/// The record's text, around that of its roots.
+pub(crate) fn of(missing: &Incomplete, roots: &str) -> String {
+    // The recorder has room for every path. It can't know which functions have no calls of it.
+    let mut text = format!(
+        "{{\"version\":{VERSION},\n\"incomplete\":{{\"capacity\":0,\"uninstrumented\":null,\"threads\":["
+    );
+    for (place, (function, open)) in missing.threads.iter().enumerate() {
+        text.push_str(if place == 0 { "{\"id\":" } else { ",{\"id\":" });
+        push_id(&mut text, *function);
+        text.push_str(&format!(",\"open\":{open}}}"));
+    }
+    text.push_str(&format!("],\"forks\":{},\"skipped\":[", missing.forks));
+    for (place, function) in missing.skipped.iter().enumerate() {
+        if place != 0 {
+            text.push(',');
+        }
+        push_id(&mut text, *function);
+    }
+    text.push_str("]},\n\"roots\":[");
+    text.push_str(roots);
+    text.push_str("\n]}\n");
+    text
+}
+
+fn push_id(text: &mut String, function: Option<u64>) {
+    match function {
+        Some(id) => text.push_str(&format!("\"{id:016x}\"")),
+        None => text.push_str("null"),
+    }
+}
+
 /// The text for these paths, which are in order. Each has its root, its function, its start, its
 /// choices and its end.
-pub(crate) fn of(paths: &[(Way, u64)], hashes: &Hashes) -> String {
-    let mut text = format!("{{\"version\":{VERSION},\"roots\":[");
+pub(crate) fn roots_of(paths: &[(Way, u64)], hashes: &Hashes) -> String {
+    let mut text = String::new();
     let mut rest = paths;
     let mut is_first = true;
     while let Some((way, _)) = rest.first() {
@@ -31,7 +74,6 @@ pub(crate) fn of(paths: &[(Way, u64)], hashes: &Hashes) -> String {
         push_functions(&mut text, own, hashes);
         text.push_str("\n]}");
     }
-    text.push_str("\n]}\n");
     text
 }
 
