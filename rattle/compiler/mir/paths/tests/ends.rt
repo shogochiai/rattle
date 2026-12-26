@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A path for each way to end but `"repeat"` and `"diverges"`, which `shapes.rt` has, and `"fault"`, which the
+//! compiler doesn't write, and a function with more paths than a count holds. `ends.json` is what the dump says of
+//! them with the largest `--dump-paths-limit`, so only the count that stopped keeps a function's paths from being listed.
+
+/// No value has this type. The `drop` that the derive makes has a decision whose one arm is unreachable, so its one
+/// path ends at that decision.
+#[derive(Drop)]
+pub enum Never {}
+
+/// The compiler writes an `Unreachable` after the read of a value that no type has, so the one path ends there.
+pub fn never(it: Never) -> u8 {
+    match it {}
+}
+
+/// `heap_overflow` is an operation of MIR that a call writes in place, so one path ends at an `Abort`.
+pub fn gives_up(n: u8) -> u8 {
+    if n == 0 {
+        unsafe { core::operations::heap_overflow() }
+    }
+    n
+}
+
+macro_rules! counted {
+    ($n:ident, $count:ident, $($bit:literal)*) => {
+        $(
+            if $n >> $bit & 1 != 0 {
+                $count = $count.wrapping_add(1);
+            }
+        )*
+    };
+}
+
+/// Sixty-four decisions one after another make 2^64 paths, one more than a count holds.
+pub fn ones(n: u64) -> u8 {
+    let mut count = 0u8;
+    counted!(n, count, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+        32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63);
+    count
+}

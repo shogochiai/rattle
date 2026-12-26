@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// A decision in another file.
+pub fn small(n: i8) -> u8 {
+    if n > 0 { 1 } else { 0 }
+}
