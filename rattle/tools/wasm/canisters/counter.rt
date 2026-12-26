@@ -1,0 +1,84 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister with one `u64` of state, in a static that can be written.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// The argument's 8 bytes, least significant first, if it has exactly 8.
+fn argument_u64() -> Option<u64> {
+    if ic0::argument_size() != 8 {
+        return None;
+    }
+    let mut buffer = [0u8; 8];
+    ic0::argument(&mut buffer);
+    Some(ic0::from_le_bytes(&buffer))
+}
+
+fn reply_count() {
+    ic0::reply(&ic0::le_bytes(COUNT.load(Ordering::SeqCst)));
+}
+
+#[unsafe(export_name = "canister_init")]
+pub extern "C" fn init() {
+    if let Some(value) = argument_u64() {
+        COUNT.store(value, Ordering::SeqCst);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn canister_update_inc() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    ic0::print(b"inc");
+    reply_count();
+}
+
+#[unsafe(export_name = "canister_update_add")]
+pub extern "C" fn add() {
+    let Some(value) = argument_u64() else {
+        ic0::trap(b"add: the argument is not 8 bytes");
+    };
+    COUNT.store(COUNT.load(Ordering::SeqCst).wrapping_add(value), Ordering::SeqCst);
+    reply_count();
+}
+
+#[unsafe(export_name = "canister_query_get")]
+pub extern "C" fn get() {
+    reply_count();
+}
+
+#[unsafe(export_name = "canister_query_peek")]
+pub extern "C" fn peek() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    reply_count();
+}
+
+fn find(xs: &[u32], x: u32) -> Option<usize> {
+    let mut i = 0;
+    while i < xs.len() {
+        if xs[i] == x {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[unsafe(export_name = "canister_update_inc_then_panic")]
+pub extern "C" fn inc_then_panic() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    let xs: [u32; 3] = [1, 2, 3];
+    let place = find(&xs, 9).unwrap();
+    ic0::reply(&ic0::le_bytes(place as u64));
+}
+
+#[unsafe(export_name = "canister_update_inc_then_trap")]
+pub extern "C" fn inc_then_trap() {
+    COUNT.fetch_add(1, Ordering::SeqCst);
+    ic0::trap(b"stop");
+}
+
+#[unsafe(export_name = "canister_update_silent")]
+pub extern "C" fn silent() {}

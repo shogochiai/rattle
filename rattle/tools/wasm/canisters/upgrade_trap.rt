@@ -1,0 +1,35 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister whose `canister_post_upgrade` traps, so that every upgrade to this module is refused and the canister
+//! keeps the module and the state it had. An upgrade from this module to another doesn't run the hook.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static VALUE: AtomicU64 = AtomicU64::new(0);
+
+fn reply_value() {
+    ic0::reply(&ic0::le_bytes(VALUE.load(Ordering::SeqCst)));
+}
+
+/// Sets the value to the argument's 8 bytes, least significant first.
+#[unsafe(export_name = "canister_update_set")]
+pub extern "C" fn set() {
+    if ic0::argument_size() != 8 {
+        ic0::trap(b"set: the argument is not 8 bytes");
+    }
+    let mut buffer = [0u8; 8];
+    ic0::argument(&mut buffer);
+    VALUE.store(ic0::from_le_bytes(&buffer), Ordering::SeqCst);
+    reply_value();
+}
+
+#[unsafe(export_name = "canister_query_get")]
+pub extern "C" fn get() {
+    reply_value();
+}
+
+#[unsafe(export_name = "canister_post_upgrade")]
+pub extern "C" fn post_upgrade() {
+    ic0::trap(b"post_upgrade: no upgrade to this module");
+}

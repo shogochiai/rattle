@@ -1,0 +1,286 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The bytes of a module, as the binary format of the WebAssembly specification gives them (its section on modules),
+-- for the modules that this crate writes: function imports, one memory with 64-bit addresses, one global, at most
+-- one table, and the data as one segment.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, cond, eqb, length, ltb, ℕ, ℤ, ◌+◌, ◌++◌, ◌/◌, ◌^◌, ◌∷◌, ◌≤◌, ◌⊎◌, ⊤, []
+from RattleIntegers.Integer use negsuc, pos
+from Rattle.wasm_encoder.specs.Instructions use i32_const, i64_const
+from Rattle.wasm_encoder.specs.Numbers use uleb
+from Rattle.wasm_encoder.types use
+    Active, Custom, Data, Export, Function, I32, I64, Import, Memory, Module, Passive, ValType
+
+-- ---- Bytes that may not exist
+
+-- A part of a module is an `Option (List ℕ)`. It is None where the format has no bytes for it: a length that does
+-- not fit in the 32 bits that the format gives it, or a memory that is too large to describe.
+
+-- The bytes of `first` and then those of `second`, if both exist.
+abbrev pub both : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+both None _ = None
+both (Some _) None = None
+both (Some first) (Some second) = Some (first ++ second)
+
+-- All of the parts in order, after `so_far`.
+abbrev pub after : Option (List ℕ) → List (Option (List ℕ)) → Option (List ℕ)
+after so_far [] = so_far
+after so_far (part ∷ rest) = after (both so_far part) rest
+
+-- What a function that writes into a buffer and may fail leaves: the buffer if it gave `Some`, and nothing if not.
+abbrev pub outcome : Option ⊤ → List ℕ → Option (List ℕ)
+outcome None _ = None
+outcome (Some _) buffer = Some buffer
+
+-- A length that the format reads as a `u32`.
+abbrev pub size : ℕ → Option (List ℕ)
+size n = cond (ltb n (2 ^ 32)) (Some (uleb n)) None
+
+-- Bytes with their length in front: a name, a function's body, the contents of a section or of a data segment.
+abbrev pub sized : List ℕ → Option (List ℕ)
+sized bytes = both (size (length bytes)) (Some bytes)
+
+-- A section: its id, and its contents with their length.
+abbrev pub section : ℕ → List ℕ → Option (List ℕ)
+section id contents = both (Some [ id ]) (sized contents)
+
+-- The same for contents that may not exist.
+abbrev pub section_of : ℕ → Option (List ℕ) → Option (List ℕ)
+section_of _ None = None
+section_of id (Some contents) = section id contents
+
+-- ---- Types
+
+abbrev pub value_type : ValType → ℕ
+value_type I32 = 0x7f
+value_type I64 = 0x7e
+
+abbrev pub each_value_type : List ValType → List ℕ
+each_value_type [] = []
+each_value_type (ty ∷ rest) = value_type ty ∷ each_value_type rest
+
+-- A vector of value types: their number and then each.
+abbrev pub value_types : List ValType → List ℕ
+value_types types = uleb (length types) ++ each_value_type types
+
+-- A function type.
+abbrev pub function_type : List ValType → List ValType → List ℕ
+function_type parameters results = 0x60 ∷ value_types parameters ++ value_types results
+
+abbrev pub import_types : List Import → List ℕ
+import_types [] = []
+import_types (it ∷ rest) = function_type it.parameters it.results ++ import_types rest
+
+abbrev pub function_types : List Function → List ℕ
+function_types [] = []
+function_types (it ∷ rest) = function_type it.parameters it.results ++ function_types rest
+
+-- The type section: a type for each import, and then one for each function. Equal types are not merged.
+abbrev pub type_section : List Import → List Function → Option (List ℕ)
+type_section imports functions =
+    section 1 (uleb (length imports + length functions) ++ import_types imports ++ function_types functions)
+
+-- ---- Imports
+
+-- The import of a function: the module's name, the function's name, 0x00 for a function, and the index of its type.
+abbrev pub import_entry : ℕ → Import → Option (List ℕ)
+import_entry index it = both (sized it.module) (both (sized it.name) (Some (0x00 ∷ uleb index)))
+
+-- Import `i` has the type `i`.
+abbrev pub import_entries : ℕ → List Import → Option (List ℕ)
+import_entries _ [] = Some []
+import_entries index (it ∷ rest) = both (import_entry index it) (import_entries (index + 1) rest)
+
+-- The import section. A module without imports has none.
+abbrev pub import_section : List Import → Option (List ℕ)
+import_section imports =
+    cond (eqb (length imports) 0)
+      (Some [])
+      (section_of 2 (both (Some (uleb (length imports))) (import_entries 0 imports)))
+
+-- ---- Functions
+
+-- `count` indices, from `first` on.
+abbrev pub indices : ℕ → ℕ → List ℕ
+indices _ zero = []
+indices first (suc count) = uleb first ++ indices (first + 1) count
+
+-- The function section: after `imports` imports, function `j` has the type `imports + j`.
+abbrev pub function_section : ℕ → ℕ → Option (List ℕ)
+function_section imports functions = section 3 (uleb functions ++ indices imports functions)
+
+-- ---- The table
+
+-- The table section: one table of function references (0x70) with no maximum (0x00). Entry 0 stays null, so the
+-- table has one entry more than `entries`. A module without entries has no table.
+abbrev pub table_section : ℕ → Option (List ℕ)
+table_section entries =
+    cond (eqb entries 0) (Some []) (section 4 (uleb 1 ++ [ 0x70, 0x00 ] ++ uleb (entries + 1)))
+
+abbrev pub element_indices : List ℕ → List ℕ
+element_indices [] = []
+element_indices (function ∷ rest) = uleb function ++ element_indices rest
+
+-- The element section: one active segment in table 0 (0x00) that puts the functions at the entries from 1 on.
+abbrev pub element_section : List ℕ → Option (List ℕ)
+element_section table =
+    cond (eqb (length table) 0)
+      (Some [])
+      (section 9
+        (uleb 1 ++ [ 0x00 ] ++ i32_const (pos 1) ++ [ 0x0b ] ++ uleb (length table) ++ element_indices table))
+
+-- ---- The memory and the global
+
+abbrev pub larger : ℕ → ℕ → ℕ
+larger a b = cond (ltb b a) a b
+
+-- The memory's first size in pages of 64 KiB: enough for every byte up to the end of the data, and no fewer than
+-- the stack needs. None for a negative stack top, or when the end or the rounding does not fit in 64 bits.
+abbrev pub pages_of : ℕ → ℕ → ℤ → Option ℕ
+pages_of _ _ (negsuc _) = None
+pages_of data_base data_length (pos stack_top) =
+    cond (ltb (data_base + data_length) (2 ^ 64))
+      (cond (ltb (larger (data_base + data_length) stack_top + 65535) (2 ^ 64))
+        (Some ((larger (data_base + data_length) stack_top + 65535) / 65536))
+        None)
+      None
+
+abbrev pub pages : Memory → Option ℕ
+pages memory = pages_of memory.data_base (length memory.«data») memory.stack_top
+
+-- The memory's first size: the size that the module gives, as it is, or else what the data and the stack need.
+abbrev pub first_pages : Option ℕ → Memory → Option ℕ
+first_pages (Some given) _ = Some given
+first_pages None memory = pages memory
+
+-- The memory section: one memory with 64-bit addresses and no maximum (0x04).
+abbrev pub memory_section : Option ℕ → Option (List ℕ)
+memory_section None = None
+memory_section (Some size) = section 5 (uleb 1 ++ [ 0x04 ] ++ uleb size)
+
+-- The global section: one mutable (0x01) `i64`, the stack pointer, which starts at `stack_top`.
+abbrev pub global_section : ℤ → Option (List ℕ)
+global_section stack_top = section 6 (uleb 1 ++ [ value_type I64, 0x01 ] ++ i64_const stack_top ++ [ 0x0b ])
+
+-- ---- Exports and the start function
+
+-- The export of a function: its name, 0x00 for a function, and its index.
+abbrev pub export_entry : Export → Option (List ℕ)
+export_entry it = both (sized it.name) (Some (0x00 ∷ uleb it.function))
+
+abbrev pub export_entries : List Export → Option (List ℕ)
+export_entries [] = Some []
+export_entries (it ∷ rest) = both (export_entry it) (export_entries rest)
+
+-- `memory`, in UTF-8.
+abbrev pub memory_name : List ℕ
+memory_name = [ 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79 ]
+
+-- The export section: the functions, and then memory 0 (0x02 for a memory) under the name `memory`.
+abbrev pub export_section : List Export → Option (List ℕ)
+export_section exports =
+    section_of 7
+      (both (Some (uleb (length exports + 1)))
+        (both (export_entries exports) (Some (uleb 6 ++ memory_name ++ [ 0x02 ] ++ uleb 0))))
+
+-- The start section, for a module that names a start function.
+abbrev pub start_section : Option ℕ → Option (List ℕ)
+start_section None = Some []
+start_section (Some function) = section 8 (uleb function)
+
+-- ---- Code
+
+-- Each local is declared on its own: the count 1 and the type.
+abbrev pub local_declarations : List ValType → List ℕ
+local_declarations [] = []
+local_declarations (ty ∷ rest) = 1 ∷ value_type ty ∷ local_declarations rest
+
+-- A function's body: the number of declarations, the declarations, the instructions and `end`.
+abbrev pub body : Function → List ℕ
+body it = uleb (length it.locals) ++ local_declarations it.locals ++ it.code.bytes ++ [ 0x0b ]
+
+abbrev pub bodies : List Function → Option (List ℕ)
+bodies [] = Some []
+bodies (it ∷ rest) = both (sized (body it)) (bodies rest)
+
+-- The code section.
+abbrev pub code_section : List Function → Option (List ℕ)
+code_section functions = section_of 10 (both (Some (uleb (length functions))) (bodies functions))
+
+-- ---- Data
+
+-- The data count section, which a module with a passive segment has: one segment.
+abbrev pub data_count_section : Data → Option (List ℕ)
+data_count_section Active = Some []
+data_count_section Passive = section 12 (uleb 1)
+
+-- The data section, with one segment. A passive segment (0x01) is there even without data. An active one in
+-- memory 0 (0x00) has the address of its first byte, which has to fit an `i64`, and is left out without data.
+abbrev pub data_section : Data → ℕ → List ℕ → Option (List ℕ)
+data_section Passive _ bytes = section_of 11 (both (Some (uleb 1 ++ [ 0x01 ])) (sized bytes))
+data_section Active data_base bytes =
+    cond (eqb (length bytes) 0)
+      (Some [])
+      (cond (ltb data_base (2 ^ 63))
+        (section_of 11
+          (both (Some (uleb 1 ++ [ 0x00 ] ++ i64_const (pos data_base) ++ [ 0x0b ])) (sized bytes)))
+        None)
+
+-- ---- Custom sections
+
+-- A custom section: its name and then bytes that mean nothing to WebAssembly.
+abbrev pub custom_section : Custom → Option (List ℕ)
+custom_section it = section_of 0 (both (sized it.name) (Some it.contents))
+
+abbrev pub custom_sections : List Custom → Option (List ℕ)
+custom_sections [] = Some []
+custom_sections (it ∷ rest) = both (custom_section it) (custom_sections rest)
+
+-- An export of the function `function` under `name`.
+abbrev pub export_of : List ℕ → ℕ → Export
+export_of name function = record { name = name; function = function }
+
+-- ---- The module
+
+-- The magic number and the version.
+abbrev pub header : List ℕ
+header = [ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 ]
+
+-- The bytes of a module: the header and then its sections, in the order that the format asks for. The data count
+-- section comes before the code section, and the custom sections come last.
+abbrev pub binary :
+    List Import → List Function → List ℕ → List Export → Memory → Option ℕ → Data → List Custom → Option ℕ
+    → Option (List ℕ)
+binary imports functions table exports memory start kind custom given =
+    after (Some header) [
+      type_section imports functions,
+      import_section imports,
+      function_section (length imports) (length functions),
+      table_section (length table),
+      memory_section (first_pages given memory),
+      global_section memory.stack_top,
+      export_section exports,
+      start_section start,
+      element_section table,
+      data_count_section kind,
+      code_section functions,
+      data_section kind memory.data_base memory.«data»,
+      custom_sections custom
+    ]
+
+-- The bytes of a `Module`.
+abbrev pub module_binary : Module → Option (List ℕ)
+module_binary it =
+    binary it.imports.now it.functions.now it.table.now it.exports.now it.memory.now it.start it.«data»
+      it.custom.now it.pages
+
+-- ---- Counts that a word does not hold
+
+-- The one way in which `encode` can panic: a count of 2 ^ 64 or more. The types of the imports and of the functions
+-- are counted together, and the memory is one export more. No memory holds as many.
+abbrev pub too_many : List Import → List Function → List Export → Type 0
+too_many imports functions exports =
+    (2 ^ 64 ≤ length imports + length functions) ⊎ (2 ^ 64 ≤ length exports + 1)

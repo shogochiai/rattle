@@ -1,0 +1,38 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+enum Shape {
+    Empty,
+    Square(u32),
+    Rect(u32, u64),
+}
+
+fn pick(n: u32) -> Shape {
+    if n == 0 {
+        Shape::Empty
+    } else if n == 1 {
+        Shape::Square(5)
+    } else {
+        Shape::Rect(2, 7)
+    }
+}
+
+fn area(s: Shape) -> u64 {
+    match s {
+        Shape::Empty => 0,
+        Shape::Square(a) => (a * a) as u64,
+        Shape::Rect(w, h) => w as u64 * h,
+    }
+}
+
+fn half(n: u32) -> Option<u32> {
+    if n % 2 == 0 { Some(n / 2) } else { None }
+}
+
+fn main() -> u8 {
+    let h = match half(10) {
+        Some(v) => v,
+        None => 0,
+    };
+    (area(pick(0)) + area(pick(1)) + area(pick(2)) + h as u64) as u8
+}

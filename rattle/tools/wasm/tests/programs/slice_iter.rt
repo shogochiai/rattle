@@ -1,0 +1,15 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn sum(xs: &[u8]) -> u32 {
+    let mut s: u32 = 0;
+    for x in xs.iter() {
+        s += *x as u32;
+    }
+    s + xs.len() as u32
+}
+
+fn main() -> u8 {
+    let a: [u8; 3] = [1, 2, 3];
+    sum(&a) as u8
+}

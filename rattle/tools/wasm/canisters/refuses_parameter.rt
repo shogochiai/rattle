@@ -1,0 +1,7 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! An entry point with a parameter.
+
+#[unsafe(export_name = "canister_query_bad")]
+pub extern "C" fn bad(x: u64) {}

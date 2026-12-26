@@ -1,0 +1,10 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let mut s: u32 = 0;
+    for i in 0..10u32 {
+        s += i;
+    }
+    s as u8
+}

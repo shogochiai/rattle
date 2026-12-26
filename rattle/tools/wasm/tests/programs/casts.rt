@@ -1,0 +1,24 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn widen(a: u8) -> u32 {
+    a as u32
+}
+
+fn extend(c: i8) -> i64 {
+    c as i64
+}
+
+fn code(t: bool) -> u8 {
+    t as u8
+}
+
+fn main() -> u8 {
+    if widen(200) != 200 {
+        return 1;
+    }
+    if extend(-5) != -5 {
+        return 2;
+    }
+    code(true) + 65
+}

@@ -1,0 +1,126 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the rest of the specification rests on: the codes and shapes of types, the values of a table by their nodes, and
+-- UTF-8. `specs/Lib.antt` brings it all in again.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, true, false, Err, None, Ok, Option, Result, Some, List, cond, eqb, leb, ltb, ◌&&◌, ℕ, ◌+◌, ◌∷◌, []
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.List use drop, get_elem?, get_or, length, take
+from Rattle.candid.types use Entry, Error, Field, Shape, Types, Value, Values, «Type»
+
+-- What a type is, as `Types::shape` looks it up.
+abbrev pub shape : Types → «Type» → Result Shape Error
+shape types («Type».At index) = elim (get_elem? types.entries index) [
+    None ↦ Err Error.NoSuchValue
+  | Some e ↦ Ok (elim e [
+        Entry.Opt inner ↦ Shape.Opt inner
+      | Entry.Vec inner ↦ Shape.Vec inner
+      | Entry.Record first count ↦ Shape.Record first count
+      | Entry.Variant first count ↦ Shape.Variant first count
+      | Entry.Foreign kind ↦ Shape.Foreign kind ])
+  ]
+shape types ty = Ok (Shape.Primitive ty)
+
+-- The field `offset` places after `first`, as `Types::field_at` gives it.
+abbrev pub field_at : Types → ℕ → ℕ → Result Field Error
+field_at types first offset = elim (get_elem? types.fields (first + offset)) [
+    None ↦ Err Error.NoSuchValue
+  | Some f ↦ Ok f
+  ]
+
+-- `count` bytes of `bytes` from `first` on, as `part` gives them.
+abbrev pub piece : List ℕ → ℕ → ℕ → Option (List ℕ)
+piece bytes first count = cond (leb (first + count) (length bytes)) (Some (take count (drop first bytes))) None
+
+-- The value of a node, as `Values::get` gives it.
+abbrev pub node_at : Values → ℕ → Option Value
+node_at values node = get_elem? values.nodes node
+
+-- An item of a vector or a field of a record, as `Values::item` gives it.
+abbrev pub item_of : Values → Option Value → ℕ → Option ℕ
+item_of values (Some (Value.List first count)) index =
+    cond (ltb index count) (get_elem? values.items (first + index)) None
+item_of values (Some (Value.Record first count)) index =
+    cond (ltb index count) (get_elem? values.items (first + index)) None
+item_of values _ index = None
+
+-- The bytes of a text, a blob or a principal, as `Values::as_bytes` gives them.
+abbrev pub bytes_of : Values → Option Value → Option (List ℕ)
+bytes_of values (Some (Value.Text first count)) = piece values.bytes first count
+bytes_of values (Some (Value.Blob first count)) = piece values.bytes first count
+bytes_of values (Some (Value.Principal first count)) = piece values.bytes first count
+bytes_of values _ = None
+
+abbrev pub count_of : Option Value → Option ℕ
+count_of (Some (Value.List first count)) = Some count
+count_of (Some (Value.Record first count)) = Some count
+count_of _ = None
+
+-- The bytes of a fixed-size number type.
+abbrev pub size_of : «Type» → ℕ
+size_of «Type».Nat8 = 1
+size_of «Type».Int8 = 1
+size_of «Type».Nat16 = 2
+size_of «Type».Int16 = 2
+size_of «Type».Nat32 = 4
+size_of «Type».Int32 = 4
+size_of «Type».Float32 = 4
+size_of «Type».Nat64 = 8
+size_of «Type».Int64 = 8
+size_of «Type».Float64 = 8
+size_of _ = 0
+
+-- After a first byte: how many bytes follow it, and the bounds of the second; none if it can't start a character.
+abbrev pub lead : ℕ → Option (ℕ × ℕ × ℕ)
+lead b =
+    cond (ltb b 128) (Some (0, 128, 191))
+      (cond (leb 194 b && leb b 223) (Some (1, 128, 191))
+        (cond (eqb b 224) (Some (2, 160, 191))
+          (cond (eqb b 237) (Some (2, 128, 159))
+            (cond (leb 225 b && leb b 239) (Some (2, 128, 191))
+              (cond (eqb b 240) (Some (3, 144, 191))
+                (cond (leb 241 b && leb b 243) (Some (3, 128, 191))
+                  (cond (eqb b 244) (Some (3, 128, 143)) None)))))))
+
+-- Whether the bytes `at + k`, `at + k + 1` and on, `left` of them, are there and continue a character: the second
+-- byte (`k` = 1) between `low` and `high`, the others between 128 and 191.
+abbrev pub follows : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+follows bytes at k zero low high = true
+follows bytes at k (suc left) low high =
+    ltb (at + k) (length bytes)
+      && leb (cond (eqb k 1) low 128) (get_or bytes (at + k) 0)
+      && leb (get_or bytes (at + k) 0) (cond (eqb k 1) high 191)
+      && follows bytes at (suc k) left low high
+
+-- Whether the bytes from `at` on are characters, with `fuel` steps for them.
+abbrev pub utf8_from : ℕ → List ℕ → ℕ → Bool
+utf8_from zero bytes at = true
+utf8_from (suc fuel) bytes at =
+    cond (ltb at (length bytes))
+      (elim (lead (get_or bytes at 0)) [
+          None ↦ false
+        | Some m ↦ follows bytes at 1 m.0 m.1 m.2 && utf8_from fuel bytes (at + 1 + m.0)
+        ])
+      true
+
+-- Whether bytes are UTF-8.
+abbrev pub utf8 : List ℕ → Bool
+utf8 bytes = utf8_from (length bytes) bytes 0
+
+-- The primitive types by their codes, `-1` first: `-18` to `-23` are none.
+abbrev pub primitives : List (Option «Type»)
+primitives =
+    Some «Type».Null ∷ Some «Type».Bool ∷ Some «Type».Nat ∷ Some «Type».Int ∷ Some «Type».Nat8 ∷ Some «Type».Nat16
+      ∷ Some «Type».Nat32 ∷ Some «Type».Nat64 ∷ Some «Type».Int8 ∷ Some «Type».Int16 ∷ Some «Type».Int32
+      ∷ Some «Type».Int64 ∷ Some «Type».Float32 ∷ Some «Type».Float64 ∷ Some «Type».Text ∷ Some «Type».Reserved
+      ∷ Some «Type».Empty ∷ None ∷ None ∷ None ∷ None ∷ None ∷ None ∷ Some «Type».Principal ∷ []
+
+-- The primitive type of a negative code, as `primitive` reads it.
+abbrev pub primitive_of : ℤ → Result «Type» Error
+primitive_of (pos n) = Err Error.BadType
+primitive_of (negsuc n) = elim (get_elem? primitives n) [
+    None ↦ Err Error.BadType
+  | Some o ↦ elim o [ None ↦ Err Error.BadType | Some t ↦ Ok t ]
+  ]

@@ -1,0 +1,42 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Fields whose ids differ, by computing: what `Types::record` and `Types::variant` need to keep a table `Tabled`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], eqb, inl, inr, refl, true, ℕ, ◌∷◌, ◌≡◌
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+from Rattle.candid.specs use Distinct, fresh, nodup
+from Rattle.candid.specs.Lemmas.Header use some-inj
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from Rattle.candid.types use Field
+
+-- A field after one that is fresh has another id.
+pub fresh-out : (x : ℕ) (l : List Field) (b : ℕ) (y : Field) → fresh x l ≡ true → get_elem? l b ≡ Some y → y.id ≡ x → ⊥
+fresh-out x [] b y h g e = cc g
+fresh-out x (z ∷ zs) zero y h g e =
+    let zy : z ≡ y = some-inj z y g in
+    let t : eqb x z.id ≡ true = grind (e, zy) in
+    cc (sym (rw t at h))
+fresh-out x (z ∷ zs) (suc b) y h g e = elim (bool-cases (eqb x z.id)) [
+    inl t ↦ cc (sym (rw t at h))
+  | inr f ↦ fresh-out x zs b y (rw f at h) g e
+  ]
+
+-- Fields with no id twice are `Distinct`.
+pub distinct-of-nodup : (fs : List Field) → nodup fs ≡ true → Distinct fs 0
+distinct-of-nodup [] h = λ a b x y fa fb ne ga gb eq. cc ga
+distinct-of-nodup (f ∷ fs) h = elim (bool-cases (fresh f.id fs)) [
+    inl t ↦ go (distinct-of-nodup fs (rw t at h)) t
+  | inr n ↦ absurd (cc (sym (rw n at h)))
+  ]
+  where
+    go : Distinct fs 0 → fresh f.id fs ≡ true → Distinct (f ∷ fs) 0
+    go rest fr zero zero x y fa fb ne ga gb eq = ne refl
+    go rest fr zero (suc b) x y fa fb ne ga gb eq =
+        fresh-out f.id fs b y fr gb (sym eq ∙ ap (λ z. z.id) (sym (some-inj f x ga)))
+    go rest fr (suc a) zero x y fa fb ne ga gb eq =
+        fresh-out f.id fs a x fr ga (eq ∙ ap (λ z. z.id) (sym (some-inj f y gb)))
+    go rest fr (suc a) (suc b) x y fa fb ne ga gb eq =
+        rest a b x y (omega) (omega) (λ e. ne (ap suc e)) ga gb eq

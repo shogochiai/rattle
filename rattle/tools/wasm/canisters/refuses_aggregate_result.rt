@@ -1,0 +1,24 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! An entry point that calls `ic0_msg_arg_data_size` declared with an aggregate result, a `repr(C)` struct, which
+//! would be a hidden first parameter. The compiler refuses an array result itself.
+
+#[repr(C)]
+pub struct Pair {
+    pub low: u64,
+    pub high: u64,
+}
+
+unsafe extern "C" {
+    #[link_name = "ic0_msg_arg_data_size"]
+    fn size() -> Pair;
+}
+
+#[unsafe(export_name = "canister_query_call")]
+pub extern "C" fn call() {
+    unsafe {
+        let Pair { low, high } = size();
+        let _ = low + high;
+    }
+}

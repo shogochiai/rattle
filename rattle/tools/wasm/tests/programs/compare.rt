@@ -1,0 +1,35 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn bits(a: i32, b: i32, c: u32, d: u32) -> u8 {
+    let mut found: u8 = 0;
+    if a < b {
+        found += 1;
+    }
+    if a <= b {
+        found += 2;
+    }
+    if a > b {
+        found += 4;
+    }
+    if a >= b {
+        found += 8;
+    }
+    if c < d {
+        found += 16;
+    }
+    if c >= d {
+        found += 32;
+    }
+    if a == b {
+        found += 64;
+    }
+    if c != d {
+        found += 128;
+    }
+    found
+}
+
+fn main() -> u8 {
+    bits(-1, 1, 4000000000, 1)
+}

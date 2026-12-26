@@ -1,0 +1,19 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Step 2's refuses_generic_call: `len` of a slice is generic.
+
+fn sum(xs: &[u8]) -> u32 {
+    let mut i: usize = 0;
+    let mut s: u32 = 0;
+    while i < xs.len() {
+        s += xs[i] as u32;
+        i += 1;
+    }
+    s
+}
+
+fn main() -> u8 {
+    let a: [u8; 3] = [1, 2, 3];
+    (sum(&a) + sum(b"ab")) as u8
+}

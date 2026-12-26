@@ -1,0 +1,23 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.1 part C of `SPEC-step-6.md`: a block larger than a chunk of `bump`. Gives 159, the last byte.
+
+use alloc::vec::Vec;
+use bump::PerThread;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+fn main() -> u8 {
+    let mut v: Vec<u8> = Vec::with_capacity(100_000);
+    let mut i = 0usize;
+    while i < 100_000 {
+        v.push((i % 256) as u8);
+        i += 1;
+    }
+    if v.len() != 100_000 || v[0] != 0 || v[256] != 0 || v[1000] != 232 {
+        return 1;
+    }
+    v[99_999]
+}

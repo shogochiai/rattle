@@ -1,0 +1,14 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Each instance of `grow` needs the next, of a type one `Wrap` deeper, without end.
+#[derive(Clone, Copy)]
+struct Wrap<T>(T);
+
+fn grow<T: Copy>(x: T, n: u32) -> u32 {
+    if n == 0 { 0 } else { 1 + grow(Wrap(x), n - 1) }
+}
+
+fn main() -> u8 {
+    grow(1u8, 3) as u8
+}

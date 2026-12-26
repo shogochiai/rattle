@@ -1,0 +1,13 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn swap<T>(pair: (T, T)) -> (T, T) {
+    let (a, b) = pair;
+    (b, a)
+}
+
+fn main() -> u8 {
+    let (a, b) = swap((3u8, 4u8));
+    let (c, d) = swap((10u64, 20u64));
+    (a as u64 * 10 + b as u64 + c / 10 + d / 10) as u8
+}

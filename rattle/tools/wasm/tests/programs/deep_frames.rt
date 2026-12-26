@@ -1,0 +1,23 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn touch(x: &mut u64) {
+    *x += 1;
+}
+
+fn climb(n: u64, total: &mut u64) {
+    let mut buf: [u64; 64] = [n; 64];
+    touch(&mut buf[63]);
+    if n < 199 {
+        climb(n + 1, total);
+    }
+    if buf[63] == n + 1 {
+        *total += 1;
+    }
+}
+
+fn main() -> u8 {
+    let mut t: u64 = 0;
+    climb(0, &mut t);
+    t as u8
+}

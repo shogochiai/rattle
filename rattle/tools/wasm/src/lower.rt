@@ -1,0 +1,2861 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Lowers MIR to WebAssembly, by sections 8.4 to 8.8 of `SPEC.md` and section 8 of `SPEC-step-2.md`.
+//!
+//! Every local and every value on the stack is canonical: a `Bool` is 0 or 1, a narrow unsigned
+//! integer is zero-extended to 32 bits and a narrow signed one is sign-extended.
+
+use crate::frame;
+use crate::kept;
+use crate::owned;
+use crate::program;
+use crate::statics;
+use crate::types::{self, Aggregate, Class};
+use base::ItemId;
+use codegen::Unit;
+use layout::{Concrete, Environment, Types};
+use limits::CompilationConfig;
+use mir::{
+    Arm, BinaryOp, Body, BulkOp, Entry, FunctionRef, IntTy, Intrinsic, List, Mode, Operand, Place, Projection, Rvalue,
+    Statement, Ty, UnaryOp, WideOp,
+};
+use std::collections::{BTreeMap, HashMap};
+use wasm_encoder::{
+    Code, Custom, Data, Export, Function, Import, Memory, Module, ValType, encode, module_with_table, op,
+};
+
+/// The memory map of section 8.3 of `SPEC-step-2.md`. Below `STACK_LIMIT` nothing lives. The stack grows down
+/// from `STACK_TOP` to `STACK_LIMIT`. The statics start at `STATICS_BASE`.
+pub const STACK_LIMIT: u64 = 65536;
+pub const STACK_TOP: u64 = 1114112;
+pub const STATICS_BASE: u64 = 1114112;
+
+/// The Wasm type of a function: its parameters and its results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub parameters: Vec<ValType>,
+    pub results: Vec<ValType>,
+}
+
+/// `compile-plain`: the module of the MIR as given, or every error.
+pub fn program_plain(units: &[Unit], limits: CompilationConfig, name: &str) -> Result<Vec<u8>, String> {
+    let functions = program::index(units);
+    let main = program::find_main(&functions, name)?;
+    let items = types::items(units, limits);
+    let mut types = Types::new(&items);
+    let names = crate::dump::declared_names(units);
+    let reached = program::instances(&functions, main, &mut types, &names);
+    let exports = vec![Export { name: String::from("main"), function: 0 }];
+    module_of(units, &mut types, &reached, &Linking::program(), &exports, None)
+}
+
+/// `compile`: the module of a program from its optimized MIR, by section 8.5 of `SPEC-step-5.md`. `main` is found on
+/// the units as given, so that its error is that of `compile-plain`, and then again by its id.
+pub fn program(units: &[Unit], limits: CompilationConfig, name: &str) -> Result<Vec<u8>, String> {
+    let functions = program::index(units);
+    let main = program::find_main(&functions, name)?.id();
+    let runtime = program::runtime_roots(&functions);
+    let mut roots = vec![main];
+    roots.extend(runtime.iter().cloned());
+    let optimized = crate::optimize::units(units, roots, limits)?;
+    program::check_runtime(&program::index(&optimized), &runtime)?;
+    program_plain(&optimized, limits, name)
+}
+
+/// How a module's functions reach outside it. A program's module has no import; a canister's has those of
+/// section 8.4 of `SPEC-step-4.md`.
+pub struct Linking {
+    /// The import functions, and the row that each fits.
+    pub functions: program::Imports,
+    /// The rows of the table that the module imports, in the order of the import section.
+    pub imports: Vec<Import>,
+    /// By row that the module imports: its index in the import section, and its signature.
+    pub rows: BTreeMap<u32, (u32, Signature)>,
+    /// Whether `SystemCall(report)` calls `ic0.trap`, which is import 0.
+    pub canister: bool,
+}
+
+impl Linking {
+    pub fn program() -> Linking {
+        Linking { functions: BTreeMap::new(), imports: Vec::new(), rows: BTreeMap::new(), canister: false }
+    }
+
+    /// K: the number of imports, and so the index of instance 0.
+    pub fn offset(&self) -> u32 {
+        self.imports.len() as u32
+    }
+}
+
+/// The module of the instances that the walk reached, or every error. With `extra` it is a kept module (`kept.rt`),
+/// whose two functions follow the instances.
+pub fn module_of(
+    units: &[Unit],
+    types: &mut Types<'_>,
+    reached: &program::Instances<'_>,
+    linking: &Linking,
+    exports: &[Export],
+    extra: Option<&kept::Extra>,
+) -> Result<Vec<u8>, String> {
+    // Section 8.13 of `SPEC-step-3.md`: past the limit, that is the only error.
+    if reached.too_many {
+        return Err(reached.errors.join("\n"));
+    }
+    let mut errors = reached.errors.clone();
+    let laid_out = statics::lay_out(units, &reached.functions(), types, extra.is_some());
+    let statics = match laid_out {
+        Ok(statics) => statics,
+        Err(found) => {
+            errors.extend(found);
+            statics::Statics::empty()
+        }
+    };
+
+    // Every signature first, so that a call can be checked against its callee's.
+    let mut signatures = Vec::new();
+    for it in &reached.order {
+        let found = program::environment(types, it)
+            .and_then(|environment| signature(types, &environment, &it.function.item().get()));
+        match found {
+            Ok(found) => signatures.push(Some(found)),
+            Err(what) => {
+                errors.push(format!("error: {}: unsupported MIR: {what}", it.name));
+                signatures.push(None);
+            }
+        }
+    }
+    let mut lowered = Vec::new();
+    for (number, (it, found)) in reached.order.iter().zip(signatures.iter()).enumerate() {
+        // Its signature's error is reported already.
+        if found.is_none() {
+            continue;
+        }
+        let context = Context {
+            numbers: &reached.numbers,
+            table: &reached.table,
+            signatures: &signatures,
+            statics: &statics.addresses,
+            thread_locals: &statics.thread_locals,
+            linking,
+            in_runtime: reached.runtime.get(number).copied().unwrap_or(false),
+        };
+        match lower(it, &context, types) {
+            Ok(function) => lowered.push(function),
+            Err(what) => errors.push(format!("error: {}: unsupported MIR: {what}", it.name)),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    // The table's entries are Wasm function indices, which count the imports first.
+    let mut table = Vec::new();
+    for &number in &reached.table {
+        table.push(linking.offset() + number);
+    }
+    let Some(extra) = extra else {
+        let memory = Memory { stack_top: STACK_TOP as i64, data_base: STATICS_BASE, data: statics.data };
+        return match module_with_table(&linking.imports, &lowered, &table, exports, &memory) {
+            Some(bytes) => Ok(bytes),
+            None => Err(String::from("error: the module is too large")),
+        };
+    };
+
+    // A kept module: the guard and the start function follow the instances, the data is one passive segment that
+    // the start function copies from, the memory has its fixed first size, and the custom section says that the
+    // module keeps its memory.
+    if lowered.len() + 2 > program::MAX_INSTANCES {
+        return Err(format!(
+            "error: more than {} functions, with the two that a kept module adds",
+            program::MAX_INSTANCES
+        ));
+    }
+    if linking.offset() as usize + lowered.len() != extra.guard as usize || extra.start != extra.guard + 1 {
+        return Err(String::from("error: internal error: a kept module's functions are not after its instances"));
+    }
+    let parts = kept::parts(&statics, extra)?;
+    lowered.push(parts.guard);
+    lowered.push(parts.start);
+    let memory = Memory { stack_top: STACK_TOP as i64, data_base: STATICS_BASE, data: parts.segment };
+    let custom = [Custom { name: String::from(kept::SECTION), contents: Vec::new() }];
+    let module = Module {
+        imports: &linking.imports,
+        functions: &lowered,
+        table: &table,
+        exports,
+        memory: &memory,
+        start: Some(extra.start),
+        data: Data::Passive,
+        custom: &custom,
+        pages: Some(kept::PAGES),
+    };
+    match encode(&module) {
+        Some(bytes) => Ok(bytes),
+        None => Err(String::from("error: the module is too large")),
+    }
+}
+
+/// What every function's lowering shares.
+struct Context<'c> {
+    numbers: &'c HashMap<program::Key, u32>,
+    /// The instances that function pointers name, by number: a pointer's value is its position here.
+    table: &'c [u32],
+    /// By function number.
+    signatures: &'c [Option<Signature>],
+    /// By static: its address and its size.
+    statics: &'c BTreeMap<ItemId, (u64, u64)>,
+    /// By thread local: its address and its size.
+    thread_locals: &'c BTreeMap<ItemId, (u64, u64)>,
+    linking: &'c Linking,
+    /// Whether the instance is one of the page runtime's (`BRIEF-step-7.md` section 4.2).
+    in_runtime: bool,
+}
+
+/// The Wasm type of a function, by section 8.5: an aggregate result is written through a hidden first
+/// parameter, and an aggregate parameter is passed by its address.
+pub fn signature(
+    table: &mut Types<'_>,
+    environment: &Environment,
+    function: &mir::Function<'_>,
+) -> Result<Signature, String> {
+    let environment = environment;
+    let result = types::class(table, &environment, function.result)?;
+    let mut parameters = Vec::new();
+    if let Class::Memory(_) = result {
+        parameters.push(ValType::I64);
+    }
+    for ty in function.parameters.clone() {
+        match types::class(table, &environment, ty)? {
+            Class::Memory(_) => parameters.push(ValType::I64),
+            class => parameters.extend(class.val()),
+        }
+    }
+    Ok(Signature { parameters, results: result.val().into_iter().collect() })
+}
+
+/// The check that the interpreter makes as a function starts: every term has a value, and the result,
+/// each parameter and each variable has a layout, even in a branch that doesn't run.
+fn check_entry(table: &mut Types<'_>, environment: &Environment, function: &mir::Function<'_>) -> Result<(), String> {
+    if !environment.all_have_values() {
+        for index in 0..environment.len() {
+            if let Err(error) = environment.lookup(index) {
+                return Err(format!("the term {index} has no value: {error:?}"));
+            }
+        }
+    }
+    let has_layout = |table: &mut Types<'_>, ty: Ty| -> Result<(), layout::Error> {
+        let concrete = environment.resolve(ty)?;
+        owned::layout(table, concrete)?;
+        Ok(())
+    };
+    if let Err(error) = has_layout(table, function.result) {
+        return Err(format!("the result has no layout: {error:?}"));
+    }
+    for (local, ty) in function.parameters.clone().chain(function.variables.clone()).enumerate() {
+        if let Err(error) = has_layout(table, ty) {
+            return Err(format!("the local _{local} has no layout: {error:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn lower(it: &program::Instance<'_>, context: &Context<'_>, table: &mut Types<'_>) -> Result<Function, String> {
+    let function = &it.function.item().get();
+    let environment = program::environment(table, it)?;
+    check_entry(table, &environment, function)?;
+    if !matches!(function.entry, Entry::Start) {
+        return Err(String::from("a coroutine's entry"));
+    }
+    let signature = signature(table, &environment, function)?;
+
+    let mut classes = Vec::new();
+    for ty in function.parameters.clone() {
+        // A parameter is part of the function's type, so it has to be supported.
+        classes.push(Ok(types::class(table, &environment, ty)?));
+    }
+    for ty in function.variables.clone() {
+        classes.push(types::class(table, &environment, ty));
+    }
+    let result = types::class(table, &environment, function.result)?;
+    let plan = frame::plan(table, &environment, &classes, function.body.clone())?;
+
+    // Wasm locals: the parameters, with the result's address first, then the other MIR locals, then FP, T32
+    // and T64.
+    let mut next = 0u32;
+    let result_pointer = if let Class::Memory(_) = result {
+        next += 1;
+        Some(0)
+    } else {
+        None
+    };
+    let parameter_count = function.parameters.len() as usize;
+    let mut locals_of = Vec::new();
+    let mut incoming = Vec::new();
+    let mut variables = Vec::new();
+    for (index, class) in classes.iter().enumerate() {
+        let is_parameter = index < parameter_count;
+        match class {
+            Ok(Class::Memory(aggregate)) => {
+                locals_of.push(None);
+                if is_parameter {
+                    let slot = plan.local_slots.get(index).copied().flatten();
+                    let Some(slot) = slot else {
+                        return Err(String::from("internal error: a parameter without a slot"));
+                    };
+                    incoming.push((next, slot, aggregate.size));
+                    next += 1;
+                }
+            }
+            Ok(class) => match class.val() {
+                Some(val) => {
+                    locals_of.push(Some(next));
+                    next += 1;
+                    if !is_parameter {
+                        variables.push(val);
+                    }
+                }
+                None => locals_of.push(None),
+            },
+            Err(_) => locals_of.push(None),
+        }
+    }
+    let (fp, t32, t64) = (next, next + 1, next + 2);
+    variables.push(ValType::I64);
+    variables.push(ValType::I32);
+    variables.push(ValType::I64);
+
+    let mut lowering = Lowering {
+        table,
+        environment,
+        types: classes,
+        locals: locals_of,
+        slots: plan.local_slots,
+        storage: plan.storage,
+        storage_used: 0,
+        frame_size: plan.size,
+        fp,
+        t32,
+        t64,
+        bulk_locals: None,
+        high_locals: None,
+        spare: t64 + 1,
+        extra: Vec::new(),
+        result_pointer,
+        context,
+        code: Code::new(),
+        frames: Vec::new(),
+        result,
+    };
+
+    lowering.prologue()?;
+    for (parameter, slot, size) in incoming {
+        if size > 0 {
+            lowering.slot_address(slot)?;
+            lowering.code.local_get(parameter);
+            lowering.code.i64_const(size as i64);
+            lowering.code.memory_copy();
+        }
+    }
+    lowering.body(function.body.clone())?;
+    if lowering.storage_used != lowering.storage.len() {
+        return Err(String::from("internal error: the frame's plan and the body disagree"));
+    }
+    lowering.code.op(op::UNREACHABLE);
+    variables.extend(lowering.extra.iter().copied());
+    Ok(Function {
+        parameters: signature.parameters,
+        results: signature.results,
+        locals: variables,
+        code: lowering.code,
+    })
+}
+
+struct Lowering<'c, 't, 'a> {
+    table: &'t mut Types<'a>,
+    environment: Environment,
+    /// By MIR local. A local of a type that isn't supported may be declared, but not used.
+    types: Vec<Result<Class, String>>,
+    /// The Wasm local of each MIR local that has a value.
+    locals: Vec<Option<u32>>,
+    /// The frame offset of each MIR local of class `Memory`.
+    slots: Vec<Option<u64>>,
+    /// The frame offset of each `WithStorage`, in the order of the walk, and how many have been met.
+    storage: Vec<u64>,
+    storage_used: usize,
+    frame_size: u64,
+    /// The Wasm locals of the frame's base and of the scratch values.
+    fp: u32,
+    t32: u32,
+    t64: u32,
+    /// The Wasm locals of a `Bulk` copy or fill whose size may be 0: its two `i64` pointers, or its target and its
+    /// `i32` byte. They come after all others, in a function that has such a `Bulk`, and are added on its first.
+    bulk_locals: Option<(u32, u32, u32)>,
+    /// The two `i64` locals of a 64-bit product's high half, added like those of a `Bulk` (step 9).
+    high_locals: Option<(u32, u32)>,
+    /// The Wasm local that the next of those gets, and their types.
+    spare: u32,
+    extra: Vec<ValType>,
+    /// The Wasm local that holds the address for an aggregate result.
+    result_pointer: Option<u32>,
+    context: &'c Context<'c>,
+    code: Code,
+    /// One entry for each open `block`, `loop` and `if`: whether it is a MIR `Block` or `Loop`.
+    frames: Vec<bool>,
+    result: Class,
+}
+
+/// The width of an integer type of at most 64 bits.
+fn int_bits(it: IntTy) -> u32 {
+    match it {
+        IntTy::U8 | IntTy::I8 => 8,
+        IntTy::U16 | IntTy::I16 => 16,
+        IntTy::U32 | IntTy::I32 => 32,
+        _ => 64,
+    }
+}
+
+/// Whether an operand is a constant other than 0, such as the size of a `Bulk` that needs no guard.
+fn is_positive_constant(operand: Operand) -> bool {
+    match operand {
+        Operand::Constant(_, bits) => bits != 0,
+        _ => false,
+    }
+}
+
+/// The byte that every byte of this constant is, for a `Bool` or an integer whose stride is its width.
+fn uniform_byte(class: Class, stride: u64, value: Operand) -> Option<u8> {
+    let Operand::Constant(_, bits) = value else {
+        return None;
+    };
+    if !matches!(class, Class::Bool | Class::Int(_)) || stride == 0 || stride > 8 {
+        return None;
+    }
+    let bits = bits as u128;
+    let byte = (bits & 0xff) as u8;
+    let mut at = 1;
+    while at < stride {
+        if ((bits >> (8 * at)) & 0xff) as u8 != byte {
+            return None;
+        }
+        at += 1;
+    }
+    if stride < 16 && (bits >> (8 * stride)) != 0 {
+        return None;
+    }
+    Some(byte)
+}
+
+/// The name of an operator, and of its mode if it has one.
+fn op_name(op: BinaryOp) -> String {
+    let (name, mode) = match op {
+        BinaryOp::Add(mode) => ("Add", Some(mode)),
+        BinaryOp::Sub(mode) => ("Sub", Some(mode)),
+        BinaryOp::Mul(mode) => ("Mul", Some(mode)),
+        BinaryOp::Div(mode) => ("Div", Some(mode)),
+        BinaryOp::Rem(mode) => ("Rem", Some(mode)),
+        BinaryOp::Min(mode) => ("Min", Some(mode)),
+        BinaryOp::Max(mode) => ("Max", Some(mode)),
+        BinaryOp::Minimum(mode) => ("Minimum", Some(mode)),
+        BinaryOp::Maximum(mode) => ("Maximum", Some(mode)),
+        BinaryOp::Shl(mode) => ("Shl", Some(mode)),
+        BinaryOp::Shr(mode) => ("Shr", Some(mode)),
+        _ => ("", None),
+    };
+    match mode {
+        Some(mode) => format!("Binary {name} in {mode:?} mode"),
+        None => format!("Binary {op:?}"),
+    }
+}
+
+impl<'c, 't, 'a> Lowering<'c, 't, 'a> {
+    fn class(&mut self, ty: Ty) -> Result<Class, String> {
+        types::class(self.table, &self.environment, ty)
+    }
+
+    /// The layout of a MIR type under the instance's environment.
+    fn layout(&mut self, ty: Ty) -> Result<layout::Layout, String> {
+        let concrete = types::resolve(self.table, &self.environment, ty)?;
+        owned::layout(self.table, concrete).map_err(|error| format!("the layout of {}: {error:?}", crate::dump::ty(ty)))
+    }
+
+    fn local(&self, local: u32) -> Result<(Class, Option<u32>), String> {
+        let scalar = self.types.get(local as usize).cloned();
+        let index = self.locals.get(local as usize).copied();
+        match (scalar, index) {
+            (Some(Ok(scalar)), Some(index)) => Ok((scalar, index)),
+            (Some(Err(what)), _) => Err(what),
+            _ => Err(format!("the local _{local}, which the function lacks")),
+        }
+    }
+
+    /// The type of an operand, without its code.
+    fn operand_type(&mut self, operand: Operand) -> Result<Class, String> {
+        match operand {
+            Operand::Copy(local) => Ok(self.local(local)?.0),
+            Operand::Constant(ty, _) => self.class(ty),
+            Operand::WideConstant(..) => Err(String::from("WideConstant")),
+        }
+    }
+
+    /// Pushes an operand, and gives its type.
+    fn operand(&mut self, operand: Operand) -> Result<Class, String> {
+        match operand {
+            Operand::Copy(local) => {
+                let (scalar, index) = self.local(local)?;
+                if let Class::Memory(_) = scalar {
+                    return Err(String::from("an aggregate operand"));
+                }
+                if let Some(index) = index {
+                    self.code.local_get(index);
+                }
+                Ok(scalar)
+            }
+            Operand::Constant(ty, bits) => {
+                let scalar = self.class(ty)?;
+                self.constant(scalar, bits as u128)?;
+                Ok(scalar)
+            }
+            Operand::WideConstant(..) => Err(String::from("WideConstant")),
+        }
+    }
+
+    /// Pushes the canonical value of these bits, which are at the type's width.
+    fn constant(&mut self, scalar: Class, bits: u128) -> Result<(), String> {
+        match scalar {
+            Class::Unit => Ok(()),
+            Class::Never => Err(String::from("a constant of an empty type")),
+            Class::Bool if bits < 2 => {
+                self.code.i32_const(bits as i32);
+                Ok(())
+            }
+            Class::Bool => Err(String::from("a Bool constant that isn't 0 or 1")),
+            // Section 8.1 of `SPEC-step-6.md`: a pointer constant is its bits. WebAssembly has no provenance.
+            Class::Pointer => {
+                self.code.i64_const(bits as u64 as i64);
+                Ok(())
+            }
+            Class::Memory(_) => Err(String::from("a constant of an aggregate type")),
+            Class::Int(it) => {
+                let value = canonical(it, bits);
+                if scalar.is_wide() {
+                    self.code.i64_const(value);
+                } else {
+                    self.code.i32_const(value as i32);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The same constant, at the Wasm type of `scalar`.
+    fn number(&mut self, scalar: Class, n: i64) {
+        if scalar.is_wide() {
+            self.code.i64_const(n);
+        } else {
+            self.code.i32_const(n as i32);
+        }
+    }
+
+    fn normalize(&mut self, scalar: Class) {
+        match scalar {
+            Class::Int(IntTy::U8) => {
+                self.code.i32_const(255);
+                self.code.op(op::I32_AND);
+            }
+            Class::Int(IntTy::U16) => {
+                self.code.i32_const(65535);
+                self.code.op(op::I32_AND);
+            }
+            Class::Int(IntTy::I8) => self.code.op(op::I32_EXTEND8_S),
+            Class::Int(IntTy::I16) => self.code.op(op::I32_EXTEND16_S),
+            _ => {}
+        }
+    }
+
+    /// Opens a `block`, `loop` or `if`.
+    fn begin(&mut self, opcode: u8, is_mir_scope: bool) {
+        self.code.begin(opcode);
+        self.frames.push(is_mir_scope);
+    }
+
+    fn end(&mut self) {
+        self.code.op(op::END);
+        self.frames.pop();
+    }
+
+    fn body(&mut self, body: Body<'_>) -> Result<(), String> {
+        for statement in body {
+            self.statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self, statement: Statement<'_>) -> Result<(), String> {
+        match statement {
+            Statement::Assign(target, rvalue) => {
+                let (expected, index) = self.local(target)?;
+                if let Class::Memory(aggregate) = expected {
+                    return self.assign_memory(target, aggregate, rvalue);
+                }
+                let found = self.rvalue(rvalue)?;
+                if found.val() != expected.val() {
+                    return Err(format!("an assignment of a {found:?} to a {expected:?}"));
+                }
+                if let Some(index) = index {
+                    self.code.local_set(index);
+                }
+                Ok(())
+            }
+            Statement::Store(place, operand) => self.store(place, operand),
+            Statement::Call(target, callee, arguments) => self.call(target, callee, arguments),
+            Statement::WithStorage(local, _, body) => {
+                let (class, index) = self.local(local)?;
+                let (Class::Pointer, Some(index)) = (class, index) else {
+                    return Err(format!("WithStorage into a local of {class:?}"));
+                };
+                let Some(slot) = self.storage.get(self.storage_used).copied() else {
+                    return Err(String::from("internal error: a WithStorage that the frame's plan lacks"));
+                };
+                self.storage_used += 1;
+                self.slot_address(slot)?;
+                self.code.local_set(index);
+                self.body(body)
+            }
+            Statement::Cond(test, on_true, on_false) => {
+                if self.operand(test)? != Class::Bool {
+                    return Err(String::from("a condition that isn't a Bool"));
+                }
+                self.begin(op::IF, false);
+                self.body(on_true)?;
+                self.code.op(op::ELSE);
+                self.body(on_false)?;
+                self.end();
+                Ok(())
+            }
+            Statement::Switch(test, arms, otherwise) => self.switch(test, arms, otherwise),
+            Statement::Block(body) => {
+                self.begin(op::BLOCK, true);
+                self.body(body)?;
+                self.end();
+                Ok(())
+            }
+            Statement::Loop(body) => {
+                self.begin(op::LOOP, true);
+                self.body(body)?;
+                // A MIR loop starts again when its body ends.
+                self.code.br(0);
+                self.end();
+                Ok(())
+            }
+            Statement::Exit(depth) => {
+                let target = self.exit_target(depth)?;
+                self.code.br(target);
+                Ok(())
+            }
+            Statement::Return(value) => self.return_(value),
+            Statement::Abort(_) | Statement::Unreachable => {
+                self.code.op(op::UNREACHABLE);
+                Ok(())
+            }
+            Statement::Vector(..) => Err(String::from("Vector")),
+            Statement::Bulk(target, bulk, operands) => self.bulk(target, bulk, operands),
+            Statement::ReadConstant(..) => Err(String::from("ReadConstant")),
+            Statement::WithWitness(..) => Err(String::from("WithWitness")),
+            Statement::Label(_) => Err(String::from("Label")),
+        }
+    }
+
+    /// The `br` depth of MIR's `Exit(depth)`, which counts only blocks and loops.
+    fn exit_target(&self, depth: u32) -> Result<u32, String> {
+        let mut remaining = depth;
+        let mut above = 0u32;
+        for &is_mir_scope in self.frames.iter().rev() {
+            if is_mir_scope {
+                if remaining == 0 {
+                    return Ok(above);
+                }
+                remaining -= 1;
+            }
+            above += 1;
+        }
+        Err(format!("Exit({depth}) with too few enclosing blocks and loops"))
+    }
+
+    /// A chain of `if`s, one for each arm.
+    fn switch(
+        &mut self,
+        test: Operand,
+        arms: List<'_, Arm<'_>>,
+        otherwise: Body<'_>,
+    ) -> Result<(), String> {
+        let scalar = self.operand_type(test)?;
+        let Class::Int(_) = scalar else {
+            return Err(format!("a Switch on a {scalar:?}"));
+        };
+        let eq = if scalar.is_wide() { op::I64_EQ } else { op::I32_EQ };
+
+        let mut opened = 0;
+        for Arm { keys, body } in arms {
+            let mut is_first = true;
+            for key in keys {
+                self.operand(test)?;
+                self.constant(scalar, key)?;
+                self.code.op(eq);
+                if !is_first {
+                    self.code.op(op::I32_OR);
+                }
+                is_first = false;
+            }
+            if is_first {
+                // An arm with no keys is never taken.
+                self.code.i32_const(0);
+            }
+            self.begin(op::IF, false);
+            opened += 1;
+            self.body(body)?;
+            self.code.op(op::ELSE);
+        }
+        self.body(otherwise)?;
+        for _ in 0..opened {
+            self.end();
+        }
+        Ok(())
+    }
+
+    /// Pushes an rvalue whose class has a value, or none, and gives its class.
+    fn rvalue(&mut self, rvalue: Rvalue<'_>) -> Result<Class, String> {
+        match rvalue {
+            Rvalue::Operand(operand) => self.operand(operand),
+            Rvalue::Unary(op, ty, a) => self.unary(op, ty, a),
+            Rvalue::Binary(op, ty, a, b) => self.binary(op, ty, a, b),
+            Rvalue::Cast(from, to, a) | Rvalue::TruncatingCast(from, to, a) => self.cast(from, to, a),
+            Rvalue::Extract(operand, variant, index) => {
+                let (offset, field_type) = self.field_of_operand(operand, variant, index)?;
+                let class = types::class_of(self.table, field_type)?;
+                if let Class::Memory(_) = class {
+                    return Err(String::from("an Extract of an aggregate into a value"));
+                }
+                self.add_offset(offset)?;
+                self.load(class)?;
+                Ok(class)
+            }
+            Rvalue::VariantOf(operand) => {
+                let Operand::Copy(local) = operand else {
+                    return Err(String::from("VariantOf a constant"));
+                };
+                let aggregate = self.memory_local(local)?;
+                self.local_address(local)?;
+                self.variant(aggregate)?;
+                Ok(Class::Int(IntTy::U32))
+            }
+            Rvalue::VariantAt(place) => {
+                let ty = self.place(place)?;
+                let Class::Memory(aggregate) = types::class_of(self.table, ty)? else {
+                    return Err(String::from("VariantAt a place that isn't an aggregate"));
+                };
+                self.variant(aggregate)?;
+                Ok(Class::Int(IntTy::U32))
+            }
+            Rvalue::Load(place) => {
+                let ty = self.place(place)?;
+                let class = types::class_of(self.table, ty)?;
+                if let Class::Memory(_) = class {
+                    return Err(String::from("a Load of an aggregate into a value"));
+                }
+                self.load(class)?;
+                Ok(class)
+            }
+            Rvalue::AddressOf(place) => {
+                self.place(place)?;
+                Ok(Class::Pointer)
+            }
+            // Section 8.6 of `SPEC-step-3.md`: under an instance these are constants.
+            Rvalue::SizeOf(ty) => {
+                let layout = self.layout(ty)?;
+                self.code.i64_const(as_i64(layout.size())?);
+                Ok(Class::Int(IntTy::U64))
+            }
+            // Section 8.2 of `SPEC-step-6.md`: the layout's alignment, as `SizeOf` gives the size.
+            Rvalue::AlignOf(ty) => {
+                let layout = self.layout(ty)?;
+                self.code.i64_const(as_i64(layout.align())?);
+                Ok(Class::Int(IntTy::U64))
+            }
+            Rvalue::ConstValue(term) => {
+                let concrete = self
+                    .environment
+                    .lookup(term)
+                    .map_err(|error| format!("ConstValue of Term({term}): {error:?}"))?;
+                let Some(n) = types::constant(self.table, concrete) else {
+                    return Err(format!("ConstValue of Term({term}), which isn't a constant"));
+                };
+                // A usize constant of 2^63 or more is legal: its bits are the value.
+                self.code.i64_const(n as i64);
+                Ok(Class::Int(IntTy::U64))
+            }
+            Rvalue::StaticPointer(id) => {
+                let Some(&(address, _)) = self.context.statics.get(&id) else {
+                    return Err(String::from("a pointer to a static that has no address"));
+                };
+                self.code.i64_const(as_i64(address)?);
+                Ok(Class::Pointer)
+            }
+            Rvalue::Intrinsic(intrinsic, operands) => self.intrinsic(intrinsic, operands),
+            Rvalue::MulAdd(..) => Err(String::from("MulAdd")),
+            Rvalue::SaturatingCast(..) => Err(String::from("SaturatingCast")),
+            Rvalue::BitCast(..) => Err(String::from("BitCast")),
+            Rvalue::RoundingCast(..) => Err(String::from("RoundingCast")),
+            Rvalue::ChooseBits(..) => Err(String::from("ChooseBits")),
+            Rvalue::Construct(..) => Err(String::from("a Construct into a value")),
+            Rvalue::SizeFrom(..) => Err(String::from("SizeFrom")),
+            Rvalue::AlignFrom(..) => Err(String::from("AlignFrom")),
+            Rvalue::IsSame(..) => Err(String::from("IsSame")),
+            // Task T10 of step 6: a function pointer is the index of its instance's entry in the module's one table,
+            // which the walk fills from entry 1 on: a pointer is never null. Calls through a pointer stay refused, so
+            // nothing reads the table yet.
+            Rvalue::FunctionPointer(target) => {
+                let linking = self.context.linking;
+                match program::resolve(self.table, &self.environment, &linking.functions, target)? {
+                    program::Target::Instance(key) => {
+                        let Some(number) = self.context.numbers.get(&key).copied() else {
+                            return Err(String::from("a pointer to a function that has no MIR"));
+                        };
+                        let Some(index) = self.context.table.iter().position(|&it| it == number) else {
+                            return Err(String::from("internal error: a function pointer that the walk missed"));
+                        };
+                        self.code.i64_const(index as i64 + 1);
+                        Ok(Class::Pointer)
+                    }
+                    program::Target::Import(_) => Err(String::from("a pointer to an import function")),
+                }
+            }
+            Rvalue::CFunctionPointer(..) => Err(String::from("CFunctionPointer")),
+            Rvalue::TablePointer(..) => Err(String::from("TablePointer")),
+            // Section 8.5 of `SPEC-step-6.md`: one thread, so the thread local's one copy, after the statics.
+            Rvalue::ThreadLocalPointer(id) => {
+                let Some(&(address, _)) = self.context.thread_locals.get(&id) else {
+                    return Err(String::from("a pointer to a thread local that has no address"));
+                };
+                self.code.i64_const(as_i64(address)?);
+                Ok(Class::Pointer)
+            }
+        }
+    }
+
+    /// Evaluates an operand that has to have this type, and leaves nothing on the stack.
+    fn drop_operand(&mut self, scalar: Class, operand: Operand) -> Result<(), String> {
+        self.operand_of(scalar, operand)?;
+        self.code.op(op::DROP);
+        Ok(())
+    }
+
+    /// Pushes an operand that has to have this type.
+    fn operand_of(&mut self, scalar: Class, operand: Operand) -> Result<(), String> {
+        let found = self.operand(operand)?;
+        if found != scalar {
+            return Err(format!("an operand of {found:?} where {scalar:?} is expected"));
+        }
+        Ok(())
+    }
+
+    fn unary(&mut self, op: UnaryOp, ty: Ty, a: Operand) -> Result<Class, String> {
+        let scalar = self.class(ty)?;
+        if matches!(scalar, Class::Unit | Class::Never) {
+            return Err(format!("Unary {op:?} on {scalar:?}"));
+        }
+        match (op, scalar) {
+            (UnaryOp::Not, Class::Bool) => {
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I32_EQZ);
+            }
+            (UnaryOp::Not, Class::Int(_)) => {
+                self.operand_of(scalar, a)?;
+                self.number(scalar, -1);
+                self.code.op(if scalar.is_wide() { op::I64_XOR } else { op::I32_XOR });
+                self.normalize(scalar);
+            }
+            // Section 8.9 of `SPEC-step-3.md`, under rule R21: `TrailingZeros` on the widths that `library/heap` uses
+            // (task T10 of step 6). The result has the operand's type, and the count of 0 is the width.
+            (UnaryOp::TrailingZeros, Class::Int(IntTy::U32)) => {
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I32_CTZ);
+            }
+            (UnaryOp::TrailingZeros, Class::Int(IntTy::U64)) => {
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I64_CTZ);
+            }
+            // Section 6.7 of `BRIEF-step-9.md`: the other bit counts. A narrow operand is masked to its width first,
+            // since a signed one holds its sign in the upper bits; `TrailingZeros` sets the bit above the width instead,
+            // so that the count of 0 is the width.
+            (UnaryOp::TrailingZeros | UnaryOp::LeadingZeros | UnaryOp::CountOnes, Class::Int(it)) => {
+                self.operand_of(scalar, a)?;
+                let width = int_bits(it);
+                if width < 32 {
+                    let mask = (1i32 << width) - 1;
+                    match op {
+                        UnaryOp::TrailingZeros => {
+                            self.code.i32_const(mask + 1);
+                            self.code.op(op::I32_OR);
+                        }
+                        _ => {
+                            self.code.i32_const(mask);
+                            self.code.op(op::I32_AND);
+                        }
+                    }
+                }
+                let wide = scalar.is_wide();
+                self.code.op(match op {
+                    UnaryOp::TrailingZeros if wide => op::I64_CTZ,
+                    UnaryOp::TrailingZeros => op::I32_CTZ,
+                    UnaryOp::LeadingZeros if wide => op::I64_CLZ,
+                    UnaryOp::LeadingZeros => op::I32_CLZ,
+                    _ if wide => op::I64_POPCNT,
+                    _ => op::I32_POPCNT,
+                });
+                if width < 32 && matches!(op, UnaryOp::LeadingZeros) {
+                    self.code.i32_const(32 - width as i32);
+                    self.code.op(op::I32_SUB);
+                }
+            }
+            // Section 6.8: the bytes of 8 bits are the value. 16 bits shift each byte to the other's place.
+            (UnaryOp::SwapBytes, Class::Int(it)) => match int_bits(it) {
+                8 => self.operand_of(scalar, a)?,
+                16 => {
+                    self.operand_of(scalar, a)?;
+                    self.code.i32_const(8);
+                    self.code.op(op::I32_SHL);
+                    self.operand_of(scalar, a)?;
+                    self.code.i32_const(65535);
+                    self.code.op(op::I32_AND);
+                    self.code.i32_const(8);
+                    self.code.op(op::I32_SHR_U);
+                    self.code.op(op::I32_OR);
+                    self.normalize(scalar);
+                }
+                32 => self.swap32(scalar, Some(a))?,
+                _ => self.swap64(scalar, Some(a))?,
+            },
+            // Section 6.8: swap neighbouring bits, then pairs, then halves of a byte, and then the bytes. A narrow value
+            // is reversed as 32 bits and shifted down to its width.
+            (UnaryOp::ReverseBits, Class::Int(it)) => {
+                let width = int_bits(it);
+                self.reverse_rounds(scalar, a)?;
+                if width == 64 {
+                    self.swap64(scalar, None)?;
+                } else {
+                    self.swap32(scalar, None)?;
+                    if width < 32 {
+                        self.code.i32_const(32 - width as i32);
+                        self.code.op(op::I32_SHR_U);
+                        self.normalize(scalar);
+                    }
+                }
+            }
+            // Section 6.9: |a| is (a ^ s) - s, where s is a's sign in every bit; the smallest value stays itself, as
+            // `Wrapping` asks. No program reaches `Strict` (rule R12).
+            (UnaryOp::Abs(Mode::Wrapping), Class::Int(it)) if scalar.is_signed() => {
+                let wide = scalar.is_wide();
+                let pick = |narrow: u8, long: u8| if wide { long } else { narrow };
+                let scratch = self.scratch(scalar);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, a)?;
+                self.number(scalar, if wide { 63 } else { 31 });
+                self.code.op(pick(op::I32_SHR_S, op::I64_SHR_S));
+                self.code.local_tee(scratch);
+                self.code.op(pick(op::I32_XOR, op::I64_XOR));
+                self.code.local_get(scratch);
+                self.code.op(pick(op::I32_SUB, op::I64_SUB));
+                if int_bits(it) < 32 {
+                    self.normalize(scalar);
+                }
+            }
+            (UnaryOp::Neg, Class::Int(_)) => {
+                self.number(scalar, 0);
+                self.operand_of(scalar, a)?;
+                self.code.op(if scalar.is_wide() { op::I64_SUB } else { op::I32_SUB });
+                self.normalize(scalar);
+            }
+            _ => return Err(format!("Unary {op:?} on {scalar:?}")),
+        }
+        Ok(scalar)
+    }
+
+    fn binary(&mut self, op: BinaryOp, ty: Ty, a: Operand, b: Operand) -> Result<Class, String> {
+        let scalar = self.class(ty)?;
+        // Section 8.6 of `SPEC-step-3.md` allows comparisons of pointers, but no test program reaches one (rule R12).
+        let is_value = matches!(scalar, Class::Bool | Class::Int(_));
+        if !is_value {
+            return Err(format!("{} on {scalar:?}", op_name(op)));
+        }
+        let (wide, signed) = (scalar.is_wide(), scalar.is_signed());
+        // The `i32` instruction, the `i64` one, and whether to normalize after it.
+        let pick = |narrow: u8, long: u8| if wide { long } else { narrow };
+        let pick_signed = |narrow_s: u8, narrow_u: u8, long_s: u8, long_u: u8| match (wide, signed) {
+            (false, true) => narrow_s,
+            (false, false) => narrow_u,
+            (true, true) => long_s,
+            (true, false) => long_u,
+        };
+        let is_int = matches!(scalar, Class::Int(_));
+        let plain = |mode: Mode| matches!(mode, Mode::Strict | Mode::Wrapping);
+
+        let (opcode, normalizes, result) = match op {
+            BinaryOp::Add(mode) if is_int && plain(mode) => (pick(op::I32_ADD, op::I64_ADD), true, scalar),
+            BinaryOp::Sub(mode) if is_int && plain(mode) => (pick(op::I32_SUB, op::I64_SUB), true, scalar),
+            BinaryOp::Mul(mode) if is_int && plain(mode) => (pick(op::I32_MUL, op::I64_MUL), true, scalar),
+            BinaryOp::Div(Mode::Wrapping)
+                if matches!(scalar, Class::Int(IntTy::I32 | IntTy::I64)) =>
+            {
+                return Err(format!("{} on {scalar:?}", op_name(op)));
+            }
+            BinaryOp::Div(mode) if is_int && plain(mode) => (
+                pick_signed(op::I32_DIV_S, op::I32_DIV_U, op::I64_DIV_S, op::I64_DIV_U),
+                true,
+                scalar,
+            ),
+            BinaryOp::Rem(mode) if is_int && plain(mode) => (
+                pick_signed(op::I32_REM_S, op::I32_REM_U, op::I64_REM_S, op::I64_REM_U),
+                false,
+                scalar,
+            ),
+            BinaryOp::BitAnd => (pick(op::I32_AND, op::I64_AND), false, scalar),
+            BinaryOp::BitOr => (pick(op::I32_OR, op::I64_OR), false, scalar),
+            BinaryOp::BitXor => (pick(op::I32_XOR, op::I64_XOR), false, scalar),
+            BinaryOp::Shl(mode) if is_int && plain(mode) => {
+                self.operand_of(scalar, a)?;
+                self.shift_amount(scalar, b)?;
+                self.code.op(pick(op::I32_SHL, op::I64_SHL));
+                self.normalize(scalar);
+                return Ok(scalar);
+            }
+            BinaryOp::Shr(mode) if is_int && plain(mode) => {
+                self.operand_of(scalar, a)?;
+                self.shift_amount(scalar, b)?;
+                self.code.op(pick_signed(op::I32_SHR_S, op::I32_SHR_U, op::I64_SHR_S, op::I64_SHR_U));
+                return Ok(scalar);
+            }
+            // Section 6.10 of `BRIEF-step-9.md`: a narrow value is repeated across the `i32`, so that a 32-bit rotate by
+            // any amount leaves the right bits at the bottom.
+            BinaryOp::RotateLeft | BinaryOp::RotateRight
+                if matches!(scalar, Class::Int(IntTy::U8 | IntTy::I8 | IntTy::U16 | IntTy::I16)) =>
+            {
+                let narrow = matches!(scalar, Class::Int(IntTy::U8 | IntTy::I8));
+                self.operand_of(scalar, a)?;
+                self.code.i32_const(if narrow { 255 } else { 65535 });
+                self.code.op(op::I32_AND);
+                self.code.i32_const(if narrow { 0x01010101 } else { 0x00010001 });
+                self.code.op(op::I32_MUL);
+                self.shift_amount(scalar, b)?;
+                self.code.op(if matches!(op, BinaryOp::RotateLeft) { op::I32_ROTL } else { op::I32_ROTR });
+                self.normalize(scalar);
+                return Ok(scalar);
+            }
+            // Wasm rotates only 32 and 64 bits; both take the amount modulo the width, as `rotate_right` does.
+            BinaryOp::RotateLeft | BinaryOp::RotateRight
+                if matches!(scalar, Class::Int(IntTy::U32 | IntTy::I32 | IntTy::U64 | IntTy::I64)) =>
+            {
+                self.operand_of(scalar, a)?;
+                self.shift_amount(scalar, b)?;
+                self.code.op(match op {
+                    BinaryOp::RotateLeft => pick(op::I32_ROTL, op::I64_ROTL),
+                    _ => pick(op::I32_ROTR, op::I64_ROTR),
+                });
+                return Ok(scalar);
+            }
+            BinaryOp::Eq => (pick(op::I32_EQ, op::I64_EQ), false, Class::Bool),
+            BinaryOp::Ne => (pick(op::I32_NE, op::I64_NE), false, Class::Bool),
+            BinaryOp::Lt => (
+                pick_signed(op::I32_LT_S, op::I32_LT_U, op::I64_LT_S, op::I64_LT_U),
+                false,
+                Class::Bool,
+            ),
+            BinaryOp::Le => (
+                pick_signed(op::I32_LE_S, op::I32_LE_U, op::I64_LE_S, op::I64_LE_U),
+                false,
+                Class::Bool,
+            ),
+            BinaryOp::Gt => (
+                pick_signed(op::I32_GT_S, op::I32_GT_U, op::I64_GT_S, op::I64_GT_U),
+                false,
+                Class::Bool,
+            ),
+            BinaryOp::Ge => (
+                pick_signed(op::I32_GE_S, op::I32_GE_U, op::I64_GE_S, op::I64_GE_U),
+                false,
+                Class::Bool,
+            ),
+            // Section 8.8 of `SPEC-step-3.md`: Min is `if b < a { b } else { a }`.
+            BinaryOp::Min(Mode::Strict) if is_int => {
+                let lt = pick_signed(op::I32_LT_S, op::I32_LT_U, op::I64_LT_S, op::I64_LT_U);
+                self.operand_of(scalar, b)?;
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.operand_of(scalar, a)?;
+                self.code.op(lt);
+                self.code.op(op::SELECT);
+                return Ok(scalar);
+            }
+            // Section 8.9 of `SPEC-step-3.md`, under rule R21 of `SPEC-step-6.md`: unsigned saturating Add, only on
+            // `U64`, which `Vec::try_reserve` reaches (rule R12). s = a + b; if s < a then all ones.
+            BinaryOp::Add(Mode::Saturating) if matches!(scalar, Class::Int(IntTy::U64)) => {
+                self.code.i64_const(-1);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_ADD);
+                self.code.local_tee(self.t64);
+                self.code.local_get(self.t64);
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I64_LT_U);
+                self.code.op(op::SELECT);
+                return Ok(scalar);
+            }
+            // Section 8.9 of `SPEC-step-3.md`, under rule R21 (task T10 of step 6): unsigned saturating Sub on `U64`.
+            // If a < b then 0.
+            BinaryOp::Sub(Mode::Saturating) if matches!(scalar, Class::Int(IntTy::U64)) => {
+                self.code.i64_const(0);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_SUB);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_LT_U);
+                self.code.op(op::SELECT);
+                return Ok(scalar);
+            }
+            // Task T10 of step 6: unsigned saturating Mul on `U64`, which no earlier document designs. The product
+            // overflows exactly when b != 0 and a > MAX / b; the divisor is b + (b == 0), so that b = 0 divides by 1
+            // and the comparison is false. All ones if it overflows, else a * b.
+            BinaryOp::Mul(Mode::Saturating) if matches!(scalar, Class::Int(IntTy::U64)) => {
+                self.code.i64_const(-1);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_MUL);
+                self.operand_of(scalar, a)?;
+                self.code.i64_const(-1);
+                self.operand_of(scalar, b)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_EQZ);
+                self.code.op(op::I64_EXTEND_I32_U);
+                self.code.op(op::I64_ADD);
+                self.code.op(op::I64_DIV_U);
+                self.code.op(op::I64_GT_U);
+                self.code.op(op::SELECT);
+                return Ok(scalar);
+            }
+            // Section 6.6 of `BRIEF-step-9.md`: saturating arithmetic on the other types.
+            BinaryOp::Add(Mode::Saturating) | BinaryOp::Sub(Mode::Saturating) | BinaryOp::Mul(Mode::Saturating)
+                if is_int =>
+            {
+                self.saturating(op, scalar, a, b)?;
+                return Ok(scalar);
+            }
+            // Section 8.3 of `SPEC-step-6.md`: Max is `if b > a { b } else { a }`.
+            BinaryOp::Max(Mode::Strict) if is_int => {
+                let gt = pick_signed(op::I32_GT_S, op::I32_GT_U, op::I64_GT_S, op::I64_GT_U);
+                self.operand_of(scalar, b)?;
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.operand_of(scalar, a)?;
+                self.code.op(gt);
+                self.code.op(op::SELECT);
+                return Ok(scalar);
+            }
+            BinaryOp::ThreeWay if is_int => {
+                let gt = pick_signed(op::I32_GT_S, op::I32_GT_U, op::I64_GT_S, op::I64_GT_U);
+                let lt = pick_signed(op::I32_LT_S, op::I32_LT_U, op::I64_LT_S, op::I64_LT_U);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(gt);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(lt);
+                self.code.op(op::I32_SUB);
+                return Ok(Class::Int(IntTy::I8));
+            }
+            _ => return Err(format!("{} on {scalar:?}", op_name(op))),
+        };
+        self.operand_of(scalar, a)?;
+        self.operand_of(scalar, b)?;
+        self.code.op(opcode);
+        if normalizes {
+            self.normalize(scalar);
+        }
+        Ok(result)
+    }
+
+    /// Saturating `Add`, `Sub` or `Mul` on a type other than `U64` (section 6.6 of `BRIEF-step-9.md`). `select` gives
+    /// its first operand when the condition is not 0.
+    fn saturating(&mut self, binary: BinaryOp, scalar: Class, a: Operand, b: Operand) -> Result<(), String> {
+        let Class::Int(it) = scalar else {
+            return Err(format!("{} on {scalar:?}", op_name(binary)));
+        };
+        let width = int_bits(it);
+        let (max, min) = if it.is_signed() {
+            (i64::MAX >> (64 - width), !(i64::MAX >> (64 - width)))
+        } else if width == 64 {
+            (-1, 0)
+        } else {
+            ((1i64 << width) - 1, 0)
+        };
+        let narrow_op = match binary {
+            BinaryOp::Add(_) => op::I32_ADD,
+            BinaryOp::Sub(_) => op::I32_SUB,
+            _ => op::I32_MUL,
+        };
+        let long_op = match binary {
+            BinaryOp::Add(_) => op::I64_ADD,
+            BinaryOp::Sub(_) => op::I64_SUB,
+            _ => op::I64_MUL,
+        };
+        match (it, binary) {
+            // U8, U16 add and mul: the exact result fits an i32.
+            (IntTy::U8 | IntTy::U16, BinaryOp::Add(_) | BinaryOp::Mul(_)) => {
+                self.code.i32_const(max as i32);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(narrow_op);
+                self.code.local_tee(self.t32);
+                self.code.local_get(self.t32);
+                self.code.i32_const(max as i32);
+                self.code.op(op::I32_GT_U);
+                self.code.op(op::SELECT);
+            }
+            (IntTy::U8 | IntTy::U16 | IntTy::U32, BinaryOp::Sub(_)) => {
+                self.code.i32_const(0);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I32_SUB);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I32_LT_U);
+                self.code.op(op::SELECT);
+            }
+            (IntTy::U32, BinaryOp::Add(_)) => {
+                self.code.i32_const(-1);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I32_ADD);
+                self.code.local_tee(self.t32);
+                self.code.local_get(self.t32);
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I32_LT_U);
+                self.code.op(op::SELECT);
+            }
+            (IntTy::U32, _) => {
+                self.code.i32_const(-1);
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I64_EXTEND_I32_U);
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_EXTEND_I32_U);
+                self.code.op(op::I64_MUL);
+                self.code.local_tee(self.t64);
+                self.code.op(op::I32_WRAP_I64);
+                self.code.local_get(self.t64);
+                self.code.i64_const(0xffffffff);
+                self.code.op(op::I64_GT_U);
+                self.code.op(op::SELECT);
+            }
+            // I8, I16: the exact result in an i32, then bounded from above and from below.
+            (IntTy::I8 | IntTy::I16, _) => {
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(narrow_op);
+                self.code.local_set(self.t32);
+                self.code.local_get(self.t32);
+                self.code.i32_const(max as i32);
+                self.code.local_get(self.t32);
+                self.code.i32_const(max as i32);
+                self.code.op(op::I32_LT_S);
+                self.code.op(op::SELECT);
+                self.code.local_tee(self.t32);
+                self.code.i32_const(min as i32);
+                self.code.local_get(self.t32);
+                self.code.i32_const(min as i32);
+                self.code.op(op::I32_GT_S);
+                self.code.op(op::SELECT);
+            }
+            // I32: the same in an i64.
+            (IntTy::I32, _) => {
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I64_EXTEND_I32_S);
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_EXTEND_I32_S);
+                self.code.op(long_op);
+                self.code.local_set(self.t64);
+                self.code.local_get(self.t64);
+                self.code.i64_const(max);
+                self.code.local_get(self.t64);
+                self.code.i64_const(max);
+                self.code.op(op::I64_LT_S);
+                self.code.op(op::SELECT);
+                self.code.local_tee(self.t64);
+                self.code.i64_const(min);
+                self.code.local_get(self.t64);
+                self.code.i64_const(min);
+                self.code.op(op::I64_GT_S);
+                self.code.op(op::SELECT);
+                self.code.op(op::I32_WRAP_I64);
+            }
+            // I64 add and sub: the bound has the sign of a, and the result overflowed when its sign differs from
+            // both operands' (add) or from a's and b's differs from a's (sub).
+            (IntTy::I64, BinaryOp::Add(_) | BinaryOp::Sub(_)) => {
+                self.operand_of(scalar, a)?;
+                self.code.i64_const(63);
+                self.code.op(op::I64_SHR_S);
+                self.code.i64_const(i64::MAX);
+                self.code.op(op::I64_XOR);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(long_op);
+                self.code.local_tee(self.t64);
+                if matches!(binary, BinaryOp::Add(_)) {
+                    self.operand_of(scalar, a)?;
+                    self.code.local_get(self.t64);
+                    self.code.op(op::I64_XOR);
+                    self.operand_of(scalar, b)?;
+                    self.code.local_get(self.t64);
+                    self.code.op(op::I64_XOR);
+                } else {
+                    self.operand_of(scalar, a)?;
+                    self.operand_of(scalar, b)?;
+                    self.code.op(op::I64_XOR);
+                    self.operand_of(scalar, a)?;
+                    self.code.local_get(self.t64);
+                    self.code.op(op::I64_XOR);
+                }
+                self.code.op(op::I64_AND);
+                self.code.i64_const(0);
+                self.code.op(op::I64_LT_S);
+                self.code.op(op::SELECT);
+            }
+            // I64 mul: the bound has the sign of the product, and it overflows when the high half of the signed
+            // product isn't the sign of the low half.
+            (IntTy::I64, _) => {
+                let (x1, _) = self.high(scalar, a, b)?;
+                self.signed_high(scalar, a, b)?;
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_XOR);
+                self.code.i64_const(63);
+                self.code.op(op::I64_SHR_S);
+                self.code.i64_const(i64::MAX);
+                self.code.op(op::I64_XOR);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_MUL);
+                self.code.local_get(x1);
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_MUL);
+                self.code.i64_const(63);
+                self.code.op(op::I64_SHR_S);
+                self.code.op(op::I64_NE);
+                self.code.op(op::SELECT);
+            }
+            _ => return Err(format!("{} on {scalar:?}", op_name(binary))),
+        }
+        Ok(())
+    }
+
+    /// Pushes the operand of a sequence, or if there is none, the scratch local of the operand's width.
+    fn source(&mut self, scalar: Class, source: Option<Operand>) -> Result<(), String> {
+        match source {
+            Some(a) => self.operand_of(scalar, a),
+            None => {
+                self.code.local_get(self.scratch(scalar));
+                Ok(())
+            }
+        }
+    }
+
+    /// Swaps the bytes of a 32-bit operand, or of `t32` (section 6.8 of `BRIEF-step-9.md`): the bytes rotated left by
+    /// 8 that land in the odd places, and those rotated right by 8 in the even ones.
+    fn swap32(&mut self, scalar: Class, source: Option<Operand>) -> Result<(), String> {
+        self.source(scalar, source)?;
+        self.code.i32_const(8);
+        self.code.op(op::I32_ROTL);
+        self.code.i32_const(0x00ff00ff);
+        self.code.op(op::I32_AND);
+        self.source(scalar, source)?;
+        self.code.i32_const(8);
+        self.code.op(op::I32_ROTR);
+        self.code.i32_const(0xff00ff00u32 as i32);
+        self.code.op(op::I32_AND);
+        self.code.op(op::I32_OR);
+        Ok(())
+    }
+
+    /// `SWAP64` of section 6.8: swaps the bytes of a 64-bit operand, or of `t64`, by bytes, then pairs of bytes, then
+    /// halves. Uses `t64`.
+    fn swap64(&mut self, scalar: Class, source: Option<Operand>) -> Result<(), String> {
+        let bytes = 0x00ff00ff00ff00ffi64;
+        let pairs = 0x0000ffff0000ffffi64;
+        self.source(scalar, source)?;
+        self.code.i64_const(8);
+        self.code.op(op::I64_SHR_U);
+        self.code.i64_const(bytes);
+        self.code.op(op::I64_AND);
+        self.source(scalar, source)?;
+        self.code.i64_const(bytes);
+        self.code.op(op::I64_AND);
+        self.code.i64_const(8);
+        self.code.op(op::I64_SHL);
+        self.code.op(op::I64_OR);
+        self.code.local_set(self.t64);
+        self.code.local_get(self.t64);
+        self.code.i64_const(16);
+        self.code.op(op::I64_SHR_U);
+        self.code.i64_const(pairs);
+        self.code.op(op::I64_AND);
+        self.code.local_get(self.t64);
+        self.code.i64_const(pairs);
+        self.code.op(op::I64_AND);
+        self.code.i64_const(16);
+        self.code.op(op::I64_SHL);
+        self.code.op(op::I64_OR);
+        self.code.i64_const(32);
+        self.code.op(op::I64_ROTL);
+        Ok(())
+    }
+
+    /// The three rounds of `ReverseBits` (section 6.8): they swap neighbouring groups of 1, 2 and 4 bits, the first
+    /// of the operand and the others of the scratch local of its width, and leave the result there.
+    fn reverse_rounds(&mut self, scalar: Class, a: Operand) -> Result<(), String> {
+        let wide = scalar.is_wide();
+        let shifts = [1i64, 2, 4];
+        let masks = [0x5555555555555555i64, 0x3333333333333333, 0x0f0f0f0f0f0f0f0f];
+        let mut round = 0;
+        while round < 3 {
+            let source = if round == 0 { Some(a) } else { None };
+            let (shift, mask) = (shifts[round], masks[round]);
+            self.source(scalar, source)?;
+            if wide {
+                self.code.i64_const(shift);
+                self.code.op(op::I64_SHR_U);
+                self.code.i64_const(mask);
+                self.code.op(op::I64_AND);
+            } else {
+                self.code.i32_const(shift as i32);
+                self.code.op(op::I32_SHR_U);
+                self.code.i32_const(mask as i32);
+                self.code.op(op::I32_AND);
+            }
+            self.source(scalar, source)?;
+            if wide {
+                self.code.i64_const(mask);
+                self.code.op(op::I64_AND);
+                self.code.i64_const(shift);
+                self.code.op(op::I64_SHL);
+                self.code.op(op::I64_OR);
+            } else {
+                self.code.i32_const(mask as i32);
+                self.code.op(op::I32_AND);
+                self.code.i32_const(shift as i32);
+                self.code.op(op::I32_SHL);
+                self.code.op(op::I32_OR);
+            }
+            self.code.local_set(self.scratch(scalar));
+            round += 1;
+        }
+        Ok(())
+    }
+
+    /// Pushes a shift's amount at the Wasm type of the shifted value, reduced to its width.
+    fn shift_amount(&mut self, scalar: Class, amount: Operand) -> Result<(), String> {
+        let found = self.operand(amount)?;
+        if !matches!(found, Class::Int(_)) {
+            return Err(format!("a shift by a {found:?}"));
+        }
+        match (found.is_wide(), scalar.is_wide()) {
+            (false, true) => self.code.op(op::I64_EXTEND_I32_U),
+            (true, false) => self.code.op(op::I32_WRAP_I64),
+            _ => {}
+        }
+        match scalar {
+            Class::Int(IntTy::U8 | IntTy::I8) => {
+                self.code.i32_const(7);
+                self.code.op(op::I32_AND);
+            }
+            Class::Int(IntTy::U16 | IntTy::I16) => {
+                self.code.i32_const(15);
+                self.code.op(op::I32_AND);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn cast(&mut self, from: Ty, to: Ty, a: Operand) -> Result<Class, String> {
+        let (source, target) = (self.class(from)?, self.class(to)?);
+        if !matches!(source, Class::Bool | Class::Int(_)) || !matches!(target, Class::Int(_)) {
+            return Err(format!("a cast from {source:?} to {target:?}"));
+        }
+        self.operand_of(source, a)?;
+        match (source.is_wide(), target.is_wide()) {
+            (false, false) => self.normalize(target),
+            (false, true) if source.is_signed() => self.code.op(op::I64_EXTEND_I32_S),
+            (false, true) => self.code.op(op::I64_EXTEND_I32_U),
+            (true, false) => {
+                self.code.op(op::I32_WRAP_I64);
+                self.normalize(target);
+            }
+            (true, true) => {}
+        }
+        Ok(target)
+    }
+
+    // ---- Frames and addresses (section 8.4)
+
+    fn prologue(&mut self) -> Result<(), String> {
+        if self.frame_size == 0 {
+            return Ok(());
+        }
+        let limit = self
+            .frame_size
+            .checked_add(STACK_LIMIT)
+            .ok_or_else(|| String::from("a frame above the stack's size"))?;
+        self.code.global_get(0);
+        self.code.i64_const(as_i64(limit)?);
+        self.code.op(op::I64_LT_U);
+        // Plain opcodes, which don't count as blocks for `Exit`.
+        self.code.begin(op::IF);
+        self.code.op(op::UNREACHABLE);
+        self.code.op(op::END);
+        self.code.global_get(0);
+        self.code.i64_const(as_i64(self.frame_size)?);
+        self.code.op(op::I64_SUB);
+        self.code.local_tee(self.fp);
+        self.code.global_set(0);
+        Ok(())
+    }
+
+    fn epilogue(&mut self) -> Result<(), String> {
+        if self.frame_size == 0 {
+            return Ok(());
+        }
+        self.code.local_get(self.fp);
+        self.code.i64_const(as_i64(self.frame_size)?);
+        self.code.op(op::I64_ADD);
+        self.code.global_set(0);
+        Ok(())
+    }
+
+    /// Pushes the address of the frame slot at this offset.
+    fn slot_address(&mut self, offset: u64) -> Result<(), String> {
+        self.code.local_get(self.fp);
+        self.add_offset(offset)
+    }
+
+    /// Adds a constant to the address on the stack.
+    fn add_offset(&mut self, offset: u64) -> Result<(), String> {
+        if offset != 0 {
+            self.code.i64_const(as_i64(offset)?);
+            self.code.op(op::I64_ADD);
+        }
+        Ok(())
+    }
+
+    /// The layout of a local of class `Memory`.
+    fn memory_local(&self, local: u32) -> Result<Aggregate, String> {
+        match self.local(local)?.0 {
+            Class::Memory(aggregate) => Ok(aggregate),
+            other => Err(format!("the local _{local} of {other:?} where an aggregate is expected")),
+        }
+    }
+
+    /// Pushes the address of an aggregate local's slot.
+    fn local_address(&mut self, local: u32) -> Result<Aggregate, String> {
+        let aggregate = self.memory_local(local)?;
+        let Some(slot) = self.slots.get(local as usize).copied().flatten() else {
+            return Err(format!("internal error: the local _{local} has no slot"));
+        };
+        self.slot_address(slot)?;
+        Ok(aggregate)
+    }
+
+    /// With a target and a source address on the stack, copies `size` bytes, or drops both if there are none.
+    fn finish_copy(&mut self, size: u64) -> Result<(), String> {
+        if size == 0 {
+            self.code.op(op::DROP);
+            self.code.op(op::DROP);
+        } else {
+            self.code.i64_const(as_i64(size)?);
+            self.code.memory_copy();
+        }
+        Ok(())
+    }
+
+    // ---- Places, loads and stores (section 8.6)
+
+    /// Pushes the address of a place, and gives its type.
+    fn place(&mut self, place: Place<'_>) -> Result<Concrete, String> {
+        let Place { pointer, ty, projections } = place;
+        let class = self.operand(pointer)?;
+        if class != Class::Pointer {
+            return Err(format!("a place behind a {class:?}"));
+        }
+        let mut current = types::resolve(self.table, &self.environment, ty)?;
+        for projection in projections {
+            match projection {
+                Projection::Field(variant, index) => {
+                    let Class::Memory(aggregate) = types::class_of(self.table, current)? else {
+                        return Err(String::from("a Field of a type that isn't an aggregate"));
+                    };
+                    let (offset, field) = types::field(self.table, aggregate, variant, index as u64)?;
+                    self.add_offset(offset)?;
+                    current = field;
+                }
+                Projection::Element(index) => {
+                    let Some((element, _)) = types::array(self.table, current) else {
+                        return Err(String::from("an Element of a type that isn't an array"));
+                    };
+                    let (size, _) = frame::size_and_align(types::class_of(self.table, element)?);
+                    self.index(index, size)?;
+                    current = element;
+                }
+                Projection::Further(index) => {
+                    let (size, _) = frame::size_and_align(types::class_of(self.table, current)?);
+                    self.index(index, size)?;
+                }
+                Projection::Unaligned => {}
+            }
+        }
+        Ok(current)
+    }
+
+    /// Adds `index * size` to the address on the stack. The arithmetic wraps, as in the interpreter.
+    fn index(&mut self, index: Operand, size: u64) -> Result<(), String> {
+        let class = self.operand(index)?;
+        if !matches!(class, Class::Int(_)) || !class.is_wide() {
+            return Err(format!("an index of {class:?}"));
+        }
+        if size != 1 {
+            self.code.i64_const(as_i64(size)?);
+            self.code.op(op::I64_MUL);
+        }
+        self.code.op(op::I64_ADD);
+        Ok(())
+    }
+
+    /// Replaces the address on the stack by the value there.
+    fn load(&mut self, class: Class) -> Result<(), String> {
+        let opcode = match class {
+            Class::Unit | Class::Never => {
+                self.code.op(op::DROP);
+                return Ok(());
+            }
+            Class::Bool | Class::Int(IntTy::U8) => op::I32_LOAD8_U,
+            Class::Int(IntTy::I8) => op::I32_LOAD8_S,
+            Class::Int(IntTy::U16) => op::I32_LOAD16_U,
+            Class::Int(IntTy::I16) => op::I32_LOAD16_S,
+            Class::Int(IntTy::U32 | IntTy::I32) => op::I32_LOAD,
+            Class::Int(IntTy::U64 | IntTy::I64) | Class::Pointer => op::I64_LOAD,
+            other => return Err(format!("a load of {other:?}")),
+        };
+        self.code.memory(opcode);
+        Ok(())
+    }
+
+    /// Stores the value on the stack at the address below it. A unit has no value, so only the address is there.
+    fn store_value(&mut self, class: Class) -> Result<(), String> {
+        let opcode = match class {
+            Class::Unit | Class::Never => {
+                self.code.op(op::DROP);
+                return Ok(());
+            }
+            Class::Bool | Class::Int(IntTy::U8 | IntTy::I8) => op::I32_STORE8,
+            Class::Int(IntTy::U16 | IntTy::I16) => op::I32_STORE16,
+            Class::Int(IntTy::U32 | IntTy::I32) => op::I32_STORE,
+            Class::Int(IntTy::U64 | IntTy::I64) | Class::Pointer => op::I64_STORE,
+            other => return Err(format!("a store of {other:?}")),
+        };
+        self.code.memory(opcode);
+        Ok(())
+    }
+
+    /// With an address on the stack, writes an operand of this class there.
+    fn write_operand(&mut self, class: Class, operand: Operand) -> Result<(), String> {
+        let found = self.operand_type(operand)?;
+        match class {
+            Class::Memory(aggregate) => {
+                let Operand::Copy(source) = operand else {
+                    return Err(String::from("a constant of an aggregate type"));
+                };
+                let from = self.local_address(source)?;
+                if from.size != aggregate.size {
+                    return Err(format!("a copy of {} bytes into {}", from.size, aggregate.size));
+                }
+                self.finish_copy(aggregate.size)
+            }
+            _ => {
+                if found != class {
+                    return Err(format!("a store of a {found:?} into a {class:?}"));
+                }
+                self.operand(operand)?;
+                self.store_value(class)
+            }
+        }
+    }
+
+    /// Makes the refusals of `write_operand` for this class and operand, and emits no code.
+    fn check_operand(&mut self, class: Class, operand: Operand) -> Result<(), String> {
+        let found = self.operand_type(operand)?;
+        match class {
+            Class::Memory(aggregate) => {
+                let Operand::Copy(source) = operand else {
+                    return Err(String::from("a constant of an aggregate type"));
+                };
+                let from = self.memory_local(source)?;
+                if self.slots.get(source as usize).copied().flatten().is_none() {
+                    return Err(format!("internal error: the local _{source} has no slot"));
+                }
+                if from.size != aggregate.size {
+                    return Err(format!("a copy of {} bytes into {}", from.size, aggregate.size));
+                }
+                Ok(())
+            }
+            _ => {
+                if found != class {
+                    return Err(format!("a store of a {found:?} into a {class:?}"));
+                }
+                match operand {
+                    Operand::Copy(local) => {
+                        if let Class::Memory(_) = self.local(local)?.0 {
+                            return Err(String::from("an aggregate operand"));
+                        }
+                        Ok(())
+                    }
+                    Operand::Constant(..) => match class {
+                        Class::Never => Err(String::from("a constant of an empty type")),
+                        Class::Memory(_) => Err(String::from("a constant of an aggregate type")),
+                        _ => Ok(()),
+                    },
+                    Operand::WideConstant(..) => Err(String::from("WideConstant")),
+                }
+            }
+        }
+    }
+
+    fn store(&mut self, place: Place<'_>, operand: Operand) -> Result<(), String> {
+        let ty = self.place(place)?;
+        let class = types::class_of(self.table, ty)?;
+        self.write_operand(class, operand)
+    }
+
+    // ---- Aggregates (sections 8.7 to 8.9)
+
+    /// Pushes the address of an aggregate operand, and gives where a field is in it.
+    fn field_of_operand(&mut self, operand: Operand, variant: u32, index: u32) -> Result<(u64, Concrete), String> {
+        let Operand::Copy(local) = operand else {
+            return Err(String::from("an Extract from a constant"));
+        };
+        let aggregate = self.local_address(local)?;
+        types::field(self.table, aggregate, variant, index as u64)
+    }
+
+    /// Lowers an assignment to a local of class `Memory`: the rvalue writes into the local's slot.
+    fn assign_memory(&mut self, target: u32, aggregate: Aggregate, rvalue: Rvalue<'_>) -> Result<(), String> {
+        match rvalue {
+            Rvalue::Operand(Operand::Copy(source)) => {
+                let from = self.memory_local(source)?;
+                if from.size != aggregate.size {
+                    return Err(format!("a copy of {} bytes into {}", from.size, aggregate.size));
+                }
+                if source != target && aggregate.size != 0 {
+                    self.local_address(target)?;
+                    self.local_address(source)?;
+                    self.finish_copy(aggregate.size)?;
+                }
+                Ok(())
+            }
+            Rvalue::Operand(_) => Err(String::from("a constant of an aggregate type")),
+            Rvalue::Construct(ty, variant, operands) => {
+                let Class::Memory(built) = self.class(ty)? else {
+                    return Err(String::from("a Construct of a type that isn't an aggregate"));
+                };
+                if built.size != aggregate.size {
+                    return Err(format!("a Construct of {} bytes into {}", built.size, aggregate.size));
+                }
+                let mut index = 0u64;
+                for operand in operands {
+                    let (offset, field) = types::field(self.table, built, variant, index)?;
+                    let class = types::class_of(self.table, field)?;
+                    self.local_address(target)?;
+                    self.add_offset(offset)?;
+                    self.write_operand(class, operand)?;
+                    index += 1;
+                }
+                let count = types::field_count(self.table, built, variant)?;
+                if index != count {
+                    return Err(format!("a Construct of {index} fields where the variant has {count}"));
+                }
+                self.write_tag(target, built, variant)
+            }
+            Rvalue::Extract(operand, variant, index) => {
+                self.local_address(target)?;
+                let (offset, field) = self.field_of_operand(operand, variant, index)?;
+                self.add_offset(offset)?;
+                let Class::Memory(found) = types::class_of(self.table, field)? else {
+                    return Err(String::from("an Extract of a value into an aggregate"));
+                };
+                if found.size != aggregate.size {
+                    return Err(format!("an Extract of {} bytes into {}", found.size, aggregate.size));
+                }
+                self.finish_copy(aggregate.size)
+            }
+            Rvalue::Load(place) => {
+                self.local_address(target)?;
+                let ty = self.place(place)?;
+                let Class::Memory(found) = types::class_of(self.table, ty)? else {
+                    return Err(String::from("a Load of a value into an aggregate"));
+                };
+                if found.size != aggregate.size {
+                    return Err(format!("a Load of {} bytes into {}", found.size, aggregate.size));
+                }
+                self.finish_copy(aggregate.size)
+            }
+            Rvalue::Intrinsic(Intrinsic::Repeat(ty), operands) => self.repeat(target, aggregate, ty, operands),
+            Rvalue::Intrinsic(Intrinsic::Wide(wide, pair), operands) => {
+                self.wide(target, aggregate, wide, pair, operands)
+            }
+            Rvalue::Intrinsic(intrinsic, _) => Err(format!("the intrinsic {intrinsic:?} into an aggregate")),
+            other => Err(format!("{} into an aggregate", rvalue_name(&other))),
+        }
+    }
+
+    /// An intrinsic with two results, which writes a pair into an aggregate local (section 6.1 of `BRIEF-step-9.md`).
+    /// The first operand gives the integer type; the pair's fields are its result and a flag, or the low and the high
+    /// half. Forms that no program reaches keep the refusal they had.
+    fn wide(&mut self, target: u32, aggregate: Aggregate, wide: WideOp, pair: Ty, operands: List<'_, Operand>) -> Result<(), String> {
+        let refused = format!("the intrinsic {:?} into an aggregate", Intrinsic::Wide(wide, pair));
+        let mut list = Vec::new();
+        for operand in operands {
+            list.push(operand);
+        }
+        let Some(&first) = list.first() else {
+            return Err(refused);
+        };
+        let scalar = self.operand_type(first)?;
+        let Class::Int(it) = scalar else {
+            return Err(refused);
+        };
+        // Section 3 of the brief: what a program reaches. The carry of `OverflowingAdd` and `OverflowingSub` is a
+        // third operand, a `Bool`; `WideningMul` has two addends.
+        let supported = match wide {
+            WideOp::OverflowingMul => list.len() == 2,
+            WideOp::OverflowingAdd | WideOp::OverflowingSub => list.len() == 3 && it == IntTy::U64,
+            WideOp::WideningMul => list.len() == 4 && !it.is_signed(),
+            WideOp::WideningCarrylessMul => false,
+        };
+        if !supported {
+            return Err(refused);
+        }
+        let mut index = 1;
+        while index < list.len() {
+            let found = self.operand_type(list[index])?;
+            let expected = if index == 2 && list.len() == 3 { Class::Bool } else { scalar };
+            if found != expected {
+                return Err(format!("an operand of {found:?} in a Wide of {scalar:?}"));
+            }
+            index += 1;
+        }
+        // The pair: two fields of variant 0, of the target's size.
+        let Class::Memory(built) = self.class(pair)? else {
+            return Err(String::from("a Wide into a type that isn't an aggregate"));
+        };
+        if built.size != aggregate.size || types::field_count(self.table, built, 0)? != 2 {
+            return Err(String::from("a Wide into an aggregate that isn't a pair of the target's size"));
+        }
+        let (offset_0, field_0) = types::field(self.table, built, 0, 0)?;
+        let (offset_1, field_1) = types::field(self.table, built, 0, 1)?;
+        let (class_0, class_1) = (types::class_of(self.table, field_0)?, types::class_of(self.table, field_1)?);
+        // For `WideningMul` field 0 is the unsigned type of `T`'s width, which is `T`: no signed type comes in.
+        let flag = if matches!(wide, WideOp::WideningMul) { scalar } else { Class::Bool };
+        if class_0 != scalar || class_1 != flag {
+            return Err(format!("a Wide into a pair of {class_0:?} and {class_1:?}"));
+        }
+        let (a, b) = (list[0], list[1]);
+        match wide {
+            WideOp::OverflowingAdd | WideOp::OverflowingSub => {
+                self.carrying(target, wide, scalar, (offset_0, offset_1), a, b, list[2])?;
+                return self.write_tag(target, built, 0);
+            }
+            WideOp::WideningMul => {
+                self.widening_mul(target, scalar, (offset_0, offset_1), &list)?;
+                return self.write_tag(target, built, 0);
+            }
+            _ => {}
+        }
+        match int_bits(it) {
+            // Section 6.2: the exact product fits a wider Wasm type, and the flag says whether it differs from the
+            // wrapped value.
+            8 | 16 => {
+                self.field_address(target, offset_0)?;
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I32_MUL);
+                self.code.local_tee(self.t32);
+                self.normalize(scalar);
+                self.store_value(scalar)?;
+                self.field_address(target, offset_1)?;
+                self.code.local_get(self.t32);
+                if it.is_signed() {
+                    self.code.local_get(self.t32);
+                    self.normalize(scalar);
+                    self.code.op(op::I32_NE);
+                } else {
+                    self.code.i32_const(if int_bits(it) == 8 { 255 } else { 65535 });
+                    self.code.op(op::I32_GT_U);
+                }
+                self.store_value(Class::Bool)?;
+            }
+            32 => {
+                let extend = if it.is_signed() { op::I64_EXTEND_I32_S } else { op::I64_EXTEND_I32_U };
+                self.field_address(target, offset_0)?;
+                self.operand_of(scalar, a)?;
+                self.code.op(extend);
+                self.operand_of(scalar, b)?;
+                self.code.op(extend);
+                self.code.op(op::I64_MUL);
+                self.code.local_tee(self.t64);
+                self.code.op(op::I32_WRAP_I64);
+                self.store_value(scalar)?;
+                self.field_address(target, offset_1)?;
+                self.code.local_get(self.t64);
+                if it.is_signed() {
+                    self.code.local_get(self.t64);
+                    self.code.op(op::I32_WRAP_I64);
+                    self.code.op(op::I64_EXTEND_I32_S);
+                    self.code.op(op::I64_NE);
+                } else {
+                    self.code.i64_const(0xffffffff);
+                    self.code.op(op::I64_GT_U);
+                }
+                self.store_value(Class::Bool)?;
+            }
+            // Section 6.3: the product overflows when its high half isn't the sign of the low half (0 if unsigned).
+            _ => {
+                let (x1, _) = self.high(scalar, a, b)?;
+                if it.is_signed() {
+                    self.signed_high(scalar, a, b)?;
+                }
+                self.field_address(target, offset_0)?;
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_MUL);
+                self.store_value(scalar)?;
+                self.field_address(target, offset_1)?;
+                self.code.local_get(x1);
+                if it.is_signed() {
+                    self.operand_of(scalar, a)?;
+                    self.operand_of(scalar, b)?;
+                    self.code.op(op::I64_MUL);
+                    self.code.i64_const(63);
+                    self.code.op(op::I64_SHR_S);
+                } else {
+                    self.code.i64_const(0);
+                }
+                self.code.op(op::I64_NE);
+                self.store_value(Class::Bool)?;
+            }
+        }
+        self.write_tag(target, built, 0)
+    }
+
+    /// `OverflowingAdd` and `OverflowingSub` with a carry, on `U64` (section 6.4 of the brief): `a + b + c` or
+    /// `a - b - c`, and whether it doesn't fit. Uses `X1` and `t64`.
+    fn carrying(&mut self, target: u32, wide: WideOp, scalar: Class, offsets: (u64, u64), a: Operand, b: Operand, c: Operand) -> Result<(), String> {
+        let (x1, _) = self.high_locals();
+        let add = matches!(wide, WideOp::OverflowingAdd);
+        let opcode = if add { op::I64_ADD } else { op::I64_SUB };
+        self.operand_of(scalar, a)?;
+        self.operand_of(scalar, b)?;
+        self.code.op(opcode);
+        self.code.local_tee(x1);
+        self.operand_of(Class::Bool, c)?;
+        self.code.op(op::I64_EXTEND_I32_U);
+        self.code.op(opcode);
+        self.code.local_set(self.t64);
+        self.field_address(target, offsets.0)?;
+        self.code.local_get(self.t64);
+        self.store_value(scalar)?;
+        self.field_address(target, offsets.1)?;
+        if add {
+            self.code.local_get(x1);
+            self.operand_of(scalar, a)?;
+            self.code.op(op::I64_LT_U);
+            self.code.local_get(self.t64);
+            self.code.local_get(x1);
+            self.code.op(op::I64_LT_U);
+        } else {
+            self.operand_of(scalar, a)?;
+            self.operand_of(scalar, b)?;
+            self.code.op(op::I64_LT_U);
+            self.code.local_get(x1);
+            self.operand_of(Class::Bool, c)?;
+            self.code.op(op::I64_EXTEND_I32_U);
+            self.code.op(op::I64_LT_U);
+        }
+        self.code.op(op::I32_OR);
+        self.store_value(Class::Bool)
+    }
+
+    /// `WideningMul` with two addends, unsigned (section 6.5 of the brief): `a * b + c + d` in two halves, the low one
+    /// first. The sum always fits twice the width.
+    fn widening_mul(&mut self, target: u32, scalar: Class, offsets: (u64, u64), list: &[Operand]) -> Result<(), String> {
+        let Class::Int(it) = scalar else {
+            return Err(format!("internal error: WideningMul on {scalar:?}"));
+        };
+        let width = int_bits(it);
+        let (a, b) = (list[0], list[1]);
+        match width {
+            8 | 16 => {
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I32_MUL);
+                for &addend in &list[2..] {
+                    self.operand_of(scalar, addend)?;
+                    self.code.op(op::I32_ADD);
+                }
+                self.code.local_set(self.t32);
+                self.field_address(target, offsets.0)?;
+                self.code.local_get(self.t32);
+                self.code.i32_const(if width == 8 { 255 } else { 65535 });
+                self.code.op(op::I32_AND);
+                self.store_value(scalar)?;
+                self.field_address(target, offsets.1)?;
+                self.code.local_get(self.t32);
+                self.code.i32_const(width as i32);
+                self.code.op(op::I32_SHR_U);
+                self.store_value(scalar)
+            }
+            32 => {
+                self.operand_of(scalar, a)?;
+                self.code.op(op::I64_EXTEND_I32_U);
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_EXTEND_I32_U);
+                self.code.op(op::I64_MUL);
+                for &addend in &list[2..] {
+                    self.operand_of(scalar, addend)?;
+                    self.code.op(op::I64_EXTEND_I32_U);
+                    self.code.op(op::I64_ADD);
+                }
+                self.code.local_set(self.t64);
+                self.field_address(target, offsets.0)?;
+                self.code.local_get(self.t64);
+                self.code.op(op::I32_WRAP_I64);
+                self.store_value(scalar)?;
+                self.field_address(target, offsets.1)?;
+                self.code.local_get(self.t64);
+                self.code.i64_const(32);
+                self.code.op(op::I64_SHR_U);
+                self.code.op(op::I32_WRAP_I64);
+                self.store_value(scalar)
+            }
+            // The high half in X1 and the low one in X2; each addend carries into X1 when the low half wraps.
+            _ => {
+                let (x1, x2) = self.high(scalar, a, b)?;
+                self.operand_of(scalar, a)?;
+                self.operand_of(scalar, b)?;
+                self.code.op(op::I64_MUL);
+                self.code.local_set(x2);
+                for &addend in &list[2..] {
+                    self.code.local_get(x1);
+                    self.code.local_get(x2);
+                    self.operand_of(scalar, addend)?;
+                    self.code.op(op::I64_ADD);
+                    self.code.local_tee(self.t64);
+                    self.code.local_get(x2);
+                    self.code.op(op::I64_LT_U);
+                    self.code.op(op::I64_EXTEND_I32_U);
+                    self.code.op(op::I64_ADD);
+                    self.code.local_set(x1);
+                    self.code.local_get(self.t64);
+                    self.code.local_set(x2);
+                }
+                self.field_address(target, offsets.0)?;
+                self.code.local_get(x2);
+                self.store_value(scalar)?;
+                self.field_address(target, offsets.1)?;
+                self.code.local_get(x1);
+                self.store_value(scalar)
+            }
+        }
+    }
+
+    /// Pushes the address of a field of an aggregate local.
+    fn field_address(&mut self, local: u32, offset: u64) -> Result<(), String> {
+        self.local_address(local)?;
+        self.add_offset(offset)
+    }
+
+    /// The two `i64` locals of a 64-bit product's high half, `X1` and `X2` of section 6.3 of `BRIEF-step-9.md`. They
+    /// come after all the locals that the function has by then, and are added on first use.
+    fn high_locals(&mut self) -> (u32, u32) {
+        if let Some(locals) = self.high_locals {
+            return locals;
+        }
+        let locals = (self.spare, self.spare + 1);
+        self.spare += 2;
+        self.extra.push(ValType::I64);
+        self.extra.push(ValType::I64);
+        self.high_locals = Some(locals);
+        locals
+    }
+
+    /// `HIGH(a, b)` of section 6.3: leaves the high half of the unsigned 128-bit product in `X1`, from four products
+    /// of 32-bit halves. Uses `t64` and `X2`. Gives `(X1, X2)`.
+    fn high(&mut self, scalar: Class, a: Operand, b: Operand) -> Result<(u32, u32), String> {
+        let (x1, x2) = self.high_locals();
+        let low = 0xffffffffi64;
+        // The two cross products.
+        self.operand_of(scalar, a)?;
+        self.code.i64_const(low);
+        self.code.op(op::I64_AND);
+        self.operand_of(scalar, b)?;
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.code.op(op::I64_MUL);
+        self.code.local_set(x1);
+        self.operand_of(scalar, a)?;
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.operand_of(scalar, b)?;
+        self.code.i64_const(low);
+        self.code.op(op::I64_AND);
+        self.code.op(op::I64_MUL);
+        self.code.local_set(x2);
+        // The carry out of the low half.
+        self.operand_of(scalar, a)?;
+        self.code.i64_const(low);
+        self.code.op(op::I64_AND);
+        self.operand_of(scalar, b)?;
+        self.code.i64_const(low);
+        self.code.op(op::I64_AND);
+        self.code.op(op::I64_MUL);
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.code.local_get(x1);
+        self.code.i64_const(low);
+        self.code.op(op::I64_AND);
+        self.code.op(op::I64_ADD);
+        self.code.local_get(x2);
+        self.code.i64_const(low);
+        self.code.op(op::I64_AND);
+        self.code.op(op::I64_ADD);
+        self.code.local_set(self.t64);
+        // The high product, the high halves of the cross products, and the carry.
+        self.operand_of(scalar, a)?;
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.operand_of(scalar, b)?;
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.code.op(op::I64_MUL);
+        self.code.local_get(x1);
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.code.op(op::I64_ADD);
+        self.code.local_get(x2);
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.code.op(op::I64_ADD);
+        self.code.local_get(self.t64);
+        self.code.i64_const(32);
+        self.code.op(op::I64_SHR_U);
+        self.code.op(op::I64_ADD);
+        self.code.local_set(x1);
+        Ok((x1, x2))
+    }
+
+    /// `SIGNED(a, b)` of section 6.3: turns `X1` into the high half of the signed product, by taking away `b` if `a`
+    /// is negative and `a` if `b` is.
+    fn signed_high(&mut self, scalar: Class, a: Operand, b: Operand) -> Result<(), String> {
+        let (x1, _) = self.high_locals();
+        self.code.local_get(x1);
+        self.operand_of(scalar, a)?;
+        self.code.i64_const(63);
+        self.code.op(op::I64_SHR_S);
+        self.operand_of(scalar, b)?;
+        self.code.op(op::I64_AND);
+        self.code.op(op::I64_SUB);
+        self.operand_of(scalar, b)?;
+        self.code.i64_const(63);
+        self.code.op(op::I64_SHR_S);
+        self.operand_of(scalar, a)?;
+        self.code.op(op::I64_AND);
+        self.code.op(op::I64_SUB);
+        self.code.local_set(x1);
+        Ok(())
+    }
+
+    /// Writes the tag of a variant into an aggregate local, after its fields.
+    fn write_tag(&mut self, target: u32, aggregate: Aggregate, variant: u32) -> Result<(), String> {
+        let tags = types::tags(self.table, aggregate)?;
+        let Some(&(_, number)) = tags.numbers.iter().find(|pair| pair.0 == variant) else {
+            return Ok(());
+        };
+        let opcode = match tags.size {
+            1 => op::I64_STORE8,
+            2 => op::I64_STORE16,
+            4 => op::I64_STORE32,
+            8 => op::I64_STORE,
+            other => return Err(format!("a tag of {other} bytes")),
+        };
+        self.local_address(target)?;
+        self.add_offset(tags.offset)?;
+        self.code.i64_const(number as i64);
+        self.code.memory(opcode);
+        Ok(())
+    }
+
+    /// Replaces the address of an aggregate on the stack by the number of its variant, an `i32`.
+    fn variant(&mut self, aggregate: Aggregate) -> Result<(), String> {
+        let tags = types::tags(self.table, aggregate)?;
+        let Some(&(first, _)) = tags.numbers.first() else {
+            self.code.op(op::DROP);
+            let Some(untagged) = tags.untagged else {
+                return Err(String::from("a type without a tag or an untagged variant"));
+            };
+            self.code.i32_const(untagged as i32);
+            return Ok(());
+        };
+        let opcode = match tags.size {
+            1 => op::I64_LOAD8_U,
+            2 => op::I64_LOAD16_U,
+            4 => op::I64_LOAD32_U,
+            8 => op::I64_LOAD,
+            other => return Err(format!("a tag of {other} bytes")),
+        };
+        self.add_offset(tags.offset)?;
+        self.code.memory(opcode);
+        self.code.local_set(self.t64);
+        // Each step keeps what is there unless the tag is the variant's number.
+        self.code.i32_const(tags.untagged.unwrap_or(first) as i32);
+        for &(variant, number) in &tags.numbers {
+            self.code.i32_const(variant as i32);
+            self.code.local_get(self.t64);
+            self.code.i64_const(number as i64);
+            self.code.op(op::I64_NE);
+            self.code.op(op::SELECT);
+        }
+        Ok(())
+    }
+
+    // ---- Calls and returns (section 8.5)
+
+    fn call(&mut self, target: u32, callee: FunctionRef<'_>, arguments: List<'_, Operand>) -> Result<(), String> {
+        let linking = self.context.linking;
+        let (callee_index, signature) = match program::resolve(self.table, &self.environment, &linking.functions, callee)? {
+            program::Target::Instance(key) => {
+                let Some(number) = self.context.numbers.get(&key).copied() else {
+                    return Err(String::from("a call to a function that has no MIR"));
+                };
+                let Some(Some(signature)) = self.context.signatures.get(number as usize) else {
+                    return Err(String::from("a call to a function that has no signature"));
+                };
+                (linking.offset() + number, signature.clone())
+            }
+            // The walk reports an import function that fits no row.
+            program::Target::Import(id) => {
+                let Some(Ok(row)) = linking.functions.get(&id) else {
+                    return Err(String::from("a call to an import that fits no row of the table"));
+                };
+                let Some((index, signature)) = linking.rows.get(row) else {
+                    return Err(String::from("internal error: a row that the module doesn't import"));
+                };
+                (*index, signature.clone())
+            }
+        };
+
+        let (class, index) = self.local(target)?;
+        let mut pushed = Vec::new();
+        if let Class::Memory(_) = class {
+            self.local_address(target)?;
+            pushed.push(ValType::I64);
+        }
+        for argument in arguments {
+            match self.operand_type(argument)? {
+                Class::Memory(_) => {
+                    let Operand::Copy(local) = argument else {
+                        return Err(String::from("a constant of an aggregate type"));
+                    };
+                    self.local_address(local)?;
+                    pushed.push(ValType::I64);
+                }
+                _ => {
+                    let found = self.operand(argument)?;
+                    pushed.extend(found.val());
+                }
+            }
+        }
+        if pushed != signature.parameters {
+            return Err(String::from("a call whose arguments don't fit its callee"));
+        }
+        let results: Vec<ValType> = class.val().into_iter().collect();
+        if results != signature.results {
+            return Err(String::from("a call whose result doesn't fit its callee"));
+        }
+        self.code.call(callee_index);
+        if let Some(index) = index {
+            self.code.local_set(index);
+        }
+        Ok(())
+    }
+
+    fn return_(&mut self, value: Operand) -> Result<(), String> {
+        if let Class::Memory(aggregate) = self.result {
+            let Operand::Copy(local) = value else {
+                return Err(String::from("a return of a constant of an aggregate type"));
+            };
+            let found = self.memory_local(local)?;
+            if found.size != aggregate.size {
+                return Err(format!("a return of {} bytes where {} are expected", found.size, aggregate.size));
+            }
+            if aggregate.size != 0 {
+                let Some(pointer) = self.result_pointer else {
+                    return Err(String::from("internal error: no result address"));
+                };
+                self.code.local_get(pointer);
+                self.local_address(local)?;
+                self.finish_copy(aggregate.size)?;
+            }
+        } else {
+            let found = self.operand(value)?;
+            if found.val() != self.result.val() {
+                return Err(format!("a return of a {found:?} from a function of {:?}", self.result));
+            }
+        }
+        // A value on the stack stays there while the epilogue runs.
+        self.epilogue()?;
+        self.code.op(op::RETURN);
+        Ok(())
+    }
+
+    // ---- Intrinsics (section 8.11)
+
+    fn repeat(&mut self, target: u32, aggregate: Aggregate, ty: Ty, operands: List<'_, Operand>) -> Result<(), String> {
+        let Class::Memory(array) = self.class(ty)? else {
+            return Err(String::from("a Repeat of a type that isn't an array"));
+        };
+        let Some((element, count)) = types::array(self.table, array.ty) else {
+            return Err(String::from("a Repeat of a type that isn't an array"));
+        };
+        if array.size != aggregate.size {
+            return Err(format!("a Repeat of {} bytes into {}", array.size, aggregate.size));
+        }
+        let mut values = Vec::new();
+        for operand in operands {
+            values.push(operand);
+        }
+        let [value] = values.as_slice() else {
+            return Err(String::from("a Repeat without one value"));
+        };
+        let class = types::class_of(self.table, element)?;
+        let (stride, _) = frame::size_and_align(class);
+        if stride == 0 {
+            // Nothing to write, and an operand has no effect: a loop would only count, maybe for a very long time.
+            // The operand is still checked as `write_operand` would check it.
+            return self.check_operand(class, *value);
+        }
+
+        if let Some(byte) = uniform_byte(class, stride, *value) {
+            // A constant whose bytes are all the same, such as a zero: one `memory.fill`.
+            self.check_operand(class, *value)?;
+            self.local_address(target)?;
+            self.code.i32_const(byte as i32);
+            self.code.i64_const(as_i64(count.checked_mul(stride).ok_or(String::from("a Repeat of too many bytes"))?)?);
+            self.code.memory_fill();
+            return Ok(());
+        }
+
+        self.code.i64_const(as_i64(count)?);
+        self.code.local_set(self.t64);
+        self.code.begin(op::BLOCK);
+        self.code.begin(op::LOOP);
+        self.code.local_get(self.t64);
+        self.code.op(op::I64_EQZ);
+        self.code.br_if(1);
+        self.local_address(target)?;
+        self.code.local_get(self.t64);
+        self.code.i64_const(1);
+        self.code.op(op::I64_SUB);
+        self.code.local_tee(self.t64);
+        self.code.i64_const(as_i64(stride)?);
+        self.code.op(op::I64_MUL);
+        self.code.op(op::I64_ADD);
+        self.write_operand(class, *value)?;
+        self.code.br(0);
+        self.code.op(op::END);
+        self.code.op(op::END);
+        Ok(())
+    }
+
+    /// An intrinsic whose result is a value or a unit.
+    fn intrinsic(&mut self, intrinsic: Intrinsic<'_>, operands: List<'_, Operand>) -> Result<Class, String> {
+        let mut list = Vec::new();
+        for operand in operands {
+            list.push(operand);
+        }
+        match intrinsic {
+            // Section 8.7 of `SPEC-step-3.md`: a pointer is its address.
+            Intrinsic::Addr => {
+                let [pointer] = list.as_slice() else {
+                    return Err(String::from("Addr without one operand"));
+                };
+                self.operand_of(Class::Pointer, *pointer)?;
+                Ok(Class::Int(IntTy::U64))
+            }
+            Intrinsic::WithAddr => {
+                let [_, address] = list.as_slice() else {
+                    return Err(String::from("WithAddr without two operands"));
+                };
+                self.operand_of(Class::Int(IntTy::U64), *address)?;
+                Ok(Class::Pointer)
+            }
+            // `BRIEF-step-7.md` section 4.2: outside the page runtime, a call of its `map_pages`.
+            Intrinsic::MapPages if !self.context.in_runtime => {
+                let [size] = list.as_slice() else {
+                    return Err(String::from("MapPages without one operand"));
+                };
+                let index = self.page_runtime("MapPages", "map_pages", &[ValType::I64], &[ValType::I64])?;
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                self.code.call(index);
+                Ok(Class::Pointer)
+            }
+            // Section 8.6 of `SPEC-step-6.md`, with the code of `SPEC-step-3.md` section 8.10: `memory.grow` by
+            // whole pages, now only in the page runtime (rule R31). A size too large to round up asks for a page
+            // count that can never be granted. The block starts at a multiple of 65,536, and its bytes are zero.
+            Intrinsic::MapPages => {
+                let [size] = list.as_slice() else {
+                    return Err(String::from("MapPages without one operand"));
+                };
+                self.code.i64_const(0x1000000000000);
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                self.code.i64_const(65535);
+                self.code.op(op::I64_ADD);
+                self.code.i64_const(16);
+                self.code.op(op::I64_SHR_U);
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                self.code.i64_const(0xFFFFFFFF0000);
+                self.code.op(op::I64_GT_U);
+                self.code.op(op::SELECT);
+                self.code.memory_grow();
+                self.code.local_tee(self.t64);
+                self.code.i64_const(16);
+                self.code.op(op::I64_SHL);
+                self.code.i64_const(0);
+                self.code.local_get(self.t64);
+                self.code.i64_const(-1);
+                self.code.op(op::I64_NE);
+                self.code.op(op::SELECT);
+                Ok(Class::Pointer)
+            }
+            // `BRIEF-step-7.md` section 4.2: outside the page runtime, a call of its `unmap_pages`.
+            Intrinsic::UnmapPages if !self.context.in_runtime => {
+                let [pointer, size] = list.as_slice() else {
+                    return Err(String::from("UnmapPages without two operands"));
+                };
+                let index = self.page_runtime("UnmapPages", "unmap_pages", &[ValType::I64, ValType::I64], &[])?;
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                self.code.call(index);
+                Ok(Class::Unit)
+            }
+            // Decision 3 of `SPEC-step-6.md`, in the page runtime: nothing is given back.
+            Intrinsic::UnmapPages => {
+                let [pointer, size] = list.as_slice() else {
+                    return Err(String::from("UnmapPages without two operands"));
+                };
+                self.drop_operand(Class::Pointer, *pointer)?;
+                self.drop_operand(Class::Int(IntTy::U64), *size)?;
+                Ok(Class::Unit)
+            }
+            // Decision 3: the null pointer, which `remap_pages` may give at any time, and then nothing changes.
+            Intrinsic::RemapPages => {
+                let [pointer, size, new_size] = list.as_slice() else {
+                    return Err(String::from("RemapPages without three operands"));
+                };
+                self.drop_operand(Class::Pointer, *pointer)?;
+                self.drop_operand(Class::Int(IntTy::U64), *size)?;
+                self.drop_operand(Class::Int(IntTy::U64), *new_size)?;
+                self.code.i64_const(0);
+                Ok(Class::Pointer)
+            }
+            Intrinsic::AtomicLoad(_, ty) => {
+                let class = self.atomic_class(ty)?;
+                let [pointer] = list.as_slice() else {
+                    return Err(String::from("AtomicLoad without one operand"));
+                };
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.load(class)?;
+                Ok(class)
+            }
+            Intrinsic::AtomicStore(_, ty) => {
+                let class = self.atomic_class(ty)?;
+                let [pointer, new] = list.as_slice() else {
+                    return Err(String::from("AtomicStore without two operands"));
+                };
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.operand_of(class, *new)?;
+                self.store_value(class)?;
+                Ok(Class::Unit)
+            }
+            Intrinsic::Swap(_, ty) => {
+                let class = self.atomic_class(ty)?;
+                let [pointer, new] = list.as_slice() else {
+                    return Err(String::from("Swap without two operands"));
+                };
+                let old = self.scratch(class);
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.load(class)?;
+                self.code.local_set(old);
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.operand_of(class, *new)?;
+                self.store_value(class)?;
+                self.code.local_get(old);
+                Ok(class)
+            }
+            Intrinsic::CompareExchange(_, ty) => {
+                let class = self.atomic_class(ty)?;
+                let [pointer, expected, new] = list.as_slice() else {
+                    return Err(String::from("CompareExchange without three operands"));
+                };
+                let old = self.scratch(class);
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.load(class)?;
+                self.code.local_set(old);
+                self.code.local_get(old);
+                self.operand_of(class, *expected)?;
+                self.code.op(if class.is_wide() { op::I64_EQ } else { op::I32_EQ });
+                // Plain opcodes, which don't count as blocks for `Exit`.
+                self.code.begin(op::IF);
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.operand_of(class, *new)?;
+                self.store_value(class)?;
+                self.code.op(op::END);
+                self.code.local_get(old);
+                Ok(class)
+            }
+            Intrinsic::Fetch(binary, _, ty) => {
+                let class = self.atomic_class(ty)?;
+                let Class::Int(_) = class else {
+                    return Err(format!("Fetch on {class:?}"));
+                };
+                let wide = class.is_wide();
+                // `core` writes `fetch_and`, `fetch_or` and `fetch_xor` as loops on `exchange`, so only the sum
+                // has a test (rule R12).
+                let opcode = match binary {
+                    BinaryOp::Add(Mode::Wrapping) => if wide { op::I64_ADD } else { op::I32_ADD },
+                    other => return Err(format!("Fetch with {}", op_name(other))),
+                };
+                let [pointer, operand] = list.as_slice() else {
+                    return Err(String::from("Fetch without two operands"));
+                };
+                let old = self.scratch(class);
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.load(class)?;
+                self.code.local_set(old);
+                self.operand_of(Class::Pointer, *pointer)?;
+                self.code.local_get(old);
+                self.operand_of(class, *operand)?;
+                // A narrow store keeps only the low bits, so the sum needs no normalizing.
+                self.code.op(opcode);
+                self.store_value(class)?;
+                self.code.local_get(old);
+                Ok(class)
+            }
+            Intrinsic::Transmute(from, to) => {
+                let (from_class, to_class) = (self.class(from)?, self.class(to)?);
+                if frame::size_and_align(from_class).0 != frame::size_and_align(to_class).0 {
+                    return Err(String::from("a Transmute between types of different sizes"));
+                }
+                let [value] = list.as_slice() else {
+                    return Err(String::from("Transmute without one operand"));
+                };
+                match from_class {
+                    // An aggregate becomes a value by a load from its start.
+                    Class::Memory(_) => {
+                        let Operand::Copy(local) = *value else {
+                            return Err(String::from("a constant of an aggregate type"));
+                        };
+                        self.local_address(local)?;
+                        self.load(to_class)?;
+                    }
+                    // No test reaches a Transmute of a value, so it stays refused (rule R12).
+                    _ => return Err(format!("a Transmute from {from_class:?} to {to_class:?}")),
+                }
+                Ok(to_class)
+            }
+            // Section 8.7 of `SPEC-step-4.md`: a program's module drops the text, and a canister's calls `ic0.trap`,
+            // which is import 0, with it. The result's value is never used: an `Abort` follows.
+            Intrinsic::SystemCall(call) if call.name() == "report".as_bytes() => {
+                let [start, size] = list.as_slice() else {
+                    return Err(String::from("SystemCall(report) without two operands"));
+                };
+                self.operand_of(Class::Pointer, *start)?;
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                if self.context.linking.canister {
+                    self.code.call(0);
+                } else {
+                    self.code.op(op::DROP);
+                    self.code.op(op::DROP);
+                }
+                self.code.i64_const(0);
+                Ok(Class::Int(IntTy::I64))
+            }
+            // `select(condition, if_true, if_false)` gives `if_true` when the condition holds, as the interpreter's
+            // denotation says (NOTES-select.md). Wasm's `select` takes the value for a nonzero condition first, then the
+            // other, then the condition, and evaluates both values: no branch. Only a type that is one Wasm value;
+            // one in memory, such as a fat pointer, no library sort reaches, so it stays refused (rule R12).
+            Intrinsic::Select(ty) => {
+                let class = self.class(ty)?;
+                if class.val().is_none() {
+                    return Err(format!("the intrinsic Select of {class:?}, which isn't one Wasm value"));
+                }
+                let [condition, if_true, if_false] = list.as_slice() else {
+                    return Err(String::from("Select without three operands"));
+                };
+                self.operand_of(class, *if_true)?;
+                self.operand_of(class, *if_false)?;
+                self.operand_of(Class::Bool, *condition)?;
+                self.code.op(op::SELECT);
+                Ok(class)
+            }
+            other => Err(format!("the intrinsic {other:?}")),
+        }
+    }
+
+    /// `Bulk CompareBytes` of section 8.9 of `SPEC-step-3.md`, which the program `cmp` reaches: the first
+    /// byte that differs, compared unsigned, gives -1 or 1 as an `I8`; equal ranges give 0.
+    fn compare_bytes(&mut self, class: Class, index: Option<u32>, list: &[Operand]) -> Result<(), String> {
+        let [left, right, size] = list else {
+            return Err(String::from("Bulk CompareBytes without three operands"));
+        };
+        if class != Class::Int(IntTy::I8) {
+            return Err(format!("Bulk CompareBytes into a local of {class:?}"));
+        }
+        let (t32, t64) = (self.t32, self.t64);
+        self.code.i64_const(0);
+        self.code.local_set(t64);
+        self.code.i32_const(0);
+        self.code.local_set(t32);
+        self.code.begin(op::BLOCK);
+        self.code.begin(op::LOOP);
+        // At the end of the ranges the result is 0.
+        self.code.local_get(t64);
+        self.operand_of(Class::Int(IntTy::U64), *size)?;
+        self.code.op(op::I64_GE_U);
+        self.code.br_if(1);
+        // (a > b) - (a < b), with a and b the bytes at the index.
+        for opcode in [op::I32_GT_U, op::I32_LT_U] {
+            for side in [*left, *right] {
+                self.operand_of(Class::Pointer, side)?;
+                self.code.local_get(t64);
+                self.code.op(op::I64_ADD);
+                self.load(Class::Int(IntTy::U8))?;
+            }
+            self.code.op(opcode);
+        }
+        self.code.op(op::I32_SUB);
+        self.code.local_tee(t32);
+        self.code.br_if(1);
+        self.code.local_get(t64);
+        self.code.i64_const(1);
+        self.code.op(op::I64_ADD);
+        self.code.local_set(t64);
+        self.code.br(0);
+        self.code.op(op::END);
+        self.code.op(op::END);
+        if let Some(index) = index {
+            self.code.local_get(t32);
+            self.code.local_set(index);
+        }
+        Ok(())
+    }
+
+    /// `Bulk`: `FillBytes`, `CopyNonoverlapping` and `CompareBytes` have tests, so only they are lowered. The
+    /// local of the first two receives a unit.
+    fn bulk(&mut self, target: u32, bulk: BulkOp, operands: List<'_, Operand>) -> Result<(), String> {
+        let (class, index) = self.local(target)?;
+        let mut list = Vec::new();
+        for operand in operands {
+            list.push(operand);
+        }
+        if let BulkOp::CompareBytes = bulk {
+            return self.compare_bytes(class, index, &list);
+        }
+        if class != Class::Unit {
+            return Err(format!("Bulk into a local of {class:?}"));
+        }
+        match bulk {
+            // Wasm checks the range of `memory.fill` and `memory.copy` also for a size of 0, and traps if it is past
+            // the memory, while a `Bulk` of 0 bytes asks nothing of its pointers. So unless the size is a constant
+            // above 0, the operands go to locals, in their order, and the instruction runs only for a size above 0.
+            BulkOp::FillBytes => {
+                let [to, byte, size] = list.as_slice() else {
+                    return Err(String::from("Bulk FillBytes without three operands"));
+                };
+                if is_positive_constant(*size) {
+                    self.operand_of(Class::Pointer, *to)?;
+                    self.operand_of(Class::Int(IntTy::U8), *byte)?;
+                    self.operand_of(Class::Int(IntTy::U64), *size)?;
+                    self.code.memory_fill();
+                    return Ok(());
+                }
+                let (target, _, value) = self.bulk_locals();
+                self.operand_of(Class::Pointer, *to)?;
+                self.code.local_set(target);
+                self.operand_of(Class::Int(IntTy::U8), *byte)?;
+                self.code.local_set(value);
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                self.code.local_set(self.t64);
+                self.skip_if_empty();
+                self.code.local_get(target);
+                self.code.local_get(value);
+                self.code.local_get(self.t64);
+                self.code.memory_fill();
+                self.code.op(op::END);
+                Ok(())
+            }
+            // Section 8.4 of `SPEC-step-6.md`: the target first, then the source and the size in bytes, as the
+            // interpreter has them. `memory.copy` also allows ranges that overlap.
+            // Section 8.4 of `SPEC-step-6.md`, and under rule R21 for `CopyBytes` (task T10): `memory.copy` copies as
+            // if through a buffer, so it is right for ranges that overlap too.
+            BulkOp::CopyNonoverlapping | BulkOp::CopyBytes => {
+                let [to, from, size] = list.as_slice() else {
+                    return Err(format!("Bulk {bulk:?} without three operands"));
+                };
+                if is_positive_constant(*size) {
+                    self.operand_of(Class::Pointer, *to)?;
+                    self.operand_of(Class::Pointer, *from)?;
+                    self.operand_of(Class::Int(IntTy::U64), *size)?;
+                    self.code.memory_copy();
+                    return Ok(());
+                }
+                let (target, source, _) = self.bulk_locals();
+                self.operand_of(Class::Pointer, *to)?;
+                self.code.local_set(target);
+                self.operand_of(Class::Pointer, *from)?;
+                self.code.local_set(source);
+                self.operand_of(Class::Int(IntTy::U64), *size)?;
+                self.code.local_set(self.t64);
+                self.skip_if_empty();
+                self.code.local_get(target);
+                self.code.local_get(source);
+                self.code.local_get(self.t64);
+                self.code.memory_copy();
+                self.code.op(op::END);
+                Ok(())
+            }
+            other => Err(format!("Bulk {other:?}")),
+        }
+    }
+
+    /// The Wasm function index of the page runtime's function `name`, which the intrinsic `what` reaches, if it is
+    /// among the instances and has the Wasm signature `parameters -> results`.
+    fn page_runtime(&self, what: &str, name: &str, parameters: &[ValType], results: &[ValType]) -> Result<u32, String> {
+        let key = program::Key { id: program::runtime_id(name), arguments: Vec::new() };
+        let Some(number) = self.context.numbers.get(&key).copied() else {
+            return Err(format!("{what} without the page runtime"));
+        };
+        match self.context.signatures.get(number as usize) {
+            Some(Some(found)) if found.parameters == parameters && found.results == results => {
+                Ok(self.context.linking.offset() + number)
+            }
+            _ => Err(format!("the page runtime's {name} has another signature")),
+        }
+    }
+
+    /// The locals of a `Bulk` whose size may be 0, added to the function on its first.
+    fn bulk_locals(&mut self) -> (u32, u32, u32) {
+        if let Some(locals) = self.bulk_locals {
+            return locals;
+        }
+        let locals = (self.spare, self.spare + 1, self.spare + 2);
+        self.spare += 3;
+        self.extra.push(ValType::I64);
+        self.extra.push(ValType::I64);
+        self.extra.push(ValType::I32);
+        self.bulk_locals = Some(locals);
+        locals
+    }
+
+    /// Opens a `block` that is left at once when the size in `t64` is 0. The caller ends it.
+    fn skip_if_empty(&mut self) {
+        self.code.begin(op::BLOCK);
+        self.code.local_get(self.t64);
+        self.code.op(op::I64_EQZ);
+        self.code.br_if(0);
+    }
+
+    /// The class of an atomic's value: a `Bool`, an integer or a pointer.
+    fn atomic_class(&mut self, ty: Ty) -> Result<Class, String> {
+        let class = self.class(ty)?;
+        match class {
+            Class::Bool | Class::Int(_) | Class::Pointer => Ok(class),
+            other => Err(format!("an atomic of {other:?}")),
+        }
+    }
+
+    /// The scratch local for a value of this class.
+    fn scratch(&self, class: Class) -> u32 {
+        if class.is_wide() {
+            self.t64
+        } else {
+            self.t32
+        }
+    }
+}
+
+/// A constant as an `i64.const`, which takes a signed number.
+fn as_i64(n: u64) -> Result<i64, String> {
+    if n > i64::MAX as u64 {
+        return Err(format!("the number {n}, which is too large for an address"));
+    }
+    Ok(n as i64)
+}
+
+/// The name of an rvalue's kind.
+fn rvalue_name(rvalue: &Rvalue<'_>) -> &'static str {
+    match rvalue {
+        Rvalue::Operand(_) => "Operand",
+        Rvalue::Unary(..) => "Unary",
+        Rvalue::Binary(..) => "Binary",
+        Rvalue::MulAdd(..) => "MulAdd",
+        Rvalue::Cast(..) => "Cast",
+        Rvalue::TruncatingCast(..) => "TruncatingCast",
+        Rvalue::SaturatingCast(..) => "SaturatingCast",
+        Rvalue::BitCast(..) => "BitCast",
+        Rvalue::RoundingCast(..) => "RoundingCast",
+        Rvalue::ChooseBits(..) => "ChooseBits",
+        Rvalue::Construct(..) => "Construct",
+        Rvalue::Extract(..) => "Extract",
+        Rvalue::VariantOf(_) => "VariantOf",
+        Rvalue::Load(_) => "Load",
+        Rvalue::AddressOf(_) => "AddressOf",
+        Rvalue::VariantAt(_) => "VariantAt",
+        Rvalue::SizeOf(_) => "SizeOf",
+        Rvalue::AlignOf(_) => "AlignOf",
+        Rvalue::SizeFrom(_) => "SizeFrom",
+        Rvalue::AlignFrom(_) => "AlignFrom",
+        Rvalue::ConstValue(_) => "ConstValue",
+        Rvalue::IsSame(..) => "IsSame",
+        Rvalue::FunctionPointer(_) => "FunctionPointer",
+        Rvalue::CFunctionPointer(_) => "CFunctionPointer",
+        Rvalue::TablePointer(_) => "TablePointer",
+        Rvalue::StaticPointer(_) => "StaticPointer",
+        Rvalue::ThreadLocalPointer(_) => "ThreadLocalPointer",
+        Rvalue::Intrinsic(..) => "Intrinsic",
+    }
+}
+
+/// The canonical value of bits at a type's width: sign-extended for a signed type.
+fn canonical(it: IntTy, bits: u128) -> i64 {
+    let width = it.width();
+    let mask: u64 = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 };
+    let mut value = (bits as u64) & mask;
+    if it.is_signed() && width < 64 && (value >> (width - 1)) & 1 == 1 {
+        value |= !mask;
+    }
+    value as i64
+}

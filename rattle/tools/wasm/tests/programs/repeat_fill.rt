@@ -1,0 +1,51 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+// Repeats of constants whose bytes are all the same, which become one `memory.fill`, next to repeats of
+// constants whose bytes differ and of aggregates, which stay loops. All are read after all are made, so a fill of
+// the wrong length shows as a changed neighbour.
+
+fn main() -> u8 {
+    let mut a = [5u8; 7];
+    let b = [0u64; 5];
+    let c = [-1i32; 3];
+    let d = [0x01010101u32; 3];
+    let e = [true; 2];
+    let f = [0x0102u16; 3];
+    let g = [[9u8; 3]; 2];
+    let h = [0u32; 0];
+    a[6] = 6;
+    let mut i = 0;
+    while i < 7 {
+        if a[i] != if i == 6 { 6 } else { 5 } {
+            return 1;
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < 5 {
+        if b[i] != 0 {
+            return 2;
+        }
+        i += 1;
+    }
+    if c[0] != -1 || c[1] != -1 || c[2] != -1 {
+        return 3;
+    }
+    if d[0] != 0x01010101 || d[2] != 0x01010101 {
+        return 4;
+    }
+    if !e[0] || !e[1] {
+        return 5;
+    }
+    if f[0] != 0x0102 || f[2] != 0x0102 {
+        return 6;
+    }
+    if g[0][0] != 9 || g[1][2] != 9 {
+        return 7;
+    }
+    if h.len() != 0 {
+        return 8;
+    }
+    66
+}

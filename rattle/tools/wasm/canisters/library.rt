@@ -1,0 +1,71 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister that runs generic code of `core` and of its own, as the programs of step 3 do, in a buffer of 64
+//! bytes.
+
+fn sort<T: Ord + Copy>(xs: &mut [T]) {
+    let n = xs.len();
+    let mut i = 1;
+    while i < n {
+        let mut j = i;
+        while j > 0 && xs[j - 1] > xs[j] {
+            xs.swap(j - 1, j);
+            j -= 1;
+        }
+        i += 1;
+    }
+}
+
+fn largest<T: Ord + Copy>(xs: &[T]) -> Option<T> {
+    let mut found = None;
+    for x in xs.iter() {
+        found = match found {
+            Some(best) if best >= *x => Some(best),
+            _ => Some(*x),
+        };
+    }
+    found
+}
+
+#[unsafe(export_name = "canister_query_sum")]
+pub extern "C" fn sum() {
+    let mut buffer = [0u8; 64];
+    let size = ic0::argument(&mut buffer);
+    let (bytes, _) = buffer.split_at(size);
+    let total: u64 = bytes.iter().map(|x| *x as u64).sum();
+    ic0::reply(&ic0::le_bytes(total));
+}
+
+#[unsafe(export_name = "canister_query_sort")]
+pub extern "C" fn sort_bytes() {
+    let mut buffer = [0u8; 64];
+    let size = ic0::argument(&mut buffer);
+    let (bytes, _) = buffer.split_at_mut(size);
+    sort(bytes);
+    ic0::reply(bytes);
+}
+
+#[unsafe(export_name = "canister_query_max")]
+pub extern "C" fn max() {
+    let mut buffer = [0u8; 64];
+    let size = ic0::argument(&mut buffer);
+    let (bytes, _) = buffer.split_at(size);
+    match largest(bytes) {
+        Some(byte) => ic0::reply(&[byte]),
+        None => ic0::reply(&[]),
+    }
+}
+
+/// Sorts a fixed array of 64 bytes, and replies with the number of instructions that the message has run.
+#[unsafe(export_name = "canister_query_cost")]
+pub extern "C" fn cost() {
+    let mut bytes = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        bytes[i] = (64 - i) as u8;
+        i += 1;
+    }
+    sort(&mut bytes);
+    ic0::reply(&ic0::le_bytes(ic0::performance_counter(0)));
+}

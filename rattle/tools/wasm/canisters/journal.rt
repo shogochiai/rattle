@@ -1,0 +1,158 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 9.2 of `SPEC-step-6.md`: a canister whose heap lives as long as the canister. Its log is a `Vec<u8>` in an
+//! `ic0::State`. Arguments and replies are raw bytes, and a number is a `u64`, low byte first.
+
+use alloc::vec::Vec;
+use bump::PerThread;
+use ic0::State;
+
+#[global_allocator]
+static HEAP: PerThread = PerThread;
+
+static LOG: State<Vec<u8>> = State::new(Vec::new());
+
+/// The argument as a number.
+fn number() -> u64 {
+    let mut bytes = [0u8; 8];
+    ic0::argument(&mut bytes);
+    ic0::from_le_bytes(&bytes)
+}
+
+/// Appends `n` bytes: the byte at position `p` of the log is `p % 251`. Gives the new length.
+fn fill_log(n: u64) -> u64 {
+    LOG.with(|log| {
+        let mut k = 0;
+        while k < n {
+            let position = log.len() as u64;
+            log.push((position % 251) as u8);
+            k += 1;
+        }
+        log.len() as u64
+    })
+}
+
+fn reply_number(value: u64) {
+    ic0::reply(&ic0::le_bytes(value));
+}
+
+#[unsafe(export_name = "canister_update_append")]
+pub extern "C" fn append() {
+    let size = ic0::argument_size();
+    let mut chunk = [0u8; 64];
+    let length = LOG.with(|log| {
+        let mut start = 0;
+        while start < size {
+            let count = ic0::argument_part(start, &mut chunk);
+            let mut i = 0;
+            while i < count {
+                log.push(chunk[i]);
+                i += 1;
+            }
+            start += count;
+        }
+        log.len() as u64
+    });
+    reply_number(length);
+}
+
+#[unsafe(export_name = "canister_update_fill")]
+pub extern "C" fn fill() {
+    reply_number(fill_log(number()));
+}
+
+#[unsafe(export_name = "canister_update_fill_then_trap")]
+pub extern "C" fn fill_then_trap() {
+    fill_log(number());
+    ic0::trap(b"filled, then trapped");
+}
+
+#[unsafe(export_name = "canister_query_fill_in_query")]
+pub extern "C" fn fill_in_query() {
+    reply_number(fill_log(number()));
+}
+
+#[unsafe(export_name = "canister_query_len")]
+pub extern "C" fn len() {
+    reply_number(LOG.with(|log| log.len() as u64));
+}
+
+#[unsafe(export_name = "canister_query_sum")]
+pub extern "C" fn sum() {
+    let total = LOG.with(|log| {
+        let mut total = 0u64;
+        let mut k = 0;
+        while k < log.len() {
+            total += log[k] as u64;
+            k += 1;
+        }
+        total
+    });
+    reply_number(total);
+}
+
+#[unsafe(export_name = "canister_query_read")]
+pub extern "C" fn read() {
+    LOG.with(|log| ic0::reply(log.as_slice()));
+}
+
+#[unsafe(export_name = "canister_update_try_grow")]
+pub extern "C" fn try_grow() {
+    let n = number();
+    let worked = LOG.with(|log| log.try_reserve(n as usize).is_ok());
+    ic0::reply(if worked { &[1u8] } else { &[0u8] });
+}
+
+#[unsafe(export_name = "canister_update_grow")]
+pub extern "C" fn grow() {
+    let n = number();
+    LOG.with(|log| log.reserve(n as usize));
+    ic0::reply(&[1u8]);
+}
+
+#[unsafe(export_name = "canister_update_clear")]
+pub extern "C" fn clear() {
+    let length = LOG.with(|log| {
+        log.clear();
+        log.len() as u64
+    });
+    reply_number(length);
+}
+
+/// For `measure.sh` only: `fill`, whose reply starts with the instructions of the whole message, as 8 bytes.
+#[unsafe(export_name = "canister_update_fill_count")]
+pub extern "C" fn fill_count() {
+    let length = fill_log(number());
+    let count = ic0::performance_counter(0);
+    let mut out = [0u8; 16];
+    let a = ic0::le_bytes(count);
+    let b = ic0::le_bytes(length);
+    let mut i = 0;
+    while i < 8 {
+        out[i] = a[i];
+        out[8 + i] = b[i];
+        i += 1;
+    }
+    ic0::reply(&out);
+}
+
+/// For `measure.sh` only: makes and drops a `Vec<u8>` of 100,000 bytes `n` times. Replies with the sum of their
+/// last bytes.
+#[unsafe(export_name = "canister_update_churn")]
+pub extern "C" fn churn() {
+    let n = number();
+    let mut total = 0u64;
+    let mut k = 0;
+    while k < n {
+        let mut bytes: Vec<u8> = Vec::with_capacity(100_000);
+        let mut i = 0usize;
+        while i < 100_000 {
+            bytes.push((i % 251) as u8);
+            i += 1;
+        }
+        total += bytes[99_999] as u64;
+        k += 1;
+    }
+    reply_number(total);
+}

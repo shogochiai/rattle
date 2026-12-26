@@ -1,0 +1,39 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A canister whose `canister_post_upgrade` sets its value to 42, so that a query shows that it ran,
+//! and whose `canister_pre_upgrade` returns.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static VALUE: AtomicU64 = AtomicU64::new(0);
+
+fn reply_value() {
+    ic0::reply(&ic0::le_bytes(VALUE.load(Ordering::SeqCst)));
+}
+
+/// Sets the value to the argument's 8 bytes, least significant first.
+#[unsafe(export_name = "canister_update_set")]
+pub extern "C" fn set() {
+    if ic0::argument_size() != 8 {
+        ic0::trap(b"set: the argument is not 8 bytes");
+    }
+    let mut buffer = [0u8; 8];
+    ic0::argument(&mut buffer);
+    VALUE.store(ic0::from_le_bytes(&buffer), Ordering::SeqCst);
+    reply_value();
+}
+
+#[unsafe(export_name = "canister_query_get")]
+pub extern "C" fn get() {
+    reply_value();
+}
+
+/// Returns, so that an upgrade of this canister runs both hooks.
+#[unsafe(export_name = "canister_pre_upgrade")]
+pub extern "C" fn pre_upgrade() {}
+
+#[unsafe(export_name = "canister_post_upgrade")]
+pub extern "C" fn post_upgrade() {
+    VALUE.store(42, Ordering::SeqCst);
+}

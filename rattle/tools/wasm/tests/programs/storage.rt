@@ -1,0 +1,12 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn bump(x: &mut u32) {
+    *x += 1;
+}
+
+fn main() -> u8 {
+    let mut x: u32 = 6;
+    bump(&mut x);
+    x as u8
+}

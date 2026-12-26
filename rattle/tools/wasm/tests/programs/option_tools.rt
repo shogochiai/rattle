@@ -1,0 +1,16 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let a = Some(3u32).map(|x| x * 2).unwrap_or(0);
+    let none: Option<u32> = None;
+    let b = none.map(|x| x + 1).unwrap_or(9);
+    let c = Some(5u8).and_then(|x| if x > 4 { Some(x as u32 + 1) } else { None }).unwrap_or(0);
+    let d: u32 = if Some(1u64).is_some() { 2 } else { 0 };
+    let r: Result<u32, u8> = Ok(7);
+    let e = match r.map(|v| v + 1) {
+        Ok(v) => v,
+        Err(_) => 0,
+    };
+    (a + b + c + d + e) as u8
+}

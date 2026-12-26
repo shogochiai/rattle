@@ -1,0 +1,427 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# Canisters for the Internet Computer, compiled by `mir_to_wasm canister` and played against PocketIC by `check.sh`.
+
+load("//bazel:rules.bzl", "rattle_library")
+load("//tools/wasm:defs.bzl", "canister_module", "canister_refusal_test", "crate_mir")
+
+rattle_library(
+    name = "hello",
+    srcs = ["hello.rt"],
+    proved = False,
+    root = "hello.rt",
+    rust_deps = [],
+)
+
+rattle_library(
+    name = "ic0",
+    srcs = ["ic0.rt"],
+    proved = False,
+    root = "ic0.rt",
+    rust_deps = [],
+    # The versions of `keeper` are in folders of their own.
+    visibility = ["//tools/wasm/canisters:__subpackages__"],
+)
+
+rattle_library(
+    name = "echo",
+    srcs = ["echo.rt"],
+    proved = False,
+    root = "echo.rt",
+    deps = [":ic0"],
+)
+
+rattle_library(
+    name = "counter",
+    srcs = ["counter.rt"],
+    const_eval = True,
+    proved = False,
+    root = "counter.rt",
+    deps = [":ic0"],
+)
+
+rattle_library(
+    name = "upgrade_trap",
+    srcs = ["upgrade_trap.rt"],
+    const_eval = True,
+    proved = False,
+    root = "upgrade_trap.rt",
+    deps = [":ic0"],
+)
+
+rattle_library(
+    name = "upgrade_guard",
+    srcs = ["upgrade_guard.rt"],
+    const_eval = True,
+    proved = False,
+    root = "upgrade_guard.rt",
+    deps = [":ic0"],
+)
+
+rattle_library(
+    name = "upgrade_mark",
+    srcs = ["upgrade_mark.rt"],
+    const_eval = True,
+    proved = False,
+    root = "upgrade_mark.rt",
+    deps = [":ic0"],
+)
+
+rattle_library(
+    name = "chain",
+    srcs = ["chain.rt"],
+    const_eval = True,
+    proved = False,
+    root = "chain.rt",
+    deps = [":ic0"],
+)
+
+rattle_library(
+    name = "library",
+    srcs = ["library.rt"],
+    proved = False,
+    root = "library.rt",
+    deps = [":ic0"],
+)
+
+# Step 6: canisters with a heap, from `bump` (rule R29 of `SPEC-step-6.md`).
+rattle_library(
+    name = "buffer",
+    srcs = ["buffer.rt"],
+    proved = False,
+    root = "buffer.rt",
+    deps = [
+        ":ic0",
+        "//library/alloc",
+        "//library/bump",
+    ],
+)
+
+rattle_library(
+    name = "journal",
+    srcs = ["journal.rt"],
+    const_eval = True,
+    proved = False,
+    root = "journal.rt",
+    deps = [
+        ":ic0",
+        "//library/alloc",
+        "//library/bump",
+    ],
+)
+
+# Section 9.4 of `SPEC-step-6.md`: the deps of a heap, without rule R29's line.
+rattle_library(
+    name = "refuses_no_allocator",
+    srcs = ["refuses_no_allocator.rt"],
+    proved = False,
+    root = "refuses_no_allocator.rt",
+    deps = [
+        ":ic0",
+        "//library/alloc",
+        "//library/bump",
+    ],
+)
+
+# Task T10 of step 6: the same two with `library/heap`, the library's allocator that reuses memory.
+[
+    rattle_library(
+        name = name + "_heap",
+        srcs = [name + "_heap.rt"],
+        const_eval = name == "journal",
+        proved = False,
+        root = name + "_heap.rt",
+        deps = [
+            ":ic0",
+            "//library/alloc",
+            "//library/heap",
+        ],
+    )
+    for name in ["buffer", "journal"]
+]
+
+# Step 7: the page runtime, called directly and through the page intrinsics. No allocator.
+rattle_library(
+    name = "pool",
+    srcs = ["pool.rt"],
+    const_eval = True,
+    proved = False,
+    root = "pool.rt",
+    deps = [
+        ":ic0",
+        "//tools/wasm/runtime:wasm_runtime",
+    ],
+)
+
+# The library's sorts, which reach the intrinsic `Select` (NOTES-select.md).
+rattle_library(
+    name = "sorts",
+    srcs = ["sorts.rt"],
+    proved = False,
+    root = "sorts.rt",
+    deps = [
+        ":ic0",
+        "//library/alloc",
+        "//library/heap",
+        "//library/std",
+    ],
+)
+
+# Step 8: who sent the message, and the time.
+rattle_library(
+    name = "context",
+    srcs = ["context.rt"],
+    const_eval = True,
+    proved = False,
+    root = "context.rt",
+    deps = [":ic0"],
+)
+
+# Candid: a decoder and an encoder, proved total in `candid/`, and a canister that serves Candid calls with them.
+alias(
+    name = "candid",
+    actual = "//tools/wasm/canisters/candid",
+)
+
+rattle_library(
+    name = "candid_demo",
+    srcs = ["candid_demo.rt"],
+    const_eval = True,
+    proved = False,
+    root = "candid_demo.rt",
+    deps = [
+        ":candid",
+        ":ic0",
+        "//library/alloc",
+        "//library/heap",
+    ],
+)
+
+# The canister of `vectors.sh`, which reads Candid's conformance vectors. It isn't in `check.sh`.
+rattle_library(
+    name = "candid_vectors",
+    srcs = ["candid_vectors.rt"],
+    const_eval = True,
+    proved = False,
+    root = "candid_vectors.rt",
+    deps = [
+        ":candid",
+        ":ic0",
+        "//library/alloc",
+        "//library/heap",
+    ],
+)
+
+canister_module(
+    name = "candid_vectors_wasm",
+    canister = ":candid_vectors",
+)
+
+CANISTERS = ["hello", "echo", "counter", "library", "chain", "buffer", "journal", "buffer_heap", "journal_heap", "pool", "sorts", "context", "candid_demo", "upgrade_trap", "upgrade_mark", "upgrade_guard"]
+
+[
+    canister_module(
+        name = name + "_wasm",
+        canister = ":" + name,
+    )
+    for name in CANISTERS
+]
+
+# The plain path (section 0 of `SPEC-step-5.md`): `canister-plain`, without the compiler's MIR optimizer.
+[
+    canister_module(
+        name = name + "_plain_wasm",
+        canister = ":" + name,
+        optimized = False,
+    )
+    for name in CANISTERS
+]
+
+# The canister of `measure.sh`, which counts the instructions of `library`'s generic code on both paths. It isn't
+# in `check.sh`: `measure.sh` checks its results.
+rattle_library(
+    name = "generic",
+    srcs = ["generic.rt"],
+    proved = False,
+    root = "generic.rt",
+    deps = [":ic0"],
+)
+
+canister_module(
+    name = "generic_wasm",
+    canister = ":generic",
+)
+
+canister_module(
+    name = "generic_plain_wasm",
+    canister = ":generic",
+    optimized = False,
+)
+
+crate_mir(
+    name = "hello_mir",
+    crate = ":hello",
+)
+
+# Step 2 of the upgrades that keep state (`NOTES-upgrades-step-2.md`): two of the canisters as kept modules, which
+# `canister --kept` builds. `keeper/` has a canister in three versions that is built that way only.
+KEPT = ["counter", "journal_heap"]
+
+[
+    canister_module(
+        name = name + "_kept_wasm",
+        canister = ":" + name,
+        kept = True,
+    )
+    for name in KEPT
+]
+
+[
+    canister_module(
+        name = name + "_kept_plain_wasm",
+        canister = ":" + name,
+        kept = True,
+        optimized = False,
+    )
+    for name in KEPT
+]
+
+# Crates that `canister --kept` refuses, on both paths, each with one whole line of its error: a static or a thread
+# local that doesn't fit its area of a kept module.
+KEPT_REFUSED = [
+    (
+        "refuses_kept_room",
+        "error: refuses_kept_room::BIG: unsupported MIR: a static of 2200004 bytes ends beyond the room that a kept module has for the writable statics and the thread locals, 2097120 bytes",
+    ),
+    (
+        "refuses_kept_thread_local",
+        "error: refuses_kept_thread_local::BIG: unsupported MIR: a thread local of 2200000 bytes ends beyond the room that a kept module has for the writable statics and the thread locals, 2097120 bytes",
+    ),
+    (
+        "refuses_kept_constants",
+        "error: refuses_kept_constants::TABLE: unsupported MIR: a static of 1000000 bytes ends beyond the room that a kept module has for the statics that aren't writable, 978944 bytes",
+    ),
+]
+
+[
+    rattle_library(
+        name = name,
+        srcs = [name + ".rt"],
+        const_eval = True,
+        proved = False,
+        root = name + ".rt",
+        deps = [":ic0"],
+    )
+    for name, _ in KEPT_REFUSED
+]
+
+[
+    canister_refusal_test(
+        name = name + "_test",
+        canister = ":" + name,
+        error = error,
+        kept = True,
+    )
+    for name, error in KEPT_REFUSED
+]
+
+[
+    canister_refusal_test(
+        name = name + "_plain",
+        canister = ":" + name,
+        error = error,
+        kept = True,
+        optimized = False,
+    )
+    for name, error in KEPT_REFUSED
+]
+
+# Section 9.5 of `SPEC-step-4.md`: crates that `mir_to_wasm canister` refuses, each with one whole line of its error.
+REFUSED = [
+    ("refuses_no_method", "error: no canister method is exported"),
+    (
+        "refuses_entry",
+        "error: refuses_entry::canister_heartbeat: the export canister_heartbeat is not an entry point that this tool knows",
+    ),
+    ("refuses_parameter", "error: refuses_parameter::bad: an entry point takes no parameters and returns nothing"),
+    (
+        "refuses_import",
+        "error: refuses_import::no_such_function: the import ic0_no_such_function is not in the table of the system API",
+    ),
+    (
+        "refuses_signature",
+        "error: refuses_signature::msg_reply: the import ic0_msg_reply has another signature than the table's",
+    ),
+    (
+        "refuses_aggregate",
+        "error: refuses_aggregate::append: the import ic0_msg_reply_data_append has another signature than the table's",
+    ),
+    (
+        "refuses_aggregate_result",
+        "error: refuses_aggregate_result::size: the import ic0_msg_arg_data_size has another signature than the table's",
+    ),
+]
+
+[
+    rattle_library(
+        name = name,
+        srcs = [name + ".rt"],
+        proved = False,
+        root = name + ".rt",
+        rust_deps = [],
+    )
+    for name, _ in REFUSED
+]
+
+[
+    canister_refusal_test(
+        name = name + "_test",
+        canister = ":" + name,
+        error = error,
+    )
+    for name, error in REFUSED
+]
+
+# The same on the plain path: on the default path the crate is refused before the optimizer runs.
+[
+    canister_refusal_test(
+        name = name + "_plain",
+        canister = ":" + name,
+        error = error,
+        optimized = False,
+    )
+    for name, error in REFUSED
+]
+
+# Section 9.4 of `SPEC-step-6.md`: both paths refuse it, by the first line that each prints. The functions that
+# `global::allocate`, `deallocate` and `reallocate` would be have no MIR, and the optimizer inlines the library's
+# callers of them into `push`.
+canister_refusal_test(
+    name = "refuses_no_allocator_test",
+    canister = ":refuses_no_allocator",
+    error = "error: refuses_no_allocator::push: calls a function that has no MIR",
+)
+
+canister_refusal_test(
+    name = "refuses_no_allocator_plain",
+    canister = ":refuses_no_allocator",
+    error = "error: alloc::alloc::give_back: calls a function that has no MIR",
+    optimized = False,
+)
+
+# `BRIEF-step-7.md` section 7.4: a canister that allocates, without the page runtime's MIR files, on both paths.
+canister_refusal_test(
+    name = "refuses_no_runtime_test",
+    canister = ":buffer_heap",
+    error = "error: heap::alloc::kept::keep: maps pages without the page runtime among the MIR files",
+    with_runtime = False,
+)
+
+canister_refusal_test(
+    name = "refuses_no_runtime_plain",
+    canister = ":buffer_heap",
+    error = "error: heap::mapping::fresh: maps pages without the page runtime among the MIR files",
+    optimized = False,
+    with_runtime = False,
+)

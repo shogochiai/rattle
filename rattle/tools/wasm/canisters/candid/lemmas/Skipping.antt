@@ -1,0 +1,135 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Skipping a value: what a reader leaves, without what it reads.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Err, List, None, Ok, Option, Result, Some, [], false, inl, inr, ltb, refl, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌≡◌, ◌≢◌, ◌∷◌, ◌⊎◌
+from RattleIntegers.Integer use ℤ
+from native.Bool use ltb-eq-true_iff
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.specs use field_at, size_of
+from Rattle.candid.specs.Lemmas.Header use some-inj
+from Rattle.candid.specs.Lemmas.Numbers use rest_of
+from Rattle.candid.specs.Message use Means, Read, Skips, Tree, Trees, and_then, read_fields, read_items, limit, of_le, read_bytes,
+    read_primitive, read_shape, read_sleb, read_uleb, shifted, signed_of
+from Rattle.candid.types use Error, Field, Shape, Types, «Type»
+
+pub rest-is : {A : Type 0} (o : Read A) (t : List ℕ) → rest_of o ≡ Some t → (a : A) × (o ≡ Some (a, t))
+rest-is None t h = absurd (cc h)
+rest-is (Some r) t h = let e : r.1 ≡ t = some-inj r.1 t h in (r.0, rw e refl)
+
+pub none-is : {A : Type 0} (o : Read A) → rest_of o ≡ None → o ≡ None
+none-is None h = refl
+none-is (Some r) h = absurd (cc h)
+
+-- A function of what is read changes nothing of what is left.
+pub rest-map : {A B : Type 0} (o : Read A) (f : A → B) → rest_of (and_then o (λ r. Some (f r.0, r.1))) ≡ rest_of o
+rest-map None f = refl
+rest-map (Some r) f = refl
+
+pub items-step : (r : List ℕ → Read Tree) (left : ℕ) (c c1 : List ℕ) (v : Tree) → r c ≡ Some (v, c1)
+  → rest_of (read_items r (suc left) c) ≡ rest_of (read_items r left c1)
+items-step r left c c1 v h = rw h (rest-map (read_items r left c1) (λ vs. Trees.More v vs))
+
+pub items-none : (r : List ℕ → Read Tree) (left : ℕ) (c : List ℕ) → r c ≡ None → rest_of (read_items r (suc left) c) ≡ None
+items-none r left c h = rw h refl
+
+pub fields-step : (r : «Type» → List ℕ → Read Tree) (types : Types) (first k left : ℕ) (c c1 : List ℕ) (f : Field) (v : Tree)
+  → field_at types first k ≡ Ok f → r f.ty c ≡ Some (v, c1)
+  → rest_of (read_fields r types first k (suc left) c) ≡ rest_of (read_fields r types first (suc k) left c1)
+fields-step r types first k left c c1 f v a h = rw (a, h) (rest-map (read_fields r types first (suc k) left c1) (λ vs. Trees.More v vs))
+
+pub fields-none : (r : «Type» → List ℕ → Read Tree) (types : Types) (first k left : ℕ) (c : List ℕ) (f : Field)
+  → field_at types first k ≡ Ok f → r f.ty c ≡ None → rest_of (read_fields r types first k (suc left) c) ≡ None
+fields-none r types first k left c f a h = rw (a, h) refl
+
+pub fields-out : (r : «Type» → List ℕ → Read Tree) (types : Types) (first k left : ℕ) (c : List ℕ) (e : Error)
+  → field_at types first k ≡ Err e → rest_of (read_fields r types first k (suc left) c) ≡ None
+fields-out r types first k left c e a = rw a refl
+
+pub vec-rest : (r : «Type» → List ℕ → Read Tree) (types : Types) (inner : «Type») (n : ℕ) (c c1 : List ℕ) → read_uleb c ≡ Some (n, c1)
+  → rest_of (read_shape r types (Ok (Shape.Vec inner)) c) ≡ rest_of (read_items (r inner) n c1)
+vec-rest r types inner n c c1 h = rw h (rest-map (read_items (r inner) n c1) (λ vs. Tree.Vec vs))
+
+pub record-rest : (r : «Type» → List ℕ → Read Tree) (types : Types) (first count : ℕ) (c : List ℕ)
+  → rest_of (read_shape r types (Ok (Shape.Record first count)) c) ≡ rest_of (read_fields r types first 0 count c)
+record-rest r types first count c = rest-map (read_fields r types first 0 count c) (λ vs. Tree.Record vs)
+
+-- ---- `Skips` along the readers
+
+pub skips-map : {A B : Type 0} (q : Result ⊤ Error) (o : Read A) (f : A → B) (rest : List ℕ) → Skips q o rest
+  → Skips q (and_then o (λ r. Some (f r.0, r.1))) rest
+skips-map (Ok u) o f rest m = (f m.0, rw m.1 refl)
+skips-map (Err e) o f rest (inl none) = inl (rw none refl)
+skips-map (Err e) o f rest (inr far) = inr far
+
+-- What `skip_number`, `skip_text` and `skip_principal` ensure.
+pub means-skips : {A : Type 0} (q : Result ⊤ Error) (o : Read A) (rest : List ℕ) → Means q (and_then o (λ r. Some (_, r.1))) rest → Skips q o rest
+means-skips (Ok u) o rest m = rest-is o rest (sym (rest-map o (λ a. u)) ∙ ap rest_of m)
+means-skips (Err e) o rest (s, inl none) = inl (none-is o (sym (rest-map o (λ a. _)) ∙ ap rest_of none))
+means-skips (Err e) o rest (s, inr far) = inr far
+
+pub skips-err : {A : Type 0} (q : Result ⊤ Error) (e : Error) (o : Read A) (rest : List ℕ) → Skips q o rest → q ≡ Err e → (o ≡ None) ⊎ (limit e ≡ true)
+skips-err q e o rest m h = subst (λ q. Skips q o rest) h m
+
+-- What `wire_shape` and `wire_field` give is what the table has.
+pub agreed : {A : Type 0} (r : Result A Error) (a : A) → ◌≡◌ {A = Result A Error} (Ok a) (elim r [ Ok s ↦ Ok s | Err _ ↦ Err Error.BadType ]) → r ≡ Ok a
+agreed (Ok s) a h = sym h
+agreed (Err e) a h = absurd (cc h)
+
+pub agreed-not : {A : Type 0} (r : Result A Error) (e : Error) → ◌≡◌ {A = Result A Error} (Err e) (elim r [ Ok s ↦ Ok s | Err _ ↦ Err Error.BadType ])
+  → (x : Error) × (r ≡ Err x)
+agreed-not (Ok s) e h = absurd (cc h)
+agreed-not (Err x) e h = (x, refl)
+
+pub skips-ok : {A : Type 0} (q : Result ⊤ Error) (o : Read A) (rest : List ℕ) {u : ⊤} → Skips q o rest → q ≡ Ok u → (a : A) × (o ≡ Some (a, rest))
+skips-ok q o rest {u} m h = subst (λ q. Skips q o rest) h m
+
+-- What `take` ensures.
+pub taken-rest : (o : Read (List ℕ)) (at start : ℕ) (rest : List ℕ) → and_then {B = ℕ × List ℕ} o (λ r. Some (at, r.1)) ≡ Some (start, rest) → rest_of o ≡ Some rest
+taken-rest o at start rest h = sym (rest-map o (λ r. at)) ∙ ap rest_of h
+
+-- The number types of a fixed size are as many bytes.
+pub fixed-rest : (ty : «Type») (bs : List ℕ) → size_of ty ≢ 0 → rest_of (read_primitive ty bs) ≡ rest_of (read_bytes (size_of ty) bs)
+fixed-rest «Type».Nat8 bs h = rest-map (read_bytes 1 bs) (λ r. Tree.Nat (of_le r))
+fixed-rest «Type».Nat16 bs h = rest-map (read_bytes 2 bs) (λ r. Tree.Nat (of_le r))
+fixed-rest «Type».Nat32 bs h = rest-map (read_bytes 4 bs) (λ r. Tree.Nat (of_le r))
+fixed-rest «Type».Nat64 bs h = rest-map (read_bytes 8 bs) (λ r. Tree.Nat (of_le r))
+fixed-rest «Type».Int8 bs h = rest-map (read_bytes 1 bs) (λ r. Tree.Int (signed_of 1 (of_le r)))
+fixed-rest «Type».Int16 bs h = rest-map (read_bytes 2 bs) (λ r. Tree.Int (signed_of 2 (of_le r)))
+fixed-rest «Type».Int32 bs h = rest-map (read_bytes 4 bs) (λ r. Tree.Int (signed_of 4 (of_le r)))
+fixed-rest «Type».Int64 bs h = rest-map (read_bytes 8 bs) (λ r. Tree.Int (signed_of 8 (of_le r)))
+fixed-rest «Type».Float32 bs h = rest-map (read_bytes 4 bs) (λ r. Tree.Float r)
+fixed-rest «Type».Float64 bs h = rest-map (read_bytes 8 bs) (λ r. Tree.Float r)
+fixed-rest «Type».Null bs h = absurd (h refl)
+fixed-rest «Type».Bool bs h = absurd (h refl)
+fixed-rest «Type».Nat bs h = absurd (h refl)
+fixed-rest «Type».Int bs h = absurd (h refl)
+fixed-rest «Type».Text bs h = absurd (h refl)
+fixed-rest «Type».Reserved bs h = absurd (h refl)
+fixed-rest «Type».Empty bs h = absurd (h refl)
+fixed-rest «Type».Principal bs h = absurd (h refl)
+fixed-rest («Type».At i) bs h = absurd (h refl)
+
+-- A signed number of any length ends where an unsigned one does.
+pub sleb-rest : (bs : List ℕ) → rest_of (read_sleb bs) ≡ rest_of (read_uleb bs)
+sleb-rest [] = refl
+sleb-rest (b ∷ bs) = elim (bool-cases (ltb b 64)) [
+    inl t ↦ let u : ltb b 128 ≡ true = (ltb-eq-true_iff b 128).1 (omega ((ltb-eq-true_iff b 64).0 t)) in rw (t, u) refl
+  | inr f ↦ elim (bool-cases (ltb b 128)) [
+      inl t ↦ rw (f, t) refl
+    | inr g ↦ rw (f, g) (rest-map (read_sleb bs) (λ z. shifted (b % 128) z) ∙ sleb-rest bs ∙ sym (rest-map (read_uleb bs) (λ n. b % 128 + 128 * n)))
+    ]
+  ]
+
+pub sleb-skips : (q : Result ⊤ Error) (bs rest : List ℕ) → Means q (and_then (read_uleb bs) (λ r. Some (_, r.1))) rest
+  → Means q (and_then (read_sleb bs) (λ r. Some (_, r.1))) rest
+sleb-skips q bs rest m = subst (λ o. Means q o rest) (go (read_uleb bs) (read_sleb bs) (sym (sleb-rest bs))) m
+  where
+    go : (a : Read ℕ) (b : Read ℤ) → rest_of a ≡ rest_of b → and_then {B = ⊤ × List ℕ} a (λ r. Some (_, r.1)) ≡ and_then {B = ⊤ × List ℕ} b (λ r. Some (_, r.1))
+    go None None h = refl
+    go None (Some y) h = absurd (cc h)
+    go (Some x) None h = absurd (cc h)
+    go (Some x) (Some y) h = let e : x.1 ≡ y.1 = some-inj x.1 y.1 h in rw e refl

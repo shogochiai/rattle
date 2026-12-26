@@ -1,0 +1,24 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Section 8.2 of `SPEC-step-6.md`: `AlignOf`, under the arguments of a generic function.
+
+struct Pair {
+    _a: u32,
+    _b: u8,
+}
+
+#[repr(align(64))]
+struct Line {
+    _x: u8,
+}
+
+fn align<T>() -> usize {
+    core::mem::align_of::<T>()
+}
+
+fn main() -> u8 {
+    // 1 + 2 + 4 + 8 + 4 + 64
+    let total = align::<u8>() + align::<u16>() + align::<u32>() + align::<u64>() + align::<Pair>() + align::<Line>();
+    if total == 83 { 32 } else { total as u8 }
+}

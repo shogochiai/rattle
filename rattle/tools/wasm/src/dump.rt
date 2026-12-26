@@ -1,0 +1,608 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The MIR of the functions that `main` reaches, or that a canister's entry points reach, as text.
+
+use crate::canister;
+use crate::frame;
+use crate::kept;
+use crate::lower::Linking;
+use crate::program;
+use crate::statics;
+use crate::types::{self, Class};
+use base::ItemId;
+use codegen::Unit;
+use layout::{Concrete, Environment, Types, View};
+use limits::CompilationConfig;
+use mir::{Body, FunctionRef, IntTy, Operand, Rvalue, Statement, Ty};
+use std::collections::BTreeMap;
+
+/// `dump-plain`: the dump of the MIR as given, and its error lines: those of the walk, and those of statics that
+/// can't be laid out. The error lines are also part of the dump.
+pub fn program_plain(units: &[Unit], limits: CompilationConfig, name: &str) -> Result<(String, Vec<String>), String> {
+    let functions = program::index(units);
+    let main = program::find_main(&functions, name)?;
+    let items = types::items(units, limits);
+    let mut table = Types::new(&items);
+    // A declared type, impl or function is shown by its name.
+    let type_names = declared_names(units);
+    let reached = program::instances(&functions, main, &mut table, &type_names);
+    Ok(render(units, &mut table, &functions, &type_names, &reached, &Linking::program(), &[], None))
+}
+
+/// `dump-canister-plain`: the dump of a canister's MIR as given, by section 8.9 of `SPEC-step-4.md`, or the errors
+/// found before the walk. With `kept`, of its kept module.
+pub fn canister_plain(units: &[Unit], limits: CompilationConfig, kept: bool) -> Result<(String, Vec<String>), String> {
+    let functions = program::index(units);
+    let items = types::items(units, limits);
+    let mut table = Types::new(&items);
+    let plan = canister::plan(units, &functions, &mut table)?;
+    Ok(canister_from(units, &functions, &mut table, &plan, kept))
+}
+
+/// `dump-canister`: the same for the optimized units, by section 8.4 of `SPEC-step-5.md`.
+pub fn canister(units: &[Unit], limits: CompilationConfig, kept: bool) -> Result<(String, Vec<String>), String> {
+    let entries = canister::entries(units, limits)?;
+    let runtime = program::runtime_roots(&program::index(units));
+    let mut roots = entries.ids.clone();
+    roots.extend(runtime.iter().cloned());
+    let optimized = crate::optimize::units(units, roots, limits)?;
+    let functions = program::index(&optimized);
+    program::check_runtime(&functions, &runtime)?;
+    let items = types::items(&optimized, limits);
+    let mut table = Types::new(&items);
+    let plan = entries.plan(&functions)?;
+    Ok(canister_from(&optimized, &functions, &mut table, &plan, kept))
+}
+
+fn canister_from(
+    units: &[Unit],
+    functions: &program::Functions<'_>,
+    table: &mut Types<'_>,
+    plan: &canister::Plan<'_>,
+    kept: bool,
+) -> (String, Vec<String>) {
+    let type_names = declared_names(units);
+    let reached = program::walk(functions, &plan.roots, &plan.imports, table, &type_names);
+    let linking = canister::linking(plan, &reached);
+    let mut lines = Vec::new();
+    lines.push(format!("imports: {}", linking.imports.len()));
+    for (index, it) in linking.imports.iter().enumerate() {
+        lines.push(format!("  import {index} {}.{}", it.module, it.name));
+    }
+    if kept {
+        // A kept module's export `canister_post_upgrade` is the guard, which is no instance. The numbers here are
+        // instance numbers, as everywhere in a dump: the guard and the start function have the two after the last.
+        let (exports, extra) = canister::kept_exports(plan, &linking, &reached);
+        lines.push(format!("exports: {}", exports.len()));
+        for it in &exports {
+            let number = it.function - linking.offset();
+            if it.function == extra.guard {
+                // The canister's own entry point of that name, which the guard calls, if there is one.
+                let own = extra.hook.map(|hook| hook - linking.offset());
+                let calls = match own.and_then(|own| Some((own, plan.roots.get(own as usize)?))) {
+                    Some((own, root)) => format!(", which calls fn {own} {}", root.name().as_str()),
+                    None => String::new(),
+                };
+                lines.push(format!("  export {} = fn {number}, the guard of a kept module{calls}", it.name));
+            } else if let Some(root) = plan.roots.get(number as usize) {
+                lines.push(format!("  export {} = fn {number} {}", it.name, root.name().as_str()));
+            }
+        }
+        return render(units, table, functions, &type_names, &reached, &linking, &lines, Some(&extra));
+    }
+    let exports = canister::exports(plan, &linking);
+    lines.push(format!("exports: {}", exports.len()));
+    for (number, (it, root)) in exports.iter().zip(plan.roots.iter()).enumerate() {
+        lines.push(format!("  export {} = fn {number} {}", it.name, root.name().as_str()));
+    }
+    render(units, table, functions, &type_names, &reached, &linking, &lines, None)
+}
+
+/// `dump`: the dump of a program from its optimized MIR, by section 8.5 of `SPEC-step-5.md`. `main` is found on the
+/// units as given, so that its error is that of `dump-plain`.
+pub fn program(units: &[Unit], limits: CompilationConfig, name: &str) -> Result<(String, Vec<String>), String> {
+    let functions = program::index(units);
+    let main = program::find_main(&functions, name)?.id();
+    let runtime = program::runtime_roots(&functions);
+    let mut roots = vec![main];
+    roots.extend(runtime.iter().cloned());
+    let optimized = crate::optimize::units(units, roots, limits)?;
+    program::check_runtime(&program::index(&optimized), &runtime)?;
+    program_plain(&optimized, limits, name)
+}
+
+/// The dump of the instances: after the first line, `header`, then each instance, the walk's errors and the
+/// statics. With `extra`, of a kept module, whose lines come last.
+fn render(
+    units: &[Unit],
+    table: &mut Types<'_>,
+    functions: &program::Functions<'_>,
+    type_names: &BTreeMap<ItemId, String>,
+    reached: &program::Instances<'_>,
+    linking: &Linking,
+    header: &[String],
+    extra: Option<&kept::Extra>,
+) -> (String, Vec<String>) {
+    let distinct = reached.functions();
+
+    let mut out = format!("instances: {} of {} functions\n", reached.order.len(), distinct.len());
+    for line in header {
+        out.push_str(&format!("{line}\n"));
+    }
+    for (number, it) in reached.order.iter().enumerate() {
+        let function = it.function.item().get();
+        let mut parameters = Vec::new();
+        let mut local = 0u32;
+        for ty in function.parameters.clone() {
+            parameters.push(format!("_{local}: {}", self::ty(ty)));
+            local += 1;
+        }
+        out.push_str(&format!(
+            "fn {number} {}({}) -> {}\n",
+            it.name,
+            parameters.join(", "),
+            self::ty(function.result),
+        ));
+        if !it.key.arguments.is_empty() {
+            let mut words = Vec::new();
+            for (index, argument) in it.key.arguments.iter().enumerate() {
+                words.push(format!("{index} = {}", concrete_name(table, type_names, *argument, 0)));
+            }
+            out.push_str(&format!("  generic arguments: {}\n", words.join(", ")));
+        }
+        for term in function.generics.terms.clone() {
+            out.push_str(&format!("  term {term:?}\n"));
+        }
+        let environment = match program::environment(table, it) {
+            Ok(environment) => {
+                layouts(&mut out, table, &environment, type_names);
+                Some(environment)
+            }
+            Err(what) => {
+                out.push_str(&format!("  no layouts: {what}\n"));
+                None
+            }
+        };
+        if !matches!(function.entry, mir::Entry::Start) {
+            out.push_str("  entry: resumes\n");
+        }
+        for ty in function.variables.clone() {
+            out.push_str(&format!("  let _{local}: {}\n", self::ty(ty)));
+            local += 1;
+        }
+        let mut shown = Vec::new();
+        if let Some(environment) = &environment {
+            frame_lines(&mut out, table, environment, &function);
+        }
+        let context = Calls { reached, functions, linking };
+        call_texts(table, environment.as_ref(), &context, function.body.clone(), &mut shown);
+        let mut next = 0;
+        body(&mut out, &shown, &mut next, function.body, 1);
+        out.push('\n');
+    }
+    let mut errors = Vec::new();
+    for line in &reached.errors {
+        out.push_str(&format!("{line}\n"));
+        errors.push(line.clone());
+    }
+    // The reached statics, in address order.
+    match statics::lay_out(units, &distinct, table, extra.is_some()) {
+        Ok(laid_out) => {
+            for (name, id) in &laid_out.order {
+                let Some(&(address, size)) = laid_out.addresses.get(id) else {
+                    continue;
+                };
+                let mut hex = Vec::new();
+                for i in 0..size {
+                    if let Some(byte) = laid_out.byte(address + i) {
+                        hex.push(format!("{byte:02x}"));
+                    }
+                }
+                out.push_str(&format!("static {name} at {address}, {size} bytes: {}\n", hex.join(" ")));
+            }
+            // Section 8.5 of `SPEC-step-6.md`: the thread locals follow, and start as zeros.
+            for (name, id) in &laid_out.thread_order {
+                let Some(&(address, size)) = laid_out.thread_locals.get(id) else {
+                    continue;
+                };
+                let zeros = vec!["00"; size as usize].join(" ");
+                out.push_str(&format!("thread local {name} at {address}, {size} bytes: {zeros}\n"));
+            }
+            // Task T10 of step 6: the table of the functions that pointers name, from entry 1 on.
+            for (i, number) in reached.table.iter().enumerate() {
+                if let Some(it) = reached.order.get(*number as usize) {
+                    out.push_str(&format!("table entry {} = fn {number} {}\n", i + 1, it.name));
+                }
+            }
+            // `BRIEF-step-7.md` section 4.4: the instances of the page runtime, in number order.
+            for (number, (it, marked)) in reached.order.iter().zip(reached.runtime.iter()).enumerate() {
+                if *marked {
+                    out.push_str(&format!("page runtime: fn {number} {}\n", it.name));
+                }
+            }
+            // A kept module (`kept.rt`): its two functions, by the numbers after the last instance's, the record,
+            // and the listing that the stamp is taken over.
+            if let Some(extra) = extra {
+                match kept::parts(&laid_out, extra) {
+                    Ok(parts) => {
+                        let first = linking.offset();
+                        out.push_str(&format!(
+                            "kept: fn {} is the guard, fn {} the start function\n",
+                            extra.guard - first,
+                            extra.start - first
+                        ));
+                        out.push_str(&format!(
+                            "kept: the record at {}, {} bytes, with the stamp {:016x}\n",
+                            kept::KEPT_BASE,
+                            kept::RECORD_SIZE,
+                            parts.stamp
+                        ));
+                        out.push_str(&format!("kept: a data segment of {} bytes\n", parts.segment.len()));
+                        if let Some(area) = &laid_out.kept {
+                            for line in area.listing.lines() {
+                                out.push_str(&format!("kept: {line}\n"));
+                            }
+                        }
+                    }
+                    Err(line) => {
+                        out.push_str(&format!("{line}\n"));
+                        errors.push(line);
+                    }
+                }
+            }
+        }
+        Err(lines) => {
+            for line in lines {
+                out.push_str(&format!("{line}\n"));
+                errors.push(line);
+            }
+        }
+    }
+    (out, errors)
+}
+
+/// The name of every declaration of every unit.
+pub fn declared_names(units: &[Unit]) -> BTreeMap<ItemId, String> {
+    let mut names = BTreeMap::new();
+    for unit in units {
+        for it in unit.declarations() {
+            names.insert(it.id(), String::from(it.name().as_str()));
+        }
+    }
+    names
+}
+
+/// What a call's text is looked up in.
+struct Calls<'c, 'u> {
+    reached: &'c program::Instances<'u>,
+    functions: &'c program::Functions<'u>,
+    linking: &'c Linking,
+}
+
+/// The text of each call's target, in the order in which `body` prints the calls: the instance or the import
+/// that `resolve` gives, or the call as it is and the error.
+fn call_texts(
+    table: &mut Types<'_>,
+    environment: Option<&Environment>,
+    context: &Calls<'_, '_>,
+    statements: Body<'_>,
+    out: &mut Vec<String>,
+) {
+    for statement in statements {
+        match statement {
+            Statement::Call(_, target, _) => {
+                let as_is = format!("{target:?}");
+                // After the name: a direct call's generic arguments, or a method call's target.
+                let after = match &target {
+                    FunctionRef::Function(_, arguments) if arguments.len() == 0 => String::new(),
+                    FunctionRef::Function(_, arguments) => format!(" with {arguments:?}"),
+                    _ => format!(" by {as_is}"),
+                };
+                let found = match environment {
+                    Some(environment) => program::resolve(table, environment, &context.linking.functions, target),
+                    None => Err(String::from("the caller has no environment")),
+                };
+                let name_of = |id: ItemId| match context.functions.get(&id) {
+                    Some(it) => String::from(it.name().as_str()),
+                    None => format!("{id:?} (no MIR)"),
+                };
+                let text = match found {
+                    Ok(program::Target::Instance(key)) => {
+                        let name = name_of(key.id);
+                        match context.reached.numbers.get(&key) {
+                            Some(number) => format!("{number} {name}{after}"),
+                            None => format!("{name}{after}"),
+                        }
+                    }
+                    Ok(program::Target::Import(id)) => {
+                        let import = match context.linking.functions.get(&id) {
+                            Some(Ok(row)) => context.linking.rows.get(row).and_then(|(index, _)| {
+                                context.linking.imports.get(*index as usize).map(|it| (*index, it))
+                            }),
+                            _ => None,
+                        };
+                        match import {
+                            Some((index, it)) => format!("import {index} {}.{}", it.module, it.name),
+                            None => format!("{} (an import that fits no row)", name_of(id)),
+                        }
+                    }
+                    Err(what) => format!("{as_is}, error: {what},"),
+                };
+                out.push(text);
+            }
+            Statement::WithStorage(_, _, inner)
+            | Statement::WithWitness(_, _, _, _, inner)
+            | Statement::Block(inner)
+            | Statement::Loop(inner) => call_texts(table, environment, context, inner, out),
+            Statement::Cond(_, on_true, on_false) => {
+                call_texts(table, environment, context, on_true, out);
+                call_texts(table, environment, context, on_false, out);
+            }
+            Statement::Switch(_, arms, otherwise) => {
+                for mir::Arm { keys: _, body: inner } in arms {
+                    call_texts(table, environment, context, inner, out);
+                }
+                call_texts(table, environment, context, otherwise, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The slot of each aggregate local and each `WithStorage`, and the frame's size.
+fn frame_lines(out: &mut String, table: &mut Types<'_>, environment: &Environment, function: &mir::Function<'_>) {
+    let mut classes = Vec::new();
+    for ty in function.parameters.clone() {
+        classes.push(types::class(table, environment, ty));
+    }
+    for ty in function.variables.clone() {
+        classes.push(types::class(table, environment, ty));
+    }
+    match frame::plan(table, environment, &classes, function.body.clone()) {
+        Ok(plan) => {
+            for (local, slot) in plan.local_slots.iter().enumerate() {
+                if let Some(offset) = slot {
+                    out.push_str(&format!("  slot of _{local} at {offset}\n"));
+                }
+            }
+            for (index, offset) in plan.storage.iter().enumerate() {
+                out.push_str(&format!("  slot of WithStorage {index} at {offset}\n"));
+            }
+            out.push_str(&format!("  frame size {}\n", plan.size));
+        }
+        Err(what) => out.push_str(&format!("  no frame: {what}\n")),
+    }
+}
+
+/// For each generic parameter and term that names a type: its class, and the layout and shape of an aggregate.
+fn layouts(
+    out: &mut String,
+    table: &mut Types<'_>,
+    environment: &Environment,
+    names: &BTreeMap<ItemId, String>,
+) {
+    // `index` is the MIR's own: the generic parameters first, then the terms of `generics.terms`.
+    for index in 0..environment.len() {
+        let Ok(concrete) = environment.lookup(index) else {
+            out.push_str(&format!("  term {index}: no value\n"));
+            continue;
+        };
+        if !table.owns(concrete) || matches!(table.try_view(concrete), Some(View::Const(_) | View::Witness(_))) {
+            continue;
+        }
+        let shown = concrete_name(table, names, concrete, 0);
+        match types::class_of(table, concrete) {
+            Ok(Class::Memory(aggregate)) => {
+                out.push_str(&format!(
+                    "  term {index} = {shown}: Memory, size {}, align {}",
+                    aggregate.size, aggregate.align
+                ));
+                out.push_str(&shape(table, names, aggregate));
+                out.push('\n');
+            }
+            Ok(class) => out.push_str(&format!("  term {index} = {shown}: {class:?}\n")),
+            Err(what) => out.push_str(&format!("  term {index} = {shown}: refused: {what}\n")),
+        }
+    }
+}
+
+/// The variants, tags and fields of an aggregate, or the stride of an array.
+pub fn shape(table: &mut Types<'_>, names: &BTreeMap<ItemId, String>, aggregate: types::Aggregate) -> String {
+    let mut text = String::new();
+    if let Some((element, count)) = types::array(table, aggregate.ty) {
+        // The stride is the element's size, also when there are no elements.
+        let stride = match types::class_of(table, element) {
+            Ok(class) => frame::size_and_align(class).0.to_string(),
+            Err(what) => format!("unknown: {what}"),
+        };
+        return format!(
+            "; {count} elements of {}, stride {stride}",
+            concrete_name(table, names, element, 0)
+        );
+    }
+    let tags = match types::tags(table, aggregate) {
+        Ok(tags) => tags,
+        Err(what) => return format!("; {what}"),
+    };
+    if tags.size != 0 {
+        text.push_str(&format!("; tag at {}, {} bytes", tags.offset, tags.size));
+    }
+    if let Some(untagged) = tags.untagged {
+        text.push_str(&format!("; untagged variant {untagged}"));
+    }
+    let variants = types::variant_count(table, aggregate).unwrap_or(0);
+    for variant in 0..variants {
+        let number = tags.numbers.iter().find(|pair| pair.0 == variant).map(|pair| pair.1);
+        match number {
+            Some(number) => text.push_str(&format!("; variant {variant}: tag {number}")),
+            None => text.push_str(&format!("; variant {variant}: tag none")),
+        }
+        let fields = types::field_count(table, aggregate, variant).unwrap_or(0);
+        for index in 0..fields {
+            match types::field(table, aggregate, variant, index) {
+                Ok((offset, ty)) => text.push_str(&format!(
+                    "; field {index} at {offset}: {}",
+                    concrete_name(table, names, ty, 0)
+                )),
+                Err(what) => text.push_str(&format!("; field {index}: {what}")),
+            }
+        }
+    }
+    text
+}
+
+/// A type's name, as far as it can be told.
+pub fn concrete_name(table: &Types<'_>, names: &BTreeMap<ItemId, String>, concrete: Concrete, depth: u32) -> String {
+    if depth > 8 || !table.owns(concrete) {
+        return String::from("..");
+    }
+    match table.try_view(concrete) {
+        Some(View::Scalar(scalar)) => ty(scalar),
+        Some(View::Array(element, count)) => {
+            format!("[{}; {count}]", concrete_name(table, names, element, depth + 1))
+        }
+        Some(View::Instance(id) | View::Witness(id)) => {
+            let name = match names.get(&id) {
+                Some(name) => name.clone(),
+                None => format!("{id:?}"),
+            };
+            let mut words = Vec::new();
+            for argument in table.arguments_of(concrete) {
+                words.push(concrete_name(table, names, argument, depth + 1));
+            }
+            if words.is_empty() {
+                name
+            } else {
+                format!("{name}<{}>", words.join(", "))
+            }
+        }
+        Some(View::Const(n)) => format!("{n}"),
+        Some(other) => format!("{other:?}"),
+        None => String::from("?"),
+    }
+}
+
+pub fn int_ty(ty: IntTy) -> &'static str {
+    match ty {
+        IntTy::U8 => "U8",
+        IntTy::U16 => "U16",
+        IntTy::U32 => "U32",
+        IntTy::U64 => "U64",
+        IntTy::U128 => "U128",
+        IntTy::I8 => "I8",
+        IntTy::I16 => "I16",
+        IntTy::I32 => "I32",
+        IntTy::I64 => "I64",
+        IntTy::I128 => "I128",
+    }
+}
+
+pub fn ty(ty: Ty) -> String {
+    match ty {
+        Ty::Unit => String::from("Unit"),
+        Ty::Bool => String::from("Bool"),
+        Ty::Usize => String::from("Usize"),
+        Ty::Isize => String::from("Isize"),
+        Ty::Int(it) => String::from(int_ty(it)),
+        Ty::Term(index) => format!("Term({index})"),
+        other => format!("{other:?}"),
+    }
+}
+
+pub fn operand(op: Operand) -> String {
+    match op {
+        Operand::Copy(local) => format!("_{local}"),
+        Operand::Constant(t, bits) => format!("const {} {bits}", ty(t)),
+        Operand::WideConstant(t, bits) => format!("wide const {} {bits}", ty(t)),
+    }
+}
+
+fn rvalue(rv: Rvalue<'_>) -> String {
+    match rv {
+        Rvalue::Operand(op) => format!("Operand({})", operand(op)),
+        Rvalue::Unary(op, t, a) => format!("Unary({op:?}, {}, {})", ty(t), operand(a)),
+        Rvalue::Binary(op, t, a, b) => {
+            format!("Binary({op:?}, {}, {}, {})", ty(t), operand(a), operand(b))
+        }
+        Rvalue::Cast(from, to, a) => format!("Cast({}, {}, {})", ty(from), ty(to), operand(a)),
+        Rvalue::TruncatingCast(from, to, a) => {
+            format!("TruncatingCast({}, {}, {})", ty(from), ty(to), operand(a))
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+fn operands(list: mir::List<'_, Operand>) -> String {
+    let mut words = Vec::new();
+    for op in list {
+        words.push(operand(op));
+    }
+    words.join(", ")
+}
+
+fn line(out: &mut String, depth: usize, text: &str) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+    out.push_str(text);
+    out.push('\n');
+}
+
+/// `calls` has the text of each call's target, in order, and `next` is the next one's position.
+fn body(out: &mut String, calls: &[String], next: &mut usize, statements: Body<'_>, depth: usize) {
+    if statements.is_empty() {
+        line(out, depth, "(nothing)");
+        return;
+    }
+    for statement in statements {
+        match statement {
+            Statement::Assign(local, rv) => line(out, depth, &format!("_{local} = {}", rvalue(rv))),
+            Statement::Call(local, _, arguments) => {
+                let target = calls.get(*next).cloned().unwrap_or_default();
+                *next += 1;
+                line(out, depth, &format!("_{local} = call {target}({})", operands(arguments)));
+            }
+            Statement::WithStorage(local, t, inner) => {
+                line(out, depth, &format!("WithStorage _{local}: {}", ty(t)));
+                body(out, calls, next, inner, depth + 1);
+            }
+            Statement::WithWitness(table, trait_id, _, _, inner) => {
+                line(out, depth, &format!("WithWitness {} {trait_id:?}", operand(table)));
+                body(out, calls, next, inner, depth + 1);
+            }
+            Statement::Cond(test, on_true, on_false) => {
+                line(out, depth, &format!("Cond {}", operand(test)));
+                body(out, calls, next, on_true, depth + 1);
+                line(out, depth, "else");
+                body(out, calls, next, on_false, depth + 1);
+            }
+            Statement::Switch(test, arms, otherwise) => {
+                line(out, depth, &format!("Switch {}", operand(test)));
+                for mir::Arm { keys, body: inner } in arms {
+                    let mut words = Vec::new();
+                    for key in keys {
+                        words.push(format!("{key}"));
+                    }
+                    line(out, depth, &format!("case {}", words.join(" | ")));
+                    body(out, calls, next, inner, depth + 1);
+                }
+                line(out, depth, "otherwise");
+                body(out, calls, next, otherwise, depth + 1);
+            }
+            Statement::Block(inner) => {
+                line(out, depth, "Block");
+                body(out, calls, next, inner, depth + 1);
+            }
+            Statement::Loop(inner) => {
+                line(out, depth, "Loop");
+                body(out, calls, next, inner, depth + 1);
+            }
+            Statement::Exit(levels) => line(out, depth, &format!("Exit({levels})")),
+            Statement::Return(op) => line(out, depth, &format!("Return {}", operand(op))),
+            Statement::Abort(kind) => line(out, depth, &format!("Abort({kind:?})")),
+            Statement::Unreachable => line(out, depth, "Unreachable"),
+            other => line(out, depth, &format!("{other:?}")),
+        }
+    }
+}

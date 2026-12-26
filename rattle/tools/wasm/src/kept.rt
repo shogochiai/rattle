@@ -1,0 +1,323 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A kept module: a canister's module that is installed onto the memory of the module before it, and keeps the
+//! canister's state that way (`NOTES-upgrades-step-2.md`). The Internet Computer hands the memory on when the upgrade
+//! asks for it and the new module has the custom section `SECTION`.
+//!
+//! Such a module differs from another canister's in five things. Its statics are in two areas, one that every
+//! instance writes anew and one that is kept. Its data is a passive segment, so that nothing is written unless the
+//! module's own code writes it. It has a start function, which writes the first area, and the second one only in a
+//! new memory; in a kept memory it compares the record there with the module, and traps unless the module fits. Its
+//! `canister_post_upgrade` goes through a guard, which traps when the memory was new. And its memory has the same
+//! first size in every version.
+
+use crate::lower::STATICS_BASE;
+use crate::statics::Statics;
+use wasm_encoder::{Code, Export, Function, ValType, op};
+
+/// The name of the custom section that the Internet Computer asks of a module that keeps its memory. It is empty.
+pub const SECTION: &str = "icp:private enhanced-orthogonal-persistence";
+
+/// Where the kept area starts: the record, then the writable statics and the thread locals. Below it, from
+/// `STATICS_BASE`, is the module area: the statics that aren't writable, and then the tool's own texts and flag.
+pub const KEPT_BASE: u64 = 2097152;
+
+/// Where the kept area ends, and the heap's first page starts.
+pub const HEAP_BASE: u64 = 4194304;
+
+/// The memory's first size in pages, in every kept module: up to `HEAP_BASE`. A module that asked for more than the
+/// module before it would meet a memory that is smaller than it declares.
+pub const PAGES: u64 = 64;
+
+/// The statics of the module area end here at the latest: the room after them is for the tool's texts and flag.
+pub const MODULE_LIMIT: u64 = KEPT_BASE - 4096;
+
+/// The record, at `KEPT_BASE`: four words of 8 bytes, low byte first.
+///
+/// | Offset | Word |
+/// |---|---|
+/// | 0 | `MAGIC` |
+/// | 8 | `VERSION`, of this record and of the memory map |
+/// | 16 | the stamp of the module that wrote the kept area |
+/// | 24 | the length of the module area as the installed module wrote it |
+pub const RECORD_SIZE: u64 = 32;
+
+/// The bytes `ratlkept`.
+const MAGIC: u64 = 0x7470656b6c746172;
+const VERSION: u64 = 1;
+
+/// The texts that the two functions trap with.
+const FORMAT: &str = "kept: the memory's record has another format than this module's";
+const STAMP: &str = "kept: the memory's statics are not this module's";
+const NONE: &str = "kept: the memory has no record and is not new";
+const NEW: &str = "kept: an upgrade to this module has to keep the memory of a kept module";
+
+/// The export that the guard takes.
+const HOOK: &str = "canister_post_upgrade";
+
+/// Two runs of bytes with fewer zeros than this between them are copied as one: a copy takes about that many bytes
+/// of code.
+const GAP: usize = 16;
+
+/// The stamp of a kept area: FNV-1a, 64 bits, over its listing and then over its bytes as a new memory gets them,
+/// with zeros where the record goes.
+///
+/// The listing has each static's name, address, size and alignment, so a module with another static, or one of
+/// another size or at another place, has another stamp. The bytes are in it for the statics that are in the kept
+/// area and are never written. The compiler calls a static writable unless its type is plain data, so one whose
+/// type has a function pointer or a raw pointer in it, or an array of more than 2^20 elements, is kept though
+/// nothing writes it: the memory holds what the module before wrote there. With the bytes in the stamp, a kept
+/// memory is this module's only if those are the bytes that this module would write. The same holds for a pointer
+/// to a constant in a static's first value: a module whose constants are at other addresses has another stamp. The
+/// price is that a module can't change the first value of a static that is written either.
+pub fn stamp(listing: &str, image: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in listing.as_bytes().iter().chain(image.iter()) {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// The Wasm function indices of a kept module's two functions, which follow its instances, and of the entry point
+/// that the guard calls, if the canister has one.
+#[derive(Clone, Copy, Debug)]
+pub struct Extra {
+    pub guard: u32,
+    pub start: u32,
+    pub hook: Option<u32>,
+}
+
+/// Puts the guard in the place of `canister_post_upgrade` among the exports, or adds that export where the order of
+/// the names has it. `first` is the function index after the last instance.
+pub fn extra(exports: &mut Vec<Export>, first: u32) -> Extra {
+    let (guard, start) = (first, first + 1);
+    let mut hook = None;
+    for it in exports.iter_mut() {
+        if it.name.as_str() == HOOK {
+            hook = Some(it.function);
+            it.function = guard;
+        }
+    }
+    if hook.is_none() {
+        let place = exports.iter().position(|it| it.name.as_bytes() > HOOK.as_bytes()).unwrap_or(exports.len());
+        exports.insert(place, Export { name: String::from(HOOK), function: guard });
+    }
+    Extra { guard, start, hook }
+}
+
+/// What a kept module has beyond its instances.
+pub struct Parts {
+    /// The module's one data segment, which is passive: the module area's bytes, and then each run of the kept
+    /// area's that isn't zeros.
+    pub segment: Vec<u8>,
+    pub guard: Function,
+    pub start: Function,
+    /// The stamp in the record.
+    pub stamp: u64,
+}
+
+/// A text of the module area: its address and its length.
+#[derive(Clone, Copy)]
+struct Text {
+    address: u64,
+    length: u64,
+}
+
+/// Appends `text` to the module area's bytes.
+fn place(module: &mut Vec<u8>, text: &str) -> Text {
+    let address = STATICS_BASE + module.len() as u64;
+    module.extend_from_slice(text.as_bytes());
+    Text { address, length: text.len() as u64 }
+}
+
+/// The runs of `image` that aren't zeros, as `(offset, length)`, in order. Runs with fewer than `GAP` zeros between
+/// them are one run.
+pub fn runs(image: &[u8]) -> Vec<(usize, usize)> {
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < image.len() {
+        if image.get(at).copied().unwrap_or(0) == 0 {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        let mut end = at + 1;
+        let mut next = end;
+        while next < image.len() && next - end < GAP {
+            if image.get(next).copied().unwrap_or(0) != 0 {
+                end = next + 1;
+            }
+            next += 1;
+        }
+        found.push((start, end - start));
+        at = end;
+    }
+    found
+}
+
+fn write_word(image: &mut Vec<u8>, offset: usize, word: u64) -> Result<(), String> {
+    for (i, byte) in word.to_le_bytes().iter().enumerate() {
+        let Some(place) = image.get_mut(offset + i) else {
+            return Err(String::from("error: internal error: a kept area without room for its record"));
+        };
+        *place = *byte;
+    }
+    Ok(())
+}
+
+/// `ic0.trap` with a text, which is import 0 of every canister. It doesn't return.
+fn trap(code: &mut Code, text: Text) {
+    code.i64_const(text.address as i64);
+    code.i64_const(text.length as i64);
+    code.call(0);
+    code.op(op::UNREACHABLE);
+}
+
+/// The word at `address`.
+fn load(code: &mut Code, address: u64) {
+    code.i64_const(address as i64);
+    code.memory(op::I64_LOAD);
+}
+
+/// The data segment and the two functions of a kept module whose statics are laid out.
+pub fn parts(statics: &Statics, extra: &Extra) -> Result<Parts, String> {
+    let Some(kept) = &statics.kept else {
+        return Err(String::from("error: internal error: a kept module without a kept area"));
+    };
+
+    // The module area: the statics that aren't writable, then the texts, then the flag, a word that is 1 while the
+    // instance runs on a memory that it found new.
+    let mut module = statics.data.clone();
+    let format = place(&mut module, FORMAT);
+    let other = place(&mut module, STAMP);
+    let none = place(&mut module, NONE);
+    let new = place(&mut module, NEW);
+    while module.len() % 8 != 0 {
+        module.push(0);
+    }
+    let flag = STATICS_BASE + module.len() as u64;
+    module.extend_from_slice(&[0u8; 8]);
+    let length = module.len() as u64;
+    let area = KEPT_BASE - STATICS_BASE;
+    if length > area || kept.image.len() as u64 > HEAP_BASE - KEPT_BASE {
+        return Err(String::from("error: internal error: a kept module's statics beyond their areas"));
+    }
+
+    // The kept area as a new memory gets it: the record, then the statics as they start.
+    let stamp = stamp(&kept.listing, &kept.image);
+    let mut image = kept.image.clone();
+    write_word(&mut image, 0, MAGIC)?;
+    write_word(&mut image, 8, VERSION)?;
+    write_word(&mut image, 16, stamp)?;
+    write_word(&mut image, 24, length)?;
+    let runs = runs(&image);
+    let mut segment = module;
+    let mut copies = Vec::new();
+    for (offset, size) in runs {
+        let Some(bytes) = image.get(offset..offset + size) else {
+            return Err(String::from("error: internal error: a run of bytes beyond the kept area"));
+        };
+        copies.push((KEPT_BASE + offset as u64, segment.len(), size));
+        segment.extend_from_slice(bytes);
+    }
+    // `memory.init` takes the offset in the segment and the length as `i32`.
+    if segment.len() > i32::MAX as usize {
+        return Err(String::from("error: internal error: a data segment of 2 GiB or more"));
+    }
+
+    // The start function. Local 0 is the length of the module area that the module before this one wrote.
+    let mut code = Code::new();
+    // The module area, texts included, so that the traps below have their texts.
+    code.i64_const(STATICS_BASE as i64);
+    code.i32_const(0);
+    code.i32_const(length as i32);
+    code.memory_init();
+    load(&mut code, KEPT_BASE);
+    code.i64_const(MAGIC as i64);
+    code.op(op::I64_EQ);
+    code.begin(op::IF);
+    {
+        // A record: the memory is kept, and it has to be this module's.
+        load(&mut code, KEPT_BASE + 8);
+        code.i64_const(VERSION as i64);
+        code.op(op::I64_NE);
+        code.begin(op::IF);
+        trap(&mut code, format);
+        code.op(op::END);
+        load(&mut code, KEPT_BASE + 16);
+        code.i64_const(stamp as i64);
+        code.op(op::I64_NE);
+        code.begin(op::IF);
+        trap(&mut code, other);
+        code.op(op::END);
+        load(&mut code, KEPT_BASE + 24);
+        code.local_tee(0);
+        code.i64_const(area as i64);
+        code.op(op::I64_GT_U);
+        code.begin(op::IF);
+        trap(&mut code, format);
+        code.op(op::END);
+        // What the module before this one wrote beyond this module's own area is zeros again.
+        code.local_get(0);
+        code.i64_const(length as i64);
+        code.op(op::I64_GT_U);
+        code.begin(op::IF);
+        code.i64_const((STATICS_BASE + length) as i64);
+        code.i32_const(0);
+        code.local_get(0);
+        code.i64_const(length as i64);
+        code.op(op::I64_SUB);
+        code.memory_fill();
+        code.op(op::END);
+        code.i64_const((KEPT_BASE + 24) as i64);
+        code.i64_const(length as i64);
+        code.memory(op::I64_STORE);
+    }
+    code.op(op::ELSE);
+    {
+        // No record. A new memory has its first size, and zeros where the record goes; any other memory was kept
+        // from a module that isn't a kept module of this format.
+        code.memory_size();
+        code.i64_const(PAGES as i64);
+        code.op(op::I64_XOR);
+        for word in 0..4 {
+            load(&mut code, KEPT_BASE + 8 * word);
+            code.op(op::I64_OR);
+        }
+        code.i64_const(0);
+        code.op(op::I64_NE);
+        code.begin(op::IF);
+        trap(&mut code, none);
+        code.op(op::END);
+        // The kept area of a new memory is zeros, so only the other bytes are written.
+        for (address, offset, size) in &copies {
+            code.i64_const(*address as i64);
+            code.i32_const(*offset as i32);
+            code.i32_const(*size as i32);
+            code.memory_init();
+        }
+        code.i64_const(flag as i64);
+        code.i64_const(1);
+        code.memory(op::I64_STORE);
+    }
+    code.op(op::END);
+    let start = Function { parameters: Vec::new(), results: Vec::new(), locals: vec![ValType::I64], code };
+
+    // The guard: an upgrade that didn't keep the memory is refused, and any other goes on to the canister's own
+    // `canister_post_upgrade`.
+    let mut code = Code::new();
+    load(&mut code, flag);
+    code.i64_const(0);
+    code.op(op::I64_NE);
+    code.begin(op::IF);
+    trap(&mut code, new);
+    code.op(op::END);
+    if let Some(hook) = extra.hook {
+        code.call(hook);
+    }
+    let guard = Function { parameters: Vec::new(), results: Vec::new(), locals: Vec::new(), code };
+
+    Ok(Parts { segment, guard, start, stamp })
+}

@@ -1,0 +1,76 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The library's sorts, which reach the intrinsic `Select` (NOTES-select.md): `core`'s `sort_unstable`,
+//! `sort_unstable_by` and `select_nth_unstable` on the argument's bytes in an array on the stack, and `std`'s stable
+//! `sort` on them in a `Vec` on `heap::Heap`. Arguments and replies are raw bytes.
+
+use alloc::vec::Vec;
+use heap::Heap;
+use std::slice::Sort;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// The longest argument.
+const MAX: usize = 256;
+
+/// `sort_unstable` of `core`: replies with the bytes in order.
+#[unsafe(export_name = "canister_query_unstable")]
+pub extern "C" fn unstable() {
+    let mut buffer = [0u8; MAX];
+    let size = ic0::argument(&mut buffer);
+    let (bytes, _) = buffer.split_at_mut(size);
+    bytes.sort_unstable();
+    ic0::reply(bytes);
+}
+
+/// `sort_unstable_by` of `core` with the reverse order: replies with the bytes from the largest.
+#[unsafe(export_name = "canister_query_unstable_by")]
+pub extern "C" fn unstable_by() {
+    let mut buffer = [0u8; MAX];
+    let size = ic0::argument(&mut buffer);
+    let (bytes, _) = buffer.split_at_mut(size);
+    bytes.sort_unstable_by(|a, b| b.cmp(a));
+    ic0::reply(bytes);
+}
+
+/// `select_nth_unstable` of `core`: the first byte is the index, the rest are the items. Replies with the item at the
+/// index, and 1 if nothing before it is larger and nothing after it smaller, else 0.
+#[unsafe(export_name = "canister_query_nth")]
+pub extern "C" fn nth() {
+    let mut buffer = [0u8; MAX];
+    let size = ic0::argument(&mut buffer);
+    let (index, items) = buffer.split_at_mut(1);
+    let index = index[0] as usize;
+    let (items, _) = items.split_at_mut(size - 1);
+    let (before, chosen, after) = items.select_nth_unstable(index);
+    let value = *chosen;
+    let mut apart = 1u8;
+    for x in before.iter() {
+        if *x > value {
+            apart = 0;
+        }
+    }
+    for x in after.iter() {
+        if *x < value {
+            apart = 0;
+        }
+    }
+    ic0::reply(&[value, apart]);
+}
+
+/// The stable `sort` of `std`, with its buffer on the heap: replies with the bytes in order.
+#[unsafe(export_name = "canister_query_stable")]
+pub extern "C" fn stable() {
+    let mut buffer = [0u8; MAX];
+    let size = ic0::argument(&mut buffer);
+    let mut bytes = Vec::new();
+    let mut i = 0;
+    while i < size {
+        bytes.push(buffer[i]);
+        i += 1;
+    }
+    bytes.as_mut_slice().sort();
+    ic0::reply(bytes.as_slice());
+}

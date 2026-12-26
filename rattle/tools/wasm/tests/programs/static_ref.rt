@@ -1,0 +1,9 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+static A: u32 = 11;
+static B: &u32 = &A;
+
+fn main() -> u8 {
+    (*B + 1) as u8
+}

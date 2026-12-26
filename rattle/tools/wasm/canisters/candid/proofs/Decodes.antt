@@ -1,0 +1,745 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Decoder::decode` gives what the specification reads and fits, for every message.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Decodes ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Err, None, Ok, Some, Option, Result, inl, inr, length, ltb, refl, true, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bool use ltb-eq-true_iff
+from native.List use drop, get_elem?, length-drop, length-take_of_le, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.crate.needs use impl-Decoder-decode-returns-in_err-start-clause-gives-goal,
+    impl-Decoder-decode-returns-then-count-eq0-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-decode-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-have-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-field-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-node-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-skip-2-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-field-2-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-node-2-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-field-3-clause-gives-goal,
+    impl-Decoder-decode-returns-in_err-node-3-clause-gives-goal,
+    impl-Decoder-decode-returns-clause-gives-goal,
+    impl-Decoder-decode-returns-clause-grew-goal,
+    impl-Decoder-decode-loop-k-in-Record-3-init-goal
+from Rattle.candid.specs use Grows, Increasing, field_at, node_at, piece, shape
+from Rattle.candid.specs.Lemmas.Holding use holds-grows
+from Rattle.candid.specs.Lemmas.Fitting use AllKnown, Fails, RecordFit, fill-end, fill-fail, fill-start, find-sound, gives-as, gives-err, gives-ok, items-end, items-fail, misfits, ok-inj,
+    parts-fail, parts-none, parts-out, stands-err
+from Rattle.candid.specs.Lemmas.Numbers use bytes-at, means-err, means-ok, rest_of
+from Rattle.candid.specs.Lemmas.Shapes use at-primitive, case-none, ok-or-err, blob-fit, blob-read, bytes-back, bytes_as, case-fails, off-primitive, off-record, off-variant, off-vec, service-gives, stays-list
+from Rattle.candid.specs.Lemmas.Skipping use agreed, agreed-not, none-is, rest-map, skips-err, skips-ok
+from Rattle.candid.specs.Lemmas.Tables use enc-cases, grows-items, grows-node, grows-refl, grows-trans, node-last, piece-end, shape-record
+from Rattle.candid.specs.Message use Fit, Tree, as_list, and_then, Gives, find_id, fit, fit_opt, fit_primitive, fit_shape, read_bytes, read_primitive, read_service, read_value
+from Rattle.candid.types use Error, Service as KindService, Shape, Value, «Type»
+
+some-of : {A : Type 0} (o : Option A) (e : Error) (a : A) → ◌≡◌ {A = Result A Error} (elim o [ Some v ↦ Ok v | None ↦ Err e ]) (Ok a) → o ≡ Some a
+some-of None e a h = absurd (cc h)
+some-of (Some v) e a h = ap (λ q. elim q [ Ok x ↦ Some x | Err _ ↦ None ]) h
+
+pub impl-Decoder-decode-returns-in_err-start-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-start-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-start-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-start-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-start-clause-gives known (suc zero) (suc f) hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-start-clause-gives known (suc (suc r)) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let have = known.in-Vec-wire_shape.field-0 in
+    let inner = known.in-Vec.field-0 in
+    let hs : shape W ty ≡ Ok (Shape.Vec have) = sh ∙ ap (λ s. Ok s) known.in-Vec-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Vec inner) = wsh ∙ ap (λ s. Ok s) known.in-Vec.is in
+    let n = known.in_ok-count.field-0 in
+    let S = known.borrow-size.new in
+    let now = drop S.at S.input in
+    let u = rw start at (means-ok known.size-count.result n _ _ known.size-count.ensures.means known.in_ok-count.is) in
+    let under : S.at ≤ length S.input = known.size-count.ensures.within (rw (sk.3, sk.0) h) in
+    let bytes : inner ≡ «Type».Nat8 = grind (known.eq.ensures.value, known.if-eq.is) in
+    let blob : (have ≡ «Type».Nat8) ⊎ (n ≡ 0) = elim known.after-if-eq-then-eq.branch [
+        inl w ↦ inl ((grind (known.eq-then-eq.ensures.value, w.if-eq-then-eq.is)))
+      | inr w ↦ inr w.if-count-eq0.is
+      ] in
+    elim (means-err known.take-start.result known.in_err-start.field-0 _ _ (known.take-start.ensures.means under) known.in_err-start.is).1 [
+      inl none ↦
+        let short : read_bytes n now ≡ None =
+          none-is (read_bytes n now) (sym (rest-map (read_bytes n now) (λ a. S.at)) ∙ ap rest_of none) in
+        inl (rw (hs, u, blob-read r W have n now blob, short) refl)
+    | inr far ↦ inr (inl far)
+    ]
+
+pub impl-Decoder-decode-returns-then-count-eq0-clause-gives {𝓁} : impl-Decoder-decode-returns-then-count-eq0-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-then-count-eq0-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-then-count-eq0-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-then-count-eq0-clause-gives known (suc zero) (suc f) hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-then-count-eq0-clause-gives known (suc (suc r)) (suc zero) hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-then-count-eq0-clause-gives known (suc (suc r)) (suc (suc f)) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit (suc f) W T in
+    let have = known.in-Vec-wire_shape.field-0 in
+    let inner = known.in-Vec.field-0 in
+    let hs : shape W ty ≡ Ok (Shape.Vec have) = sh ∙ ap (λ s. Ok s) known.in-Vec-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Vec inner) = wsh ∙ ap (λ s. Ok s) known.in-Vec.is in
+    let n = known.in_ok-count.field-0 in
+    let S = known.borrow-size.new in
+    let now = drop S.at S.input in
+    let u = rw start at (means-ok known.size-count.result n _ _ known.size-count.ensures.means known.in_ok-count.is) in
+    let under : S.at ≤ length S.input = known.size-count.ensures.within (rw (sk.3, sk.0) h) in
+    let bytes : inner ≡ «Type».Nat8 = grind (known.eq.ensures.value, known.if-eq.is) in
+    let blob : (have ≡ «Type».Nat8) ⊎ (n ≡ 0) = elim known.after-if-eq-then-eq.branch [
+        inl w ↦ inl ((grind (known.eq-then-eq.ensures.value, w.if-eq-then-eq.is)))
+      | inr w ↦ inr w.if-count-eq0.is
+      ] in
+    let tk = known.take-start.ensures.taken known.in_ok-start.field-0 known.in_ok-start.is in
+    let got : known.part.result ≡ Some known.in_ok-bytes.field-0 =
+      some-of known.part.result Error.Truncated known.in_ok-bytes.field-0 (sym known.ok_or-bytes.ensures.value ∙ known.in_ok-bytes.is) in
+    let p = known.in_ok-bytes.field-0.now in
+    let ins = known.part.ensures.inside known.in_ok-bytes.field-0 got in
+    let slice = known.as_slice.ensures.value in
+    let taken : p ≡ take n now = known.part.ensures.parts known.in_ok-bytes.field-0 got
+      ∙ rw (slice, tk.2, tk.0) refl in
+    let fits : S.at + n ≤ length S.input = rw (slice, tk.2, tk.0) at ins in
+    let all : read_bytes n now ≡ Some (p, drop known.args.self.new.at known.args.self.new.input) =
+      rw (known.end-self, tk.1, tk.2, taken) (bytes-at S.input S.at n fits) in
+    let none : (have ≡ «Type».Nat8) ⊎ (length p ≡ 0) = elim blob [ inl e ↦ inl e | inr e ↦ inr (rw (taken, e) refl) ] in
+    let size : length p ≡ n = rw taken (length-take_of_le n now (omega (length-drop S.at S.input, fits))) in
+    let add = known.add-then-count-eq0.ensures.value in
+    let ab = known.add_bytes-first.ensures.value in
+    let vals = known.args.values in
+    let mid = known.borrow-add_bytes.new in
+    let made = Value.Blob known.add_bytes-first.result n in
+    let node : node_at vals.new known.add-then-count-eq0.result ≡ Some made = rw add.0 (node-last mid vals.new made add.1) in
+    let held : piece vals.new.bytes known.add_bytes-first.result n ≡ Some p =
+      rw (add.3, ab.1, ab.0) (subst (λ x. piece (vals.old.bytes ++ p) (length vals.old.bytes) x ≡ Some p) size (piece-end vals.old.bytes p)) in
+    (Tree.Vec (bytes_as p), Tree.Blob p, rw (hs, u, blob-read r W have n now blob, all) refl, rw (hs, ws, bytes, blob-fit f W T have p none, bytes-back p) refl,
+     (known.add_bytes-first.result, n, node, rw node held))
+
+pub impl-Decoder-decode-returns-in_err-decode-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-decode-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-decode-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-decode-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-decode-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let have = known.in-Vec-wire_shape.field-0 in
+    let inner = known.in-Vec.field-0 in
+    let hs : shape W ty ≡ Ok (Shape.Vec have) = sh ∙ ap (λ s. Ok s) known.in-Vec-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Vec inner) = wsh ∙ ap (λ s. Ok s) known.in-Vec.is in
+    let L = known.loop-k in
+    let i = L.invariant in
+    let n = known.in_ok-count.field-0 in
+    let left : n - L.k ≡ suc (n - suc L.k) = omega (known.loop-k-test.is) in
+    let r1 = read_value r W have in
+    let c1 = c have inner in
+    let D = rw (i.2.1) at (known.decode.ensures.gives r f (omega (hr)) (omega (hf)) (rw (i.2.1) wfw) sound (sound.1 want inner (inr ws)) (i.3 h)) in
+    items-fail (read_value (suc r) W ty bs) r1 c1 (fit (suc f) W T ty want) (as_list inner) (n - suc L.k) (drop L.self.at L.self.input) L.values L.items
+      known.in_err-decode.field-0 (rw left at (i.5 r f (omega (hr)) (omega (hf)) wfw sound kn h)) (λ vs. rw (hs, ws) refl)
+      (gives-err known.decode.result known.in_err-decode.field-0 _ c1 _ _ D known.in_err-decode.is)
+
+pub impl-Decoder-decode-returns-in_err-have-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-have-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-have-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-have-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-have-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Record-wire_shape.field-0 in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let first = known.in-Record.field-0 in
+    let count = known.in-Record.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) known.in-Record-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) known.in-Record.is in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+    let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+    let L = known.loop-k-in-Record-2 in
+    let i = L.invariant in
+    let now = drop L.self.at L.self.input in
+    let P = i.5 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+    let kl : L.k < hc = known.loop-k-in-Record-2-test.is in
+    let left : hc - L.k ≡ suc (hc - suc L.k) = omega (kl) in
+    let Q = rw left at P in
+    let out = agreed-not _ known.in_err-have.field-0 (sym known.in_err-have.is ∙ known.wire_field-have.ensures.agrees) in
+    inl (parts-out whole (read_value r W) c W T hav first count L.k (hc - suc L.k) now L.values L.slots out.0 Q (rw (i.2.1) at out.1))
+
+pub impl-Decoder-decode-returns-in_err-field-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-field-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-field-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-field-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-field-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Record-wire_shape.field-0 in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let first = known.in-Record.field-0 in
+    let count = known.in-Record.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) known.in-Record-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) known.in-Record.is in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+    let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+    let L = known.loop-k-in-Record-2 in
+    let i = L.invariant in
+    let now = drop L.self.at L.self.input in
+    let P = i.5 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+    let kl : L.k < hc = known.loop-k-in-Record-2-test.is in
+    let left : hc - L.k ≡ suc (hc - suc L.k) = omega (kl) in
+    let Q = rw left at P in
+    let g = known.in_ok-have.field-0 in
+    let at : field_at W hav L.k ≡ Ok g = rw (i.2.1) at (agreed _ g (sym known.in_ok-have.is ∙ known.wire_field-have.ensures.agrees)) in
+    let x = known.in-Some.field-0 in
+    let fs = find-sound T first count 0 g.id x (sym known.find.ensures.agrees ∙ known.in-Some.is) in
+    let xl : x < count = omega (fs.1) in
+    absurd (cc (sym fs.3 ∙ sym known.field_at-field.ensures.value ∙ known.in_err-field.is))
+
+pub impl-Decoder-decode-returns-in_err-node-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-node-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-node-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-node-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-node-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Record-wire_shape.field-0 in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let first = known.in-Record.field-0 in
+    let count = known.in-Record.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) known.in-Record-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) known.in-Record.is in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+    let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+    let L = known.loop-k-in-Record-2 in
+    let i = L.invariant in
+    let now = drop L.self.at L.self.input in
+    let P = i.5 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+    let kl : L.k < hc = known.loop-k-in-Record-2-test.is in
+    let left : hc - L.k ≡ suc (hc - suc L.k) = omega (kl) in
+    let Q = rw left at P in
+    let g = known.in_ok-have.field-0 in
+    let at : field_at W hav L.k ≡ Ok g = rw (i.2.1) at (agreed _ g (sym known.in_ok-have.is ∙ known.wire_field-have.ensures.agrees)) in
+    let x = known.in-Some.field-0 in
+    let fs = find-sound T first count 0 g.id x (sym known.find.ensures.agrees ∙ known.in-Some.is) in
+    let xl : x < count = omega (fs.1) in
+    let iw : Increasing W hav hc = wfw (shape-record W ty hav hc hs).0 hav hc (inl (shape-record W ty hav hc hs).1) in
+    let it : Increasing T first count = sound.0 (shape-record T want first count ws).0 first count (inl (shape-record T want first count ws).1) in
+    let fld = known.in_ok-field.field-0 in
+    let q = all x xl in
+    let fat : field_at T first x ≡ Ok fld = sym known.field_at-field.ensures.value ∙ known.in_ok-field.is in
+    let qf : q.0 ≡ fld = ok-inj q.0 fld (sym q.1 ∙ fat) in
+    let ff : fs.2 ≡ fld = ok-inj fs.2 fld (sym fs.3 ∙ fat) in
+    let D = rw (i.2.1) at (known.decode-node.ensures.gives r f (omega (hr)) (omega (hf)) (rw (i.2.1) wfw) sound (rw qf at q.2) (i.3 h)) in
+    parts-fail whole (read_value r W) c fitted W T hav hc first count L.k (hc - suc L.k) x now L.values L.slots g fld
+      known.in_err-node.field-0 Q iw it (omega (kl)) at xl fat (ap (λ q. q.id) (sym ff) ∙ fs.4) all rf
+      (gives-err known.decode-node.result known.in_err-node.field-0 _ (c g.ty fld.ty) _ _ D known.in_err-node.is)
+
+pub impl-Decoder-decode-returns-in_err-skip-2-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-skip-2-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-skip-2-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-skip-2-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-skip-2-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Record-wire_shape.field-0 in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let first = known.in-Record.field-0 in
+    let count = known.in-Record.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) known.in-Record-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) known.in-Record.is in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+    let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+    let L = known.loop-k-in-Record-2 in
+    let i = L.invariant in
+    let now = drop L.self.at L.self.input in
+    let P = i.5 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+    let kl : L.k < hc = known.loop-k-in-Record-2-test.is in
+    let left : hc - L.k ≡ suc (hc - suc L.k) = omega (kl) in
+    let Q = rw left at P in
+    let g = known.in_ok-have.field-0 in
+    let at : field_at W hav L.k ≡ Ok g = rw (i.2.1) at (agreed _ g (sym known.in_ok-have.is ∙ known.wire_field-have.ensures.agrees)) in
+    let D = rw (i.2.1) at (known.skip-in-None.ensures.means r (omega (hr)) (i.3 h)) in
+    elim (skips-err known.skip-in-None.result known.in_err-skip-2.field-0 (read_value r W g.ty now) _ D known.in_err-skip-2.is) [
+      inl none ↦ inl (parts-none whole (read_value r W) c W T hav first count L.k (hc - suc L.k) now L.values L.slots g Q at none)
+    | inr far ↦ inr (inl far)
+    ]
+
+pub impl-Decoder-decode-returns-in_err-field-2-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-field-2-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-field-2-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-field-2-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-field-2-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Record-wire_shape.field-0 in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let first = known.in-Record.field-0 in
+    let count = known.in-Record.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) known.in-Record-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) known.in-Record.is in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+    let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+    let L = known.loop-k-in-Record-3 in
+    let now = drop known.loop-k-in-Record-2.self.at known.loop-k-in-Record-2.self.input in
+    let P = L.invariant.3 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+    let kl : L.k < count = known.loop-k-in-Record-3-test.is in
+    absurd (cc (sym (all L.k kl).1 ∙ sym known.field_at-field-then-missing.ensures.value ∙ known.in_err-field-2.is))
+
+pub impl-Decoder-decode-returns-in_err-node-2-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-node-2-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-node-2-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-node-2-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-node-2-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Record-wire_shape.field-0 in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let first = known.in-Record.field-0 in
+    let count = known.in-Record.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) known.in-Record-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) known.in-Record.is in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+    let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+    let L = known.loop-k-in-Record-3 in
+    let now = drop known.loop-k-in-Record-2.self.at known.loop-k-in-Record-2.self.input in
+    let P = L.invariant.3 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+    let kl : L.k < count = known.loop-k-in-Record-3-test.is in
+    let f0 = known.in_ok-field-2.field-0 in
+    let fat : field_at T first L.k ≡ Ok f0 = sym known.field_at-field-then-missing.ensures.value ∙ known.in_ok-field-2.is in
+    let got : get_elem? L.slots L.k ≡ Some 18446744073709551615 = elim known.match-get.branch [
+        inl w ↦ grind (w.missing-is, w.missing.is, w.in-Some-get.is, known.get.ensures.value, known.deref.ensures.value, known.if-missing.is)
+      | inr w ↦ absurd (cc (sym w.missing-is ∙ known.if-missing.is))
+      ] in
+    fill-fail whole c fitted W T hav hc first count L.k P.0 now L.values L.slots f0 known.in_err-node-2.field-0 P.1 P.2 got kl fat all rf
+      (stands-err known.default-node.result known.in_err-node-2.field-0 _ _ known.default-node.ensures.gives known.in_err-node-2.is)
+
+pub impl-Decoder-decode-returns-in_err-field-3-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-field-3-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-field-3-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-field-3-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-field-3-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Variant-wire_shape.field-0 in
+    let hc = known.in-Variant-wire_shape.field-1 in
+    let first = known.in-Variant.field-0 in
+    let count = known.in-Variant.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Variant hav hc) = sh ∙ ap (λ s. Ok s) known.in-Variant-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Variant first count) = wsh ∙ ap (λ s. Ok s) known.in-Variant.is in
+    let S = known.borrow-size-in-Variant.new in
+    let sz = known.size-index.ensures.keeps in
+    let now = drop S.at S.input in
+    let k = known.in_ok-index.field-0 in
+    let u = rw start at (means-ok known.size-index.result k _ _ known.size-index.ensures.means known.in_ok-index.is) in
+    let lt : ltb k hc ≡ true = (ltb-eq-true_iff k hc).1 known.if-index-have_count.is in
+    let g = known.in_ok-have-2.field-0 in
+    let at : field_at W hav k ≡ Ok g =
+      rw (sz.1 ∙ sk.1) at (agreed _ g (sym known.in_ok-have-2.is ∙ known.wire_field-have-in-Variant.ensures.agrees)) in
+    let x = known.in-Some-find.field-0 in
+    let find : find_id T first 0 count g.id ≡ Some x = sym known.find-in-Variant.ensures.agrees ∙ known.in-Some-find.is in
+    let fs = find-sound T first count 0 g.id x find in
+    absurd (cc (sym fs.3 ∙ sym known.field_at-field-in-Some.ensures.value ∙ known.in_err-field-3.is))
+
+pub impl-Decoder-decode-returns-in_err-node-3-clause-gives {𝓁} : impl-Decoder-decode-returns-in_err-node-3-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-in_err-node-3-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-node-3-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-in_err-node-3-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let hav = known.in-Variant-wire_shape.field-0 in
+    let hc = known.in-Variant-wire_shape.field-1 in
+    let first = known.in-Variant.field-0 in
+    let count = known.in-Variant.field-1 in
+    let hs : shape W ty ≡ Ok (Shape.Variant hav hc) = sh ∙ ap (λ s. Ok s) known.in-Variant-wire_shape.is in
+    let ws : shape T want ≡ Ok (Shape.Variant first count) = wsh ∙ ap (λ s. Ok s) known.in-Variant.is in
+    let S = known.borrow-size-in-Variant.new in
+    let sz = known.size-index.ensures.keeps in
+    let now = drop S.at S.input in
+    let k = known.in_ok-index.field-0 in
+    let u = rw start at (means-ok known.size-index.result k _ _ known.size-index.ensures.means known.in_ok-index.is) in
+    let lt : ltb k hc ≡ true = (ltb-eq-true_iff k hc).1 known.if-index-have_count.is in
+    let g = known.in_ok-have-2.field-0 in
+    let at : field_at W hav k ≡ Ok g =
+      rw (sz.1 ∙ sk.1) at (agreed _ g (sym known.in_ok-have-2.is ∙ known.wire_field-have-in-Variant.ensures.agrees)) in
+    let x = known.in-Some-find.field-0 in
+    let find : find_id T first 0 count g.id ≡ Some x = sym known.find-in-Variant.ensures.agrees ∙ known.in-Some-find.is in
+    let fs = find-sound T first count 0 g.id x find in
+    let q = sound.2 want first count x (inr ws) (omega (fs.1)) in
+    let fld = known.in_ok-field-3.field-0 in
+    let fat : field_at T first x ≡ Ok fld = sym known.field_at-field-in-Some.ensures.value ∙ known.in_ok-field-3.is in
+    let qf : q.0 ≡ fld = ok-inj q.0 fld (sym q.1 ∙ fat) in
+    let D = rw (sz.1 ∙ sk.1) at (known.decode-node-in-Some.ensures.gives r f (omega (hr)) (omega (hf)) (rw (sz.1 ∙ sk.1) wfw) sound (rw qf at q.2)
+      (known.size-index.ensures.within (rw (sk.3, sk.0) h))) in
+    let o = read_value r W g.ty now in
+    let F = case-fails known.in_err-node-3.field-0 o (c g.ty fld.ty) (fit (suc f) W T ty want) (Tree.Variant k) (Tree.Variant x)
+      (gives-err known.decode-node-in-Some.result known.in_err-node-3.field-0 o (c g.ty fld.ty) _ _ D known.in_err-node-3.is)
+      (λ v. rw (hs, ws, at, find, fat) refl) in
+    let e : read_value (suc r) W ty bs ≡ and_then o (λ v. Some (Tree.Variant k v.0, v.1)) = rw (hs, u, lt, at) refl in
+    subst (λ q. Fails known.in_err-node-3.field-0 q (fit (suc f) W T ty want)) (sym e) F
+
+pub impl-Decoder-decode-returns-clause-gives {𝓁} : impl-Decoder-decode-returns-clause-gives-goal {𝓁}
+impl-Decoder-decode-returns-clause-gives known zero f hr hf wfw sound kn h = absurd (omega (hr, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-clause-gives known (suc r) zero hr hf wfw sound kn h = absurd (omega (hf, known.if-depth-gt64.is))
+impl-Decoder-decode-returns-clause-gives known (suc r) (suc f) hr hf wfw sound kn h =
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let ty = known.args.wire in
+    let want = known.args.want in
+    let bs = drop known.args.self.old.at known.args.self.old.input in
+    let sk = known.spend.ensures.keeps in
+    let start : drop known.borrow-spend.new.at known.borrow-spend.new.input ≡ bs = rw (sk.3, sk.0) refl in
+    let s = known.in_ok-wire_shape.field-0 in
+    let sh : shape W ty ≡ Ok s =
+      rw (sk.1) at (agreed _ s (sym known.in_ok-wire_shape.is ∙ known.wire_shape-wire_shape.ensures.agrees)) in
+    let wsh : shape T want ≡ Ok known.in_ok-want_shape.field-0 = sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is in
+    let c = fit f W T in
+    let whole = read_value (suc r) W ty bs in
+    let fitted = fit (suc f) W T ty want in
+    let vals = known.args.values in
+    let under : known.borrow-spend.new.at ≤ length known.borrow-spend.new.input = rw (sk.3, sk.0) h in
+    let mism : ((v : Tree) → fitted v ≡ Fit.Misfit) → Fails Error.Mismatch whole fitted = misfits Error.Mismatch whole fitted refl in
+    elim known.match-want_shape.branch [
+      inl way ↦ elim way.match-want_shape-in-Primitive.branch [
+          inl w ↦
+            let ws : shape T want ≡ Ok (Shape.Primitive «Type».Reserved) =
+              wsh ∙ ap (λ s. Ok s) way.in-Primitive.is ∙ ap (λ t. Ok (Shape.Primitive t)) w.in-Reserved.is in
+            let D = rw start at (rw (sk.1) at (w.skip.ensures.means (suc r) (omega (hr)) under)) in
+            let got = skips-ok w.skip.result whole _ D w.in_ok-skip.is in
+            let ad = w.add.ensures.value in
+            rw (way.value-is, w.value-is)
+              (got.0, Tree.Reserved, got.1, rw ws refl, rw ad.0 (node-last vals.old vals.new Value.Reserved ad.1))
+        | inr w ↦
+            let t = way.in-Primitive.field-0 in
+            let ws : shape T want ≡ Ok (Shape.Primitive t) = wsh ∙ ap (λ s. Ok s) way.in-Primitive.is in
+            let other : t ≡ «Type».Reserved → ⊥ = λ e. grind (w.in_default.is, e) in
+            elim w.after-match-wire_shape.branch [
+              inl u ↦
+                let have = u.in-Primitive-wire_shape.field-0 in
+                let hs : shape W ty ≡ Ok (Shape.Primitive have) = sh ∙ ap (λ s. Ok s) u.in-Primitive-wire_shape.is in
+                let D = rw start at (u.primitive_value.ensures.means under) in
+                let rs : whole ≡ read_primitive have bs = rw hs refl in
+                rw (way.value-is, w.value-is, u.value-is)
+                  (subst (λ q. Gives u.primitive_value.result q fitted vals.new (drop known.args.self.new.at known.args.self.new.input)) (sym rs)
+                    (gives-as u.primitive_value.result (read_primitive have bs) (fit_primitive have t) fitted vals.new _ D
+                      (λ v. rw (hs, ws) (at-primitive c W T have ty t v other))))
+            | inr (inl u) ↦
+                let hs : shape W ty ≡ Ok (Shape.Foreign KindService) =
+                  sh ∙ ap (λ s. Ok s) u.in-Foreign.is ∙ ap (λ k. Ok (Shape.Foreign k)) u.in-Service.is in
+                let D = rw start at (u.primitive_value-in-Service.ensures.means under) in
+                let rs : whole ≡ read_service bs = rw hs refl in
+                rw (way.value-is, w.value-is, u.value-is)
+                  (subst (λ q. Gives u.primitive_value-in-Service.result q fitted vals.new (drop known.args.self.new.at known.args.self.new.input)) (sym rs)
+                    (gives-as u.primitive_value-in-Service.result (read_service bs)
+                      (fit_shape c W T (Ok (Shape.Foreign KindService)) ty (Ok (Shape.Primitive t))) fitted vals.new _
+                      (service-gives u.primitive_value-in-Service.result c W T ty t bs _ vals.new other D) (λ v. rw (hs, ws) refl)))
+            | inr (inr u) ↦
+                rw (way.value-is, w.value-is, u.value-is) (mism (λ v. rw (sh, ws) (off-primitive c W T s ty t v other
+                  (λ x e. elim u.match-wire_shape.branch [
+                      inl q ↦ absurd (cc (sym q.in-Foreign.is ∙ e))
+                    | inr q ↦ grind (q.in_default-wire_shape-2.is, e)
+                    ])
+                  (λ e. elim u.match-wire_shape.branch [
+                      inl q ↦ grind (q.in-Foreign.is, q.in_default-wire_shape.is, e)
+                    | inr q ↦ grind (q.in_default-wire_shape-2.is, e)
+                    ]))))
+            ]
+        ]
+    | inr (inl way) ↦
+        let inner = way.in-Opt.field-0 in
+        let ws : shape T want ≡ Ok (Shape.Opt inner) = wsh ∙ ap (λ s. Ok s) way.in-Opt.is in
+        let up : r + 1 ≡ suc r = omega in
+        let D = rw start at (rw (sk.1) at (way.decode_opt.ensures.gives r f (omega (hr)) (omega (hf)) (rw (sk.1) wfw) sound (sound.1 want inner (inl ws)) under
+          (rw (sk.1) sh))) in
+        rw way.value-is
+          (gives-as way.decode_opt.result whole (fit_opt c (Ok s) ty inner) fitted vals.new _
+            (subst (λ n. Gives way.decode_opt.result (read_value n W ty bs) (fit_opt c (Ok s) ty inner) vals.new
+              (drop known.args.self.new.at known.args.self.new.input)) up D)
+            (λ v. rw (sh, ws) refl))
+    | inr (inr (inl way)) ↦ elim way.match-wire_shape-in-Vec.branch [
+          inl w ↦
+            let have = w.in-Vec-wire_shape.field-0 in
+            let inner = way.in-Vec.field-0 in
+            let hs : shape W ty ≡ Ok (Shape.Vec have) = sh ∙ ap (λ s. Ok s) w.in-Vec-wire_shape.is in
+            let ws : shape T want ≡ Ok (Shape.Vec inner) = wsh ∙ ap (λ s. Ok s) way.in-Vec.is in
+            let L = w.loop-k in
+            let i = L.invariant in
+            let n = w.in_ok-count.field-0 in
+            let done : n - L.k ≡ 0 = omega (w.loop-k-test.is) in
+            let all : length L.items ≡ n = omega (i.6, i.0, w.loop-k-test.is) in
+            -- What is read here isn't a blob.
+            let other : inner ≡ «Type».Nat8 → (have ≡ «Type».Nat8 → ⊥) × (length L.items ≡ 0 → ⊥) = λ q. elim w.not-then-eq.branch [
+                inl x ↦ absurd (grind (x.if-eq.is, w.eq.ensures.value, q))
+              | inr x ↦ (λ e. grind (x.if-eq-then-eq.is, x.eq-then-eq.ensures.value, e), λ e. x.if-count-eq0.is (sym all ∙ e))
+              ] in
+            let li = w.list.ensures.value in
+            let sl = w.as_slice-in-Vec.ensures.value in
+            let made = Value.List (length L.values.items) (length L.items) in
+            let node : node_at vals.new w.list.result ≡ Some made = rw li.0 (node-last L.values vals.new made (rw sl at li.1)) in
+            rw (way.value-is, w.value-is, way.end-self, w.self-is)
+              (items-end whole (read_value r W have) (c have inner) fitted (as_list inner) (drop L.self.at L.self.input) L.values vals.new L.items w.list.result
+                (rw done at (i.5 r f (omega (hr)) (omega (hf)) wfw sound kn h)) (λ vs. rw (hs, ws) refl)
+                (stays-list f W T have inner (length L.items) other)
+                (grows-items L.values vals.new made L.items (rw sl at li.1) (rw sl at li.2) li.3) node (rw sl at li.2))
+        | inr w ↦
+            let ws = wsh ∙ ap (λ s. Ok s) way.in-Vec.is in
+            rw (way.value-is, w.value-is) (mism (λ v. rw (sh, ws) (off-vec c W T s ty way.in-Vec.field-0 v
+              (λ x e. grind (w.in_default-wire_shape-3.is, e)))))
+        ]
+    | inr (inr (inr (inl way))) ↦ elim way.match-wire_shape-in-Record.branch [
+          inl w ↦
+            let hav = w.in-Record-wire_shape.field-0 in
+            let hc = w.in-Record-wire_shape.field-1 in
+            let first = way.in-Record.field-0 in
+            let count = way.in-Record.field-1 in
+            let hs : shape W ty ≡ Ok (Shape.Record hav hc) = sh ∙ ap (λ s. Ok s) w.in-Record-wire_shape.is in
+            let ws : shape T want ≡ Ok (Shape.Record first count) = wsh ∙ ap (λ s. Ok s) way.in-Record.is in
+            let all : AllKnown T first count = λ i lt. sound.2 want first count i (inl ws) lt in
+            let rf : RecordFit fitted c W T hav hc first count = λ vs. rw (hs, ws) refl in
+            let L = w.loop-k-in-Record-3 in
+            let now = drop w.loop-k-in-Record-2.self.at w.loop-k-in-Record-2.self.input in
+            let P = L.invariant.3 r f (omega (hr)) (omega (hf)) wfw sound kn h in
+            let li = w.record.ensures.value in
+            let sl = w.as_slice-in-Record.ensures.value in
+            let made = Value.Record (length L.values.items) (length L.slots) in
+            let node : node_at vals.new w.record.result ≡ Some made = rw li.0 (node-last L.values vals.new made (rw sl at li.1)) in
+            rw (way.value-is, w.value-is, way.end-self, w.self-is)
+              (fill-end whole c fitted W T hav hc first count L.k w.record.result P.0 now L.values vals.new L.slots P.1 P.2 w.loop-k-in-Record-3-test.is all rf
+                (grows-items L.values vals.new made L.slots (rw sl at li.1) (rw sl at li.2) li.3) node (rw sl at li.2))
+        | inr w ↦
+            let ws = wsh ∙ ap (λ s. Ok s) way.in-Record.is in
+            rw (way.value-is, w.value-is) (mism (λ v. rw (sh, ws) (off-record c W T s ty way.in-Record.field-0 way.in-Record.field-1 v
+              (λ x y e. grind (w.in_default-wire_shape-4.is, e)))))
+        ]
+    | inr (inr (inr (inr (inl way)))) ↦ elim way.match-wire_shape-in-Variant.branch [
+          inl w ↦
+            let hav = w.in-Variant-wire_shape.field-0 in
+            let hc = w.in-Variant-wire_shape.field-1 in
+            let first = way.in-Variant.field-0 in
+            let count = way.in-Variant.field-1 in
+            let hs : shape W ty ≡ Ok (Shape.Variant hav hc) = sh ∙ ap (λ s. Ok s) w.in-Variant-wire_shape.is in
+            let ws : shape T want ≡ Ok (Shape.Variant first count) = wsh ∙ ap (λ s. Ok s) way.in-Variant.is in
+            let S = w.borrow-size-in-Variant.new in
+            let sz = w.size-index.ensures.keeps in
+            let now = drop S.at S.input in
+            let k = w.in_ok-index.field-0 in
+            let u = rw start at (means-ok w.size-index.result k _ _ w.size-index.ensures.means w.in_ok-index.is) in
+            let lt : ltb k hc ≡ true = (ltb-eq-true_iff k hc).1 w.if-index-have_count.is in
+            let g = w.in_ok-have-2.field-0 in
+            let at : field_at W hav k ≡ Ok g =
+              rw (sz.1 ∙ sk.1) at (agreed _ g (sym w.in_ok-have-2.is ∙ w.wire_field-have-in-Variant.ensures.agrees)) in
+            elim w.match-find-in-Variant.branch [
+              inl u1 ↦
+                let x = u1.in-Some-find.field-0 in
+                let find : find_id T first 0 count g.id ≡ Some x = sym w.find-in-Variant.ensures.agrees ∙ u1.in-Some-find.is in
+                let fs = find-sound T first count 0 g.id x find in
+                let q = sound.2 want first count x (inr ws) (omega (fs.1)) in
+                let fld = u1.in_ok-field-3.field-0 in
+                let fat : field_at T first x ≡ Ok fld = sym u1.field_at-field-in-Some.ensures.value ∙ u1.in_ok-field-3.is in
+                let qf : q.0 ≡ fld = ok-inj q.0 fld (sym q.1 ∙ fat) in
+                let D = rw (sz.1 ∙ sk.1) at (u1.decode-node-in-Some.ensures.gives r f (omega (hr)) (omega (hf)) (rw (sz.1 ∙ sk.1) wfw) sound (rw qf at q.2)
+                  (w.size-index.ensures.within (rw (sk.3, sk.0) h))) in
+                let o = read_value r W g.ty now in
+                let D1 = gives-ok u1.decode-node-in-Some.result u1.in_ok-node-3.field-0 o (c g.ty fld.ty) _ _ D u1.in_ok-node-3.is in
+                let add = u1.variant.ensures.value in
+                let mid = u1.borrow-decode-in-Some-4.new in
+                let made = Value.Variant x u1.in_ok-node-3.field-0 in
+                let node : node_at vals.new u1.variant.result ≡ Some made = rw add.0 (node-last mid vals.new made add.1) in
+                rw (way.value-is, w.value-is, u1.value-is)
+                  (Tree.Variant k D1.0, Tree.Variant x D1.1, rw (hs, u, lt, at, D1.2) refl, rw (hs, ws, at, find, fat, D1.3) refl,
+                   (u1.in_ok-node-3.field-0, node, holds-grows mid vals.new u1.in_ok-node-3.field-0 D1.1 (grows-node mid vals.new made add.1 add.2 add.3) D1.4))
+            | inr u1 ↦
+                let gone : find_id T first 0 count g.id ≡ None = sym w.find-in-Variant.ensures.agrees ∙ u1.in-None-find-2.is in
+                rw (way.value-is, w.value-is, u1.value-is) (case-none Error.Mismatch refl (read_value r W g.ty now) (Tree.Variant k) whole fitted
+                  (rw (hs, u, lt, at) refl) (λ v. rw (hs, ws, at, gone) refl))
+            ]
+        | inr w ↦
+            let ws = wsh ∙ ap (λ s. Ok s) way.in-Variant.is in
+            rw (way.value-is, w.value-is) (mism (λ v. rw (sh, ws) (off-variant c W T s ty way.in-Variant.field-0 way.in-Variant.field-1 v
+              (λ x y e. grind (w.in_default-wire_shape-5.is, e)))))
+        ]
+    | inr (inr (inr (inr (inr way)))) ↦ rw way.value-is (inr (inl refl))
+    ]
+
+-- What is on the value stack stays.
+pub impl-Decoder-decode-returns-clause-grew {𝓁} : impl-Decoder-decode-returns-clause-grew-goal {𝓁}
+impl-Decoder-decode-returns-clause-grew known =
+    let vals = known.args.values in
+    let same : vals.new ≡ vals.old → Grows vals.old vals.new = λ e. rw e (grows-refl vals.old) in
+    let one : (q : Result ℕ Error) → ((n : ℕ) → q ≡ Ok n → Grows vals.old vals.new) → ((e : Error) → q ≡ Err e → vals.new ≡ vals.old)
+        → Grows vals.old vals.new =
+      λ q good bad. elim (ok-or-err q) [ inl n ↦ good n.0 n.1 | inr e ↦ same (bad e.0 e.1) ] in
+    elim known.match-want_shape.branch [
+      inl way ↦ elim way.match-want_shape-in-Primitive.branch [
+          inl w ↦ let ad = w.add.ensures.value in grows-node vals.old vals.new _ ad.1 ad.2 ad.3
+        | inr w ↦ elim w.after-match-wire_shape.branch [
+              inl u ↦ one u.primitive_value.result u.primitive_value.ensures.grows u.primitive_value.ensures.errs
+            | inr (inl u) ↦ one u.primitive_value-in-Service.result u.primitive_value-in-Service.ensures.grows u.primitive_value-in-Service.ensures.errs
+            | inr (inr u) ↦ same u.end-values
+            ]
+        ]
+    | inr (inl way) ↦ way.decode_opt.ensures.grew
+    | inr (inr (inl way)) ↦ elim way.match-wire_shape-in-Vec.branch [
+          inl w ↦
+            let li = w.list.ensures.value in
+            let sl = w.as_slice-in-Vec.ensures.value in
+            grows-trans vals.old w.loop-k.values vals.new w.loop-k.invariant.4
+              (grows-items w.loop-k.values vals.new _ w.loop-k.items li.1 (rw sl at li.2) li.3)
+        | inr w ↦ same w.end-values
+        ]
+    | inr (inr (inr (inl way))) ↦ elim way.match-wire_shape-in-Record.branch [
+          inl w ↦
+            let li = w.record.ensures.value in
+            let sl = w.as_slice-in-Record.ensures.value in
+            let L = w.loop-k-in-Record-3 in
+            grows-trans vals.old L.values vals.new L.invariant.2 (grows-items L.values vals.new _ L.slots li.1 (rw sl at li.2) li.3)
+        | inr w ↦ same w.end-values
+        ]
+    | inr (inr (inr (inr (inl way)))) ↦ elim way.match-wire_shape-in-Variant.branch [
+          inl w ↦ elim w.match-find-in-Variant.branch [
+              inl u ↦
+                let ad = u.variant.ensures.value in
+                grows-trans vals.old u.borrow-decode-in-Some-4.new vals.new u.decode-node-in-Some.ensures.grew
+                  (grows-node u.borrow-decode-in-Some-4.new vals.new _ ad.1 ad.2 ad.3)
+            | inr u ↦ same u.end-values
+            ]
+        | inr w ↦ same w.end-values
+        ]
+    | inr (inr (inr (inr (inr way)))) ↦ same way.end-values
+    ]
+
+-- The fields that were sent are read; those that are still missing come next.
+pub impl-Decoder-decode-loop-k-in-Record-3-init {𝓁} : impl-Decoder-decode-loop-k-in-Record-3-init-goal {𝓁}
+impl-Decoder-decode-loop-k-in-Record-3-init known =
+    let L = known.loop-k-in-Record-2 in
+    let i = L.invariant in
+    let W = known.args.self.old.wire in
+    let T = known.args.types.now in
+    let hc = known.in-Record-wire_shape.field-1 in
+    let kl : L.k ≡ hc = omega (i.0, known.loop-k-in-Record-2-test.is) in
+    let done : hc - L.k ≡ 0 = omega (kl) in
+    (omega (i.0),
+     λ vs n bs rest cost hw hi wf he hd hb.
+       let ec = enc-cases known.args.depth T known.args.want vs n bs cost he in
+       let sp = known.spend.ensures.value (omega (ec.1, hb)) in
+       let f0 = known.in-Record.field-0 in
+       let c0 = known.in-Record.field-1 in
+       let wsh : shape T known.args.want ≡ Ok (Shape.Record f0 c0) =
+         sym known.shape-want_shape.ensures.value ∙ known.in_ok-want_shape.is ∙ ap (λ s. Ok s) known.in-Record.is in
+       let wsh2 : shape known.borrow-spend.new.wire known.args.wire ≡ Ok (Shape.Record f0 c0) = rw (sp.4, hw, hi) wsh in
+       let same = known.wire_shape-wire_shape.ensures.value (Shape.Record f0 c0) wsh2 in
+       let count : hc ≡ c0 = grind (same, known.in_ok-wire_shape.is, known.in-Record-wire_shape.is) in
+       let iv = i.1 vs n bs rest cost hw hi wf he hd hb in
+       (iv.12.0, iv.11, λ j lt f at a item r c e. iv.13 j (omega (lt, count, kl)) f at a item r c e),
+     i.4,
+     λ r f hr hf wfw sound kn h.
+       fill-start _ (read_value r W) (fit f W T) W T known.in-Record-wire_shape.field-0 known.in-Record.field-0 known.in-Record.field-1 hc
+         (drop L.self.at L.self.input) L.values L.slots (rw kl at (rw done at (i.5 r f hr hf wfw sound kn h))))

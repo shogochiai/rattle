@@ -1,0 +1,215 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A message's arguments one by one: what is taken so far, and what the rest gives, is the whole.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Ok, Option, Result, Some, [], eqb, false, inl, inr, length, refl, true, ℕ, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from native.Bool use eqb-eq-true_iff
+from native.List use drop, get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.candid.specs use shape
+from Rattle.candid.specs.Lemmas.Fitting use Fails
+from Rattle.candid.specs.Lemmas.Holding use joined, joined-end, joined-one, one
+from Rattle.candid.specs.Lemmas.Table use drop-get
+from Rattle.candid.specs.Message use Fit, Read, Takes, Tree, Trees, and_then, fit, fit_args, fit_then, kept, limit, missing, provided, read_args, read_header, read_message, read_value, received, taken
+from Rattle.candid.types use Error, Types, Values, «Type»
+
+-- One more tree in front.
+abbrev pub fronted : Tree → Option Trees → Option Trees
+fronted w o = and_then o (λ ws. Some (Trees.More w ws))
+
+abbrev closed : Read Trees → (Trees → Fit Trees) → Option Trees
+closed o fitted = and_then o (λ vs. provided (eqb (length vs.1) 0) (kept (fitted vs.0)))
+
+kept-front : (w : Tree) (a : Fit Trees) → kept (fit_then a (λ ws. Fit.Fits (Trees.More w ws))) ≡ fronted w (kept a)
+kept-front w (Fit.Fits ws) = refl
+kept-front w Fit.Misfit = refl
+kept-front w Fit.Undefined = refl
+
+test-front : (w : Tree) (b : Bool) (o : Option Trees) → provided b (fronted w o) ≡ fronted w (provided b o)
+test-front w true o = refl
+test-front w false o = refl
+
+test-none : (b : Bool) → provided {A = Trees} b None ≡ None
+test-none true = refl
+test-none false = refl
+
+pub taken-next : (fuel : ℕ) (W T : Types) (t u : «Type») (ts us : List «Type») (bs next : List ℕ) (v w : Tree)
+  → read_value fuel W t bs ≡ Some (v, next) → fit fuel W T t u v ≡ Fit.Fits w
+  → taken fuel W T (t ∷ ts) (u ∷ us) bs ≡ fronted w (taken fuel W T ts us next)
+taken-next fuel W T t u ts us bs next v w r f = rw r (go (read_args fuel W ts next))
+  where
+    go : (o : Read Trees) → closed (and_then o (λ vs. Some (Trees.More v vs.0, vs.1))) (λ vs. fit_args fuel W T (t ∷ ts) vs (u ∷ us))
+      ≡ fronted w (closed o (λ vs. fit_args fuel W T ts vs us))
+    go None = refl
+    go (Some a) = rw f (ap (provided (eqb (length a.1) 0)) (kept-front w (fit_args fuel W T ts a.0 us))
+      ∙ test-front w (eqb (length a.1) 0) (kept (fit_args fuel W T ts a.0 us)))
+
+-- An argument that can't be read, expected or not.
+pub taken-none : (fuel : ℕ) (W T : Types) (t : «Type») (ts us : List «Type») (bs : List ℕ) → read_value fuel W t bs ≡ None
+  → taken fuel W T (t ∷ ts) us bs ≡ None
+taken-none fuel W T t ts us bs r = rw r refl
+
+pub taken-misfit : (fuel : ℕ) (W T : Types) (t u : «Type») (ts us : List «Type») (bs next : List ℕ) (v : Tree)
+  → read_value fuel W t bs ≡ Some (v, next) → fit fuel W T t u v ≡ Fit.Misfit → taken fuel W T (t ∷ ts) (u ∷ us) bs ≡ None
+taken-misfit fuel W T t u ts us bs next v r f = rw r (go (read_args fuel W ts next))
+  where
+    go : (o : Read Trees) → closed (and_then o (λ vs. Some (Trees.More v vs.0, vs.1))) (λ vs. fit_args fuel W T (t ∷ ts) vs (u ∷ us)) ≡ None
+    go None = refl
+    go (Some a) = rw f (test-none (eqb (length a.1) 0))
+
+-- Fewer arguments than expected.
+pub taken-missing : (fuel : ℕ) (W T : Types) (u : «Type») (us : List «Type») (bs : List ℕ) (w : Tree) → missing (shape T u) ≡ Fit.Fits w
+  → taken fuel W T [] (u ∷ us) bs ≡ fronted w (taken fuel W T [] us bs)
+taken-missing fuel W T u us bs w m = rw m (ap (provided (eqb (length bs) 0)) (kept-front w (fit_args fuel W T [] Trees.End us))
+    ∙ test-front w (eqb (length bs) 0) (kept (fit_args fuel W T [] Trees.End us)))
+
+pub taken-lost : (fuel : ℕ) (W T : Types) (u : «Type») (us : List «Type») (bs : List ℕ)
+  → (missing (shape T u) ≡ Fit.Misfit) ⊎ (missing (shape T u) ≡ Fit.Undefined) → taken fuel W T [] (u ∷ us) bs ≡ None
+taken-lost fuel W T u us bs (inl m) = rw m (test-none (eqb (length bs) 0))
+taken-lost fuel W T u us bs (inr m) = rw m (test-none (eqb (length bs) 0))
+
+-- More arguments than expected.
+pub taken-extra : (fuel : ℕ) (W T : Types) (t : «Type») (ts : List «Type») (bs next : List ℕ) (v : Tree)
+  → read_value fuel W t bs ≡ Some (v, next) → taken fuel W T (t ∷ ts) [] bs ≡ taken fuel W T ts [] next
+taken-extra fuel W T t ts bs next v r = rw r (go (read_args fuel W ts next))
+  where
+    go : (o : Read Trees) → closed (and_then o (λ vs. Some (Trees.More v vs.0, vs.1))) (λ vs. fit_args fuel W T (t ∷ ts) vs [])
+      ≡ closed o (λ vs. fit_args fuel W T ts vs [])
+    go None = refl
+    go (Some a) = refl
+
+-- ---- In a loop
+
+-- The arguments `ts`, as `us`, are left at `bs`; `pre` are the trees so far.
+abbrev pub Left : Option Trees → ℕ → (W T : Types) → List «Type» → List «Type» → List ℕ → Trees → Type 0
+Left whole fuel W T ts us bs pre = whole ≡ and_then (taken fuel W T ts us bs) (λ ws. Some (joined pre ws))
+
+pub left-start : (fuel : ℕ) (W T : Types) (ts us : List «Type») (bs : List ℕ) → Left (taken fuel W T ts us bs) fuel W T ts us bs Trees.End
+left-start fuel W T ts us bs = go (taken fuel W T ts us bs)
+  where
+    go : (o : Option Trees) → o ≡ and_then o (λ ws. Some (joined Trees.End ws))
+    go None = refl
+    go (Some ws) = refl
+
+front-joined : (pre : Trees) (w : Tree) (o : Option Trees)
+  → and_then (fronted w o) (λ ws. Some (joined pre ws)) ≡ and_then o (λ ws. Some (joined (joined pre (one w)) ws))
+front-joined pre w None = refl
+front-joined pre w (Some ws) = ap (λ x. Some x) (sym (joined-one pre w ws))
+
+past-end : {A : Type 0} (l : List A) (k : ℕ) → length l ≤ k → drop k l ≡ []
+past-end [] zero h = refl
+past-end [] (suc k) h = refl
+past-end (x ∷ l) zero h = absurd (omega (h))
+past-end (x ∷ l) (suc k) h = past-end l k (omega (h))
+
+-- The `k`-th argument is expected, and read as a value that fits.
+pub left-next : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts us : List «Type») (k : ℕ) (t u : «Type») (bs next : List ℕ) (pre : Trees) (v w : Tree)
+  → Left whole fuel W T (drop k ts) (drop k us) bs pre → get_elem? ts k ≡ Some t → get_elem? us k ≡ Some u
+  → read_value fuel W t bs ≡ Some (v, next) → fit fuel W T t u v ≡ Fit.Fits w
+  → Left whole fuel W T (drop (suc k) ts) (drop (suc k) us) next (joined pre (one w))
+left-next whole fuel W T ts us k t u bs next pre v w h ht hu r f =
+    let h1 : Left whole fuel W T (t ∷ drop (suc k) ts) (u ∷ drop (suc k) us) bs pre = rw (drop-get ts k t ht, drop-get us k u hu) at h in
+    h1 ∙ ap (λ o. and_then o (λ ws. Some (joined pre ws))) (taken-next fuel W T t u (drop (suc k) ts) (drop (suc k) us) bs next v w r f)
+      ∙ front-joined pre w (taken fuel W T (drop (suc k) ts) (drop (suc k) us) next)
+
+pub left-fail : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts us : List «Type») (k : ℕ) (t u : «Type») (bs : List ℕ) (pre : Trees) (e : Error)
+  → Left whole fuel W T (drop k ts) (drop k us) bs pre → get_elem? ts k ≡ Some t → get_elem? us k ≡ Some u
+  → Fails e (read_value fuel W t bs) (fit fuel W T t u) → (whole ≡ None) ⊎ (limit e ≡ true)
+left-fail whole fuel W T ts us k t u bs pre e h ht hu f =
+    let h1 : Left whole fuel W T (t ∷ drop (suc k) ts) (u ∷ drop (suc k) us) bs pre = rw (drop-get ts k t ht, drop-get us k u hu) at h in
+    let lost : taken fuel W T (t ∷ drop (suc k) ts) (u ∷ drop (suc k) us) bs ≡ None → whole ≡ None =
+      λ n. h1 ∙ ap (λ o. and_then o (λ ws. Some (joined pre ws))) n in
+    elim f [
+        inl none ↦ inl (lost (taken-none fuel W T t (drop (suc k) ts) (u ∷ drop (suc k) us) bs none))
+      | inr f ↦ elim f [
+          inl far ↦ inr far
+        | inr m ↦ inl (lost (taken-misfit fuel W T t u (drop (suc k) ts) (drop (suc k) us) bs m.2 m.1 m.3 m.4))
+        ]
+      ]
+
+-- The message has no `k`-th argument.
+pub left-missing : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts us : List «Type») (k : ℕ) (u : «Type») (bs : List ℕ) (pre : Trees) (w : Tree)
+  → Left whole fuel W T (drop k ts) (drop k us) bs pre → length ts ≤ k → get_elem? us k ≡ Some u → missing (shape T u) ≡ Fit.Fits w
+  → Left whole fuel W T (drop (suc k) ts) (drop (suc k) us) bs (joined pre (one w))
+left-missing whole fuel W T ts us k u bs pre w h lt hu m =
+    let h1 : Left whole fuel W T [] (u ∷ drop (suc k) us) bs pre = rw (past-end ts k lt, drop-get us k u hu) at h in
+    rw (past-end ts (suc k) (omega (lt)))
+      (h1 ∙ ap (λ o. and_then o (λ ws. Some (joined pre ws))) (taken-missing fuel W T u (drop (suc k) us) bs w m)
+        ∙ front-joined pre w (taken fuel W T [] (drop (suc k) us) bs))
+
+pub left-lost : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts us : List «Type») (k : ℕ) (u : «Type») (bs : List ℕ) (pre : Trees)
+  → Left whole fuel W T (drop k ts) (drop k us) bs pre → length ts ≤ k → get_elem? us k ≡ Some u
+  → (missing (shape T u) ≡ Fit.Misfit) ⊎ (missing (shape T u) ≡ Fit.Undefined) → whole ≡ None
+left-lost whole fuel W T ts us k u bs pre h lt hu m =
+    let h1 : Left whole fuel W T [] (u ∷ drop (suc k) us) bs pre = rw (past-end ts k lt, drop-get us k u hu) at h in
+    h1 ∙ ap (λ o. and_then o (λ ws. Some (joined pre ws))) (taken-lost fuel W T u (drop (suc k) us) bs m)
+
+-- Nothing more is expected.
+pub left-expected : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts us : List «Type») (k : ℕ) (bs : List ℕ) (pre : Trees)
+  → Left whole fuel W T ts (drop k us) bs pre → length us ≤ k → Left whole fuel W T ts [] bs pre
+left-expected whole fuel W T ts us k bs pre h lt = rw (past-end us k lt) at h
+
+pub left-extra : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts : List «Type») (k : ℕ) (t : «Type») (bs next : List ℕ) (pre : Trees) (v : Tree)
+  → Left whole fuel W T (drop k ts) [] bs pre → get_elem? ts k ≡ Some t → read_value fuel W t bs ≡ Some (v, next)
+  → Left whole fuel W T (drop (suc k) ts) [] next pre
+left-extra whole fuel W T ts k t bs next pre v h ht r =
+    let h1 : Left whole fuel W T (t ∷ drop (suc k) ts) [] bs pre = rw (drop-get ts k t ht) at h in
+    h1 ∙ ap (λ o. and_then o (λ ws. Some (joined pre ws))) (taken-extra fuel W T t (drop (suc k) ts) bs next v r)
+
+pub left-extra-fail : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts : List «Type») (k : ℕ) (t : «Type») (bs : List ℕ) (pre : Trees)
+  → Left whole fuel W T (drop k ts) [] bs pre → get_elem? ts k ≡ Some t → read_value fuel W t bs ≡ None → whole ≡ None
+left-extra-fail whole fuel W T ts k t bs pre h ht r =
+    let h1 : Left whole fuel W T (t ∷ drop (suc k) ts) [] bs pre = rw (drop-get ts k t ht) at h in
+    h1 ∙ ap (λ o. and_then o (λ ws. Some (joined pre ws))) (taken-none fuel W T t (drop (suc k) ts) [] bs r)
+
+-- No argument is left: the trees are all there, if no byte is left either.
+pub left-end : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts : List «Type») (k : ℕ) (bs : List ℕ) (pre : Trees)
+  → Left whole fuel W T (drop k ts) [] bs pre → length ts ≤ k → length bs ≡ 0 → whole ≡ Some pre
+left-end whole fuel W T ts k bs pre h lt none =
+    let t : eqb (length bs) 0 ≡ true = (eqb-eq-true_iff (length bs) 0).1 none in
+    let h1 : Left whole fuel W T [] [] bs pre = rw (past-end ts k lt) at h in
+    (rw t at h1) ∙ ap (λ x. Some x) (joined-end pre)
+
+pub left-trailing : (whole : Option Trees) (fuel : ℕ) (W T : Types) (ts : List «Type») (k : ℕ) (bs : List ℕ) (pre : Trees)
+  → Left whole fuel W T (drop k ts) [] bs pre → length ts ≤ k → (length bs ≡ 0 → ⊥) → whole ≡ None
+left-trailing whole fuel W T ts k bs pre h lt some =
+    let t : eqb (length bs) 0 ≡ false = grind (some) in
+    let h1 : Left whole fuel W T [] [] bs pre = rw (past-end ts k lt) at h in
+    rw t at h1
+
+-- ---- The whole message
+
+abbrev told : Types → List «Type» → Trees → Option (Types × List «Type» × Trees)
+told W args vs = Some (W, args, vs)
+
+pub received-taken : (fuel : ℕ) (T : Types) (expected args : List «Type») (W : Types) (bs rest : List ℕ)
+  → read_header bs ≡ Some ((W, args), rest) → received fuel bs T expected ≡ taken fuel W T args expected rest
+received-taken fuel T expected args W bs rest h = rw h (go (read_args fuel W args rest))
+  where
+    result : (a : Fit Trees) → elim a [ Fit.Fits ws ↦ Some ws | _ ↦ None ] ≡ kept a
+    result (Fit.Fits ws) = refl
+    result Fit.Misfit = refl
+    result Fit.Undefined = refl
+
+    tested : (b : Bool) (vs : Trees) → and_then (provided b (told W args vs))
+        (λ m. elim (fit_args fuel m.0 T m.1 m.2 expected) [ Fit.Fits ws ↦ Some ws | _ ↦ None ]) ≡ provided b (kept (fit_args fuel W T args vs expected))
+    tested false vs = refl
+    tested true vs = result (fit_args fuel W T args vs expected)
+
+    go : (o : Read Trees) → and_then (and_then o (λ vs. provided (eqb (length vs.1) 0) (told W args vs.0)))
+        (λ m. elim (fit_args fuel m.0 T m.1 m.2 expected) [ Fit.Fits ws ↦ Some ws | _ ↦ None ])
+      ≡ closed o (λ vs. fit_args fuel W T args vs expected)
+    go None = refl
+    go (Some a) = tested (eqb (length a.1) 0) a.0
+
+pub received-none : (fuel : ℕ) (T : Types) (expected : List «Type») (bs : List ℕ) → read_header bs ≡ None → received fuel bs T expected ≡ None
+received-none fuel T expected bs h = rw h refl
+
+-- The two halves for a caller: `Decoder::new` ensures the first four, `Decoder::arguments` the last.
+pub takes-received : (fuel : ℕ) (T : Types) (expected args : List «Type») (W : Types) (bs rest : List ℕ) (h : Types × List «Type»)
+  (q : Result (List ℕ) Error) (values : Values) → read_header bs ≡ Some (h, rest) → h.0 ≡ W → h.1 ≡ args
+  → Takes q (taken fuel W T args expected rest) values → Takes q (received fuel bs T expected) values
+takes-received fuel T expected args W bs rest h q values r hw ha t =
+    subst (λ o. Takes q o values) (sym (received-taken fuel T expected h.1 h.0 bs rest r)) (rw (hw, ha) t)

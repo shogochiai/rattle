@@ -1,0 +1,19 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The WebAssembly binary format. It knows nothing about MIR. It is a proved crate: building it checks that none of its
+# functions, tests included, has undefined behaviour (../NOTES-proof-step-0.md), that the two LEB128 writers and
+# every method of `Code` end and write the bytes that `specs/` gives (../NOTES-proof-step-a1.md,
+# ../NOTES-proof-step-a2.md), and that `encode` ends and gives the bytes that `specs/Module.antt` gives for its
+# `Module` (../NOTES-proof-step-a3.md).
+rattle_library(
+    name = "wasm_encoder",
+    deps = ["//library/std"],
+)
+
+rattle_test(
+    name = "wasm_encoder_test",
+    crate = ":wasm_encoder",
+)

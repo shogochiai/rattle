@@ -1,0 +1,329 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Step 9: `leading_zeros`, `trailing_zeros` and `count_ones` on the eight integer types. Each case is a function of its operands, which `main` passes as constants, so that the optimizer of the
+//! default path keeps the operation. `main` gives the number of the first case that fails, or 74.
+
+/// `u8`: the bits of 0
+fn case_1(a: u8) -> bool {
+    a.leading_zeros() == 8 && a.trailing_zeros() == 8 && a.count_ones() == 0
+}
+
+/// `u8`: the bits of 1
+fn case_2(a: u8) -> bool {
+    a.leading_zeros() == 7 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `u8`: the bits of 255
+fn case_3(a: u8) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 8
+}
+
+/// `u8`: the bits of 128
+fn case_4(a: u8) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 7 && a.count_ones() == 1
+}
+
+/// `u8`: the bits of 70
+fn case_5(a: u8) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `i8`: the bits of 0
+fn case_6(a: i8) -> bool {
+    a.leading_zeros() == 8 && a.trailing_zeros() == 8 && a.count_ones() == 0
+}
+
+/// `i8`: the bits of 1
+fn case_7(a: i8) -> bool {
+    a.leading_zeros() == 7 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `i8`: the bits of -1
+fn case_8(a: i8) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 8
+}
+
+/// `i8`: the bits of -128
+fn case_9(a: i8) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 7 && a.count_ones() == 1
+}
+
+/// `i8`: the bits of 70
+fn case_10(a: i8) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `u16`: the bits of 0
+fn case_11(a: u16) -> bool {
+    a.leading_zeros() == 16 && a.trailing_zeros() == 16 && a.count_ones() == 0
+}
+
+/// `u16`: the bits of 1
+fn case_12(a: u16) -> bool {
+    a.leading_zeros() == 15 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `u16`: the bits of 65535
+fn case_13(a: u16) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 16
+}
+
+/// `u16`: the bits of 32768
+fn case_14(a: u16) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 15 && a.count_ones() == 1
+}
+
+/// `u16`: the bits of 16390
+fn case_15(a: u16) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `i16`: the bits of 0
+fn case_16(a: i16) -> bool {
+    a.leading_zeros() == 16 && a.trailing_zeros() == 16 && a.count_ones() == 0
+}
+
+/// `i16`: the bits of 1
+fn case_17(a: i16) -> bool {
+    a.leading_zeros() == 15 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `i16`: the bits of -1
+fn case_18(a: i16) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 16
+}
+
+/// `i16`: the bits of -32768
+fn case_19(a: i16) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 15 && a.count_ones() == 1
+}
+
+/// `i16`: the bits of 16390
+fn case_20(a: i16) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `u32`: the bits of 0
+fn case_21(a: u32) -> bool {
+    a.leading_zeros() == 32 && a.trailing_zeros() == 32 && a.count_ones() == 0
+}
+
+/// `u32`: the bits of 1
+fn case_22(a: u32) -> bool {
+    a.leading_zeros() == 31 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `u32`: the bits of 4294967295
+fn case_23(a: u32) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 32
+}
+
+/// `u32`: the bits of 2147483648
+fn case_24(a: u32) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 31 && a.count_ones() == 1
+}
+
+/// `u32`: the bits of 1073741830
+fn case_25(a: u32) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `i32`: the bits of 0
+fn case_26(a: i32) -> bool {
+    a.leading_zeros() == 32 && a.trailing_zeros() == 32 && a.count_ones() == 0
+}
+
+/// `i32`: the bits of 1
+fn case_27(a: i32) -> bool {
+    a.leading_zeros() == 31 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `i32`: the bits of -1
+fn case_28(a: i32) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 32
+}
+
+/// `i32`: the bits of -2147483648
+fn case_29(a: i32) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 31 && a.count_ones() == 1
+}
+
+/// `i32`: the bits of 1073741830
+fn case_30(a: i32) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `u64`: the bits of 0
+fn case_31(a: u64) -> bool {
+    a.leading_zeros() == 64 && a.trailing_zeros() == 64 && a.count_ones() == 0
+}
+
+/// `u64`: the bits of 1
+fn case_32(a: u64) -> bool {
+    a.leading_zeros() == 63 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `u64`: the bits of 18446744073709551615
+fn case_33(a: u64) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 64
+}
+
+/// `u64`: the bits of 9223372036854775808
+fn case_34(a: u64) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 63 && a.count_ones() == 1
+}
+
+/// `u64`: the bits of 4611686018427387910
+fn case_35(a: u64) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+/// `i64`: the bits of 0
+fn case_36(a: i64) -> bool {
+    a.leading_zeros() == 64 && a.trailing_zeros() == 64 && a.count_ones() == 0
+}
+
+/// `i64`: the bits of 1
+fn case_37(a: i64) -> bool {
+    a.leading_zeros() == 63 && a.trailing_zeros() == 0 && a.count_ones() == 1
+}
+
+/// `i64`: the bits of -1
+fn case_38(a: i64) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 0 && a.count_ones() == 64
+}
+
+/// `i64`: the bits of -9223372036854775808
+fn case_39(a: i64) -> bool {
+    a.leading_zeros() == 0 && a.trailing_zeros() == 63 && a.count_ones() == 1
+}
+
+/// `i64`: the bits of 4611686018427387910
+fn case_40(a: i64) -> bool {
+    a.leading_zeros() == 1 && a.trailing_zeros() == 1 && a.count_ones() == 3
+}
+
+fn main() -> u8 {
+    if !case_1(0) {
+        return 1;
+    }
+    if !case_2(1) {
+        return 2;
+    }
+    if !case_3(u8::MAX) {
+        return 3;
+    }
+    if !case_4(128) {
+        return 4;
+    }
+    if !case_5(70) {
+        return 5;
+    }
+    if !case_6(0) {
+        return 6;
+    }
+    if !case_7(1) {
+        return 7;
+    }
+    if !case_8(-1) {
+        return 8;
+    }
+    if !case_9(i8::MIN) {
+        return 9;
+    }
+    if !case_10(70) {
+        return 10;
+    }
+    if !case_11(0) {
+        return 11;
+    }
+    if !case_12(1) {
+        return 12;
+    }
+    if !case_13(u16::MAX) {
+        return 13;
+    }
+    if !case_14(32768) {
+        return 14;
+    }
+    if !case_15(16390) {
+        return 15;
+    }
+    if !case_16(0) {
+        return 16;
+    }
+    if !case_17(1) {
+        return 17;
+    }
+    if !case_18(-1) {
+        return 18;
+    }
+    if !case_19(i16::MIN) {
+        return 19;
+    }
+    if !case_20(16390) {
+        return 20;
+    }
+    if !case_21(0) {
+        return 21;
+    }
+    if !case_22(1) {
+        return 22;
+    }
+    if !case_23(u32::MAX) {
+        return 23;
+    }
+    if !case_24(2147483648) {
+        return 24;
+    }
+    if !case_25(1073741830) {
+        return 25;
+    }
+    if !case_26(0) {
+        return 26;
+    }
+    if !case_27(1) {
+        return 27;
+    }
+    if !case_28(-1) {
+        return 28;
+    }
+    if !case_29(i32::MIN) {
+        return 29;
+    }
+    if !case_30(1073741830) {
+        return 30;
+    }
+    if !case_31(0) {
+        return 31;
+    }
+    if !case_32(1) {
+        return 32;
+    }
+    if !case_33(u64::MAX) {
+        return 33;
+    }
+    if !case_34(9223372036854775808) {
+        return 34;
+    }
+    if !case_35(4611686018427387910) {
+        return 35;
+    }
+    if !case_36(0) {
+        return 36;
+    }
+    if !case_37(1) {
+        return 37;
+    }
+    if !case_38(-1) {
+        return 38;
+    }
+    if !case_39(i64::MIN) {
+        return 39;
+    }
+    if !case_40(4611686018427387910) {
+        return 40;
+    }
+    74
+}

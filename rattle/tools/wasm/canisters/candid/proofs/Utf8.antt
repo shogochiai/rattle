@@ -1,0 +1,116 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- UTF-8: how `utf8` steps through the bytes, and what a first byte leads to.
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, cond, eqb, false, leb, ltb, refl, true, ℕ, ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, inl, inr
+from Prim.Native.Nat use suc, zero
+from std.Path use ap, sym, ◌∙◌
+from native.List use get_or, length
+from native.Decide use dec_lt
+from Rattle.candid.specs use follows, lead, utf8, utf8_from
+
+and-false : (a : Bool) → (a && false) ≡ false
+and-false true = refl
+and-false false = refl
+
+pub false-and : (a : Bool) → (false && a) ≡ false
+false-and true = refl
+false-and false = refl
+
+pub true-and : (a : Bool) → (true && a) ≡ a
+true-and true = refl
+true-and false = refl
+
+lt-true : (a b : ℕ) → a < b → ltb a b ≡ true
+lt-true a b h = grind (h)
+
+-- ---- The bytes from `at` on
+
+pub utf8-end : (f : ℕ) (bytes : List ℕ) (at : ℕ) → length bytes ≤ at → utf8_from f bytes at ≡ true
+utf8-end zero bytes at h = refl
+utf8-end (suc f) bytes at h = let q : ltb at (length bytes) ≡ false = grind (h) in rw q refl
+
+pub utf8-step : (f : ℕ) (bytes : List ℕ) (at : ℕ) (m : ℕ × ℕ × ℕ) → at < length bytes
+  → lead (get_or bytes at 0) ≡ Some m
+  → utf8_from (suc f) bytes at ≡ (follows bytes at 1 m.0 m.1 m.2 && utf8_from f bytes (at + 1 + m.0))
+utf8-step f bytes at m lt l = rw (lt-true at (length bytes) lt, l) refl
+
+pub utf8-none : (f : ℕ) (bytes : List ℕ) (at : ℕ) → at < length bytes → lead (get_or bytes at 0) ≡ None
+  → utf8_from (suc f) bytes at ≡ false
+utf8-none f bytes at lt l = rw (lt-true at (length bytes) lt, l) refl
+
+-- One step, given that the steps after it don't depend on the fuel.
+utf8-fuel-at : (f g : ℕ) (bytes : List ℕ) (at : ℕ) → at < length bytes → length bytes - at ≤ suc f
+  → length bytes - at ≤ suc g
+  → ((a : ℕ) → length bytes - a ≤ f → length bytes - a ≤ g → utf8_from f bytes a ≡ utf8_from g bytes a)
+  → utf8_from (suc f) bytes at ≡ utf8_from (suc g) bytes at
+utf8-fuel-at f g bytes at lt hf hg ih = go (lead (get_or bytes at 0)) refl
+  where
+    go : (o : Option (ℕ × ℕ × ℕ)) → lead (get_or bytes at 0) ≡ o → utf8_from (suc f) bytes at ≡ utf8_from (suc g) bytes at
+    go None e = utf8-none f bytes at lt e ∙ sym (utf8-none g bytes at lt e)
+    go (Some m) e =
+        utf8-step f bytes at m lt e
+          ∙ ap (λ x. follows bytes at 1 m.0 m.1 m.2 && x) (ih (at + 1 + m.0) (omega (hf)) (omega (hg)))
+          ∙ sym (utf8-step g bytes at m lt e)
+
+-- Enough fuel is enough: more changes nothing.
+pub utf8-fuel : (f g : ℕ) (bytes : List ℕ) (at : ℕ) → length bytes - at ≤ f → length bytes - at ≤ g
+  → utf8_from f bytes at ≡ utf8_from g bytes at
+utf8-fuel zero g bytes at hf hg = utf8-end zero bytes at (omega (hf)) ∙ sym (utf8-end g bytes at (omega (hf)))
+utf8-fuel (suc f) zero bytes at hf hg = utf8-end (suc f) bytes at (omega (hg)) ∙ sym (utf8-end zero bytes at (omega (hg)))
+utf8-fuel (suc f) (suc g) bytes at hf hg = elim (dec_lt at (length bytes)) [
+    yes lt ↦ utf8-fuel-at f g bytes at lt hf hg (λ a h1 h2. utf8-fuel f g bytes a h1 h2)
+  | no q ↦ utf8-end (suc f) bytes at (omega (q)) ∙ sym (utf8-end (suc g) bytes at (omega (q)))
+  ]
+
+-- ---- The bytes after a first one
+
+pub follows-ok : (bytes : List ℕ) (at k left low high : ℕ) → at + k < length bytes
+  → cond (eqb k 1) low 128 ≤ get_or bytes (at + k) 0 → get_or bytes (at + k) 0 ≤ cond (eqb k 1) high 191
+  → follows bytes at k (suc left) low high ≡ follows bytes at (suc k) left low high
+follows-ok bytes at k left low high a b c =
+    let qa : ltb (at + k) (length bytes) ≡ true = grind (a) in
+    let qb : leb (cond (eqb k 1) low 128) (get_or bytes (at + k) 0) ≡ true = grind (b) in
+    let qc : leb (get_or bytes (at + k) 0) (cond (eqb k 1) high 191) ≡ true = grind (c) in
+    rw (qa, qb, qc) refl
+
+pub follows-low : (bytes : List ℕ) (at k left low high : ℕ)
+  → get_or bytes (at + k) 0 < cond (eqb k 1) low 128 → follows bytes at k (suc left) low high ≡ false
+follows-low bytes at k left low high b =
+    let qb : leb (cond (eqb k 1) low 128) (get_or bytes (at + k) 0) ≡ false = grind (b) in
+    rw qb (ap (λ y. (y && leb (get_or bytes (at + k) 0) (cond (eqb k 1) high 191)) && follows bytes at (suc k) left low high) (and-false (ltb (at + k) (length bytes)))
+      ∙ ap (λ y. y && follows bytes at (suc k) left low high) (false-and (leb (get_or bytes (at + k) 0) (cond (eqb k 1) high 191))) ∙ false-and (follows bytes at (suc k) left low high))
+
+pub follows-high : (bytes : List ℕ) (at k left low high : ℕ)
+  → cond (eqb k 1) high 191 < get_or bytes (at + k) 0 → follows bytes at k (suc left) low high ≡ false
+follows-high bytes at k left low high c =
+    let qc : leb (get_or bytes (at + k) 0) (cond (eqb k 1) high 191) ≡ false = grind (c) in
+    rw qc (ap (λ y. y && follows bytes at (suc k) left low high) (and-false (ltb (at + k) (length bytes) && leb (cond (eqb k 1) low 128) (get_or bytes (at + k) 0))) ∙ false-and (follows bytes at (suc k) left low high))
+
+-- ---- What a first byte leads to
+
+pub lead-1 : (b : ℕ) → b < 128 → lead b ≡ Some (0, 128, 191)
+lead-1 b h = grind (h)
+pub lead-2 : (b : ℕ) → 194 ≤ b → b ≤ 223 → lead b ≡ Some (1, 128, 191)
+lead-2 b h1 h2 = grind (h1, h2)
+pub lead-e0 : (b : ℕ) → b ≡ 224 → lead b ≡ Some (2, 160, 191)
+lead-e0 b h = rw h refl
+pub lead-ed : (b : ℕ) → b ≡ 237 → lead b ≡ Some (2, 128, 159)
+lead-ed b h = rw h refl
+pub lead-3 : (b : ℕ) → 225 ≤ b → b ≤ 239 → b ≢ 237 → lead b ≡ Some (2, 128, 191)
+lead-3 b h1 h2 h3 = grind (h1, h2, h3)
+pub lead-f0 : (b : ℕ) → b ≡ 240 → lead b ≡ Some (3, 144, 191)
+lead-f0 b h = rw h refl
+pub lead-4 : (b : ℕ) → 241 ≤ b → b ≤ 243 → lead b ≡ Some (3, 128, 191)
+lead-4 b h1 h2 = grind (h1, h2)
+pub lead-f4 : (b : ℕ) → b ≡ 244 → lead b ≡ Some (3, 128, 143)
+lead-f4 b h = rw h refl
+pub lead-none : (b : ℕ) → 128 ≤ b → (b < 194 ⊎ 223 < b) → b ≢ 224 → b ≢ 237 → (b < 225 ⊎ 239 < b) → b ≢ 240
+  → (b < 241 ⊎ 243 < b) → b ≢ 244 → lead b ≡ None
+lead-none b h1 h2 h3 h4 h5 h6 h7 h8 =
+    let a : (leb 194 b && leb b 223) ≡ false = elim h2 [ inl x ↦ grind (x) | inr x ↦ grind (x) ] in
+    let c : (leb 225 b && leb b 239) ≡ false = elim h5 [ inl x ↦ grind (x) | inr x ↦ grind (x) ] in
+    let d : (leb 241 b && leb b 243) ≡ false = elim h7 [ inl x ↦ grind (x) | inr x ↦ grind (x) ] in
+    grind (h1, a, h3, h4, c, h6, d, h8)

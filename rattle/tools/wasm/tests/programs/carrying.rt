@@ -1,0 +1,354 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Step 9: `carrying_add` and `borrowing_sub` on `u64`, `carrying_mul` and `carrying_mul_add` on the unsigned
+//! types, and a sum and a product of numbers of three `u64` limbs. Each case is a function of its operands, which `main` passes as constants, so that the optimizer of the
+//! default path keeps the operation. `main` gives the number of the first case that fails, or 72.
+
+/// 18446744073709551615 + 0 + carry 1
+fn case_1(a: u64, b: u64, c: bool) -> bool {
+    let (sum, carry) = a.carrying_add(b, c);
+    sum == 0 && carry == true
+}
+
+/// 18446744073709551614 + 0 + carry 1
+fn case_2(a: u64, b: u64, c: bool) -> bool {
+    let (sum, carry) = a.carrying_add(b, c);
+    sum == u64::MAX && carry == false
+}
+
+/// 18446744073709551615 + 1 + carry 0
+fn case_3(a: u64, b: u64, c: bool) -> bool {
+    let (sum, carry) = a.carrying_add(b, c);
+    sum == 0 && carry == true
+}
+
+/// 18446744073709551615 + 18446744073709551615 + carry 1
+fn case_4(a: u64, b: u64, c: bool) -> bool {
+    let (sum, carry) = a.carrying_add(b, c);
+    sum == u64::MAX && carry == true
+}
+
+/// 5 + 7 + carry 0
+fn case_5(a: u64, b: u64, c: bool) -> bool {
+    let (sum, carry) = a.carrying_add(b, c);
+    sum == 12 && carry == false
+}
+
+/// 0 - 0 - borrow 1
+fn case_6(a: u64, b: u64, c: bool) -> bool {
+    let (difference, borrow) = a.borrowing_sub(b, c);
+    difference == u64::MAX && borrow == true
+}
+
+/// 1 - 0 - borrow 1
+fn case_7(a: u64, b: u64, c: bool) -> bool {
+    let (difference, borrow) = a.borrowing_sub(b, c);
+    difference == 0 && borrow == false
+}
+
+/// 0 - 1 - borrow 0
+fn case_8(a: u64, b: u64, c: bool) -> bool {
+    let (difference, borrow) = a.borrowing_sub(b, c);
+    difference == u64::MAX && borrow == true
+}
+
+/// 18446744073709551615 - 18446744073709551615 - borrow 1
+fn case_9(a: u64, b: u64, c: bool) -> bool {
+    let (difference, borrow) = a.borrowing_sub(b, c);
+    difference == u64::MAX && borrow == true
+}
+
+/// 12 - 5 - borrow 0
+fn case_10(a: u64, b: u64, c: bool) -> bool {
+    let (difference, borrow) = a.borrowing_sub(b, c);
+    difference == 7 && borrow == false
+}
+
+/// `u8`: 255 * 255 + 255
+fn case_11(a: u8, b: u8, c: u8) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 0 && high == u8::MAX
+}
+
+/// `u8`: 3 * 5 + 0
+fn case_12(a: u8, b: u8, c: u8) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 15 && high == 0
+}
+
+/// `u8`: 255 * 2 + 1
+fn case_13(a: u8, b: u8, c: u8) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == u8::MAX && high == 1
+}
+
+/// `u8`: 255 * 255 + 255 + 255
+fn case_14(a: u8, b: u8, c: u8, d: u8) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == u8::MAX && high == u8::MAX
+}
+
+/// `u8`: 3 * 5 + 0 + 0
+fn case_15(a: u8, b: u8, c: u8, d: u8) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 15 && high == 0
+}
+
+/// `u8`: 255 * 1 + 0 + 1
+fn case_16(a: u8, b: u8, c: u8, d: u8) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 0 && high == 1
+}
+
+/// `u16`: 65535 * 65535 + 65535
+fn case_17(a: u16, b: u16, c: u16) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 0 && high == u16::MAX
+}
+
+/// `u16`: 3 * 5 + 0
+fn case_18(a: u16, b: u16, c: u16) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 15 && high == 0
+}
+
+/// `u16`: 65535 * 2 + 1
+fn case_19(a: u16, b: u16, c: u16) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == u16::MAX && high == 1
+}
+
+/// `u16`: 65535 * 65535 + 65535 + 65535
+fn case_20(a: u16, b: u16, c: u16, d: u16) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == u16::MAX && high == u16::MAX
+}
+
+/// `u16`: 3 * 5 + 0 + 0
+fn case_21(a: u16, b: u16, c: u16, d: u16) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 15 && high == 0
+}
+
+/// `u16`: 65535 * 1 + 0 + 1
+fn case_22(a: u16, b: u16, c: u16, d: u16) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 0 && high == 1
+}
+
+/// `u32`: 4294967295 * 4294967295 + 4294967295
+fn case_23(a: u32, b: u32, c: u32) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 0 && high == u32::MAX
+}
+
+/// `u32`: 3 * 5 + 0
+fn case_24(a: u32, b: u32, c: u32) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 15 && high == 0
+}
+
+/// `u32`: 4294967295 * 2 + 1
+fn case_25(a: u32, b: u32, c: u32) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == u32::MAX && high == 1
+}
+
+/// `u32`: 4294967295 * 4294967295 + 4294967295 + 4294967295
+fn case_26(a: u32, b: u32, c: u32, d: u32) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == u32::MAX && high == u32::MAX
+}
+
+/// `u32`: 3 * 5 + 0 + 0
+fn case_27(a: u32, b: u32, c: u32, d: u32) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 15 && high == 0
+}
+
+/// `u32`: 4294967295 * 1 + 0 + 1
+fn case_28(a: u32, b: u32, c: u32, d: u32) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 0 && high == 1
+}
+
+/// `u64`: 18446744073709551615 * 18446744073709551615 + 18446744073709551615
+fn case_29(a: u64, b: u64, c: u64) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 0 && high == u64::MAX
+}
+
+/// `u64`: 3 * 5 + 0
+fn case_30(a: u64, b: u64, c: u64) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == 15 && high == 0
+}
+
+/// `u64`: 18446744073709551615 * 2 + 1
+fn case_31(a: u64, b: u64, c: u64) -> bool {
+    let (low, high) = a.carrying_mul(b, c);
+    low == u64::MAX && high == 1
+}
+
+/// `u64`: 18446744073709551615 * 18446744073709551615 + 18446744073709551615 + 18446744073709551615
+fn case_32(a: u64, b: u64, c: u64, d: u64) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == u64::MAX && high == u64::MAX
+}
+
+/// `u64`: 3 * 5 + 0 + 0
+fn case_33(a: u64, b: u64, c: u64, d: u64) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 15 && high == 0
+}
+
+/// `u64`: 18446744073709551615 * 1 + 0 + 1
+fn case_34(a: u64, b: u64, c: u64, d: u64) -> bool {
+    let (low, high) = a.carrying_mul_add(b, c, d);
+    low == 0 && high == 1
+}
+
+/// a sum of numbers of three limbs, low limb first, whose carry passes through two limbs
+fn case_35(a0: u64, a1: u64, a2: u64, b0: u64, b1: u64, b2: u64) -> bool {
+    let a = [a0, a1, a2];
+    let b = [b0, b1, b2];
+    let mut sum = [0u64; 3];
+    let mut carry = false;
+    let mut i = 0;
+    while i < 3 {
+        let (limb, out) = a[i].carrying_add(b[i], carry);
+        sum[i] = limb;
+        carry = out;
+        i += 1;
+    }
+    sum[0] == 0 && sum[1] == 0 && sum[2] == 2 && !carry
+}
+
+/// a number of three limbs times one limb, into four
+fn case_36(a0: u64, a1: u64, a2: u64, b: u64) -> bool {
+    let a = [a0, a1, a2];
+    let mut product = [0u64; 4];
+    let mut carry = 0;
+    let mut i = 0;
+    while i < 3 {
+        let (low, high) = a[i].carrying_mul(b, carry);
+        product[i] = low;
+        carry = high;
+        i += 1;
+    }
+    product[3] = carry;
+    product[0] == 15 && product[1] == 17216961135462248175 && product[2] == 1311768467463790335 && product[3] == 18364758544493064705
+}
+
+fn main() -> u8 {
+    if !case_1(u64::MAX, 0, true) {
+        return 1;
+    }
+    if !case_2(18446744073709551614, 0, true) {
+        return 2;
+    }
+    if !case_3(u64::MAX, 1, false) {
+        return 3;
+    }
+    if !case_4(u64::MAX, u64::MAX, true) {
+        return 4;
+    }
+    if !case_5(5, 7, false) {
+        return 5;
+    }
+    if !case_6(0, 0, true) {
+        return 6;
+    }
+    if !case_7(1, 0, true) {
+        return 7;
+    }
+    if !case_8(0, 1, false) {
+        return 8;
+    }
+    if !case_9(u64::MAX, u64::MAX, true) {
+        return 9;
+    }
+    if !case_10(12, 5, false) {
+        return 10;
+    }
+    if !case_11(u8::MAX, u8::MAX, u8::MAX) {
+        return 11;
+    }
+    if !case_12(3, 5, 0) {
+        return 12;
+    }
+    if !case_13(u8::MAX, 2, 1) {
+        return 13;
+    }
+    if !case_14(u8::MAX, u8::MAX, u8::MAX, u8::MAX) {
+        return 14;
+    }
+    if !case_15(3, 5, 0, 0) {
+        return 15;
+    }
+    if !case_16(u8::MAX, 1, 0, 1) {
+        return 16;
+    }
+    if !case_17(u16::MAX, u16::MAX, u16::MAX) {
+        return 17;
+    }
+    if !case_18(3, 5, 0) {
+        return 18;
+    }
+    if !case_19(u16::MAX, 2, 1) {
+        return 19;
+    }
+    if !case_20(u16::MAX, u16::MAX, u16::MAX, u16::MAX) {
+        return 20;
+    }
+    if !case_21(3, 5, 0, 0) {
+        return 21;
+    }
+    if !case_22(u16::MAX, 1, 0, 1) {
+        return 22;
+    }
+    if !case_23(u32::MAX, u32::MAX, u32::MAX) {
+        return 23;
+    }
+    if !case_24(3, 5, 0) {
+        return 24;
+    }
+    if !case_25(u32::MAX, 2, 1) {
+        return 25;
+    }
+    if !case_26(u32::MAX, u32::MAX, u32::MAX, u32::MAX) {
+        return 26;
+    }
+    if !case_27(3, 5, 0, 0) {
+        return 27;
+    }
+    if !case_28(u32::MAX, 1, 0, 1) {
+        return 28;
+    }
+    if !case_29(u64::MAX, u64::MAX, u64::MAX) {
+        return 29;
+    }
+    if !case_30(3, 5, 0) {
+        return 30;
+    }
+    if !case_31(u64::MAX, 2, 1) {
+        return 31;
+    }
+    if !case_32(u64::MAX, u64::MAX, u64::MAX, u64::MAX) {
+        return 32;
+    }
+    if !case_33(3, 5, 0, 0) {
+        return 33;
+    }
+    if !case_34(u64::MAX, 1, 0, 1) {
+        return 34;
+    }
+    if !case_35(u64::MAX, u64::MAX, 1, 1, 0, 0) {
+        return 35;
+    }
+    if !case_36(u64::MAX, 81985529216486895, 18364758544493064720, 18446744073709551601) {
+        return 36;
+    }
+    72
+}

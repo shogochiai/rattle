@@ -1,0 +1,28 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn check(a: u32, b: i32, c: u64, d: u8, e: i8) -> u8 {
+    if a >> 31 != 1 {
+        return 1;
+    }
+    if b >> 3 != -8 {
+        return 2;
+    }
+    if (c << 40) >> 38 != 4 {
+        return 3;
+    }
+    if a.wrapping_shl(33) != 2 {
+        return 4;
+    }
+    if d.wrapping_shl(1) != 2 {
+        return 5;
+    }
+    if e >> 7 != -1 {
+        return 6;
+    }
+    77
+}
+
+fn main() -> u8 {
+    check(0x80000001, -64, 1, 0x81, -128)
+}

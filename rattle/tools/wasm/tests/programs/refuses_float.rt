@@ -1,0 +1,7 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let x: f64 = 1.5;
+    if x < 2.0 { 1 } else { 0 }
+}

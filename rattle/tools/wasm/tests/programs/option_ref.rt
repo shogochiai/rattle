@@ -1,0 +1,26 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn first_above(xs: &[u32; 4], limit: u32) -> Option<&u32> {
+    let mut i: usize = 0;
+    while i < 4 {
+        if xs[i] > limit {
+            return Some(&xs[i]);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn main() -> u8 {
+    let a: [u32; 4] = [3, 9, 27, 81];
+    let x = match first_above(&a, 10) {
+        Some(r) => *r,
+        None => 0,
+    };
+    let y = match first_above(&a, 100) {
+        Some(r) => *r,
+        None => 5,
+    };
+    (x + y) as u8
+}

@@ -1,0 +1,197 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `add_fields`' insertion sort gives `sorted`: moving a field down past those with a larger id is `insert`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ⊤, Bool, List, None, Option, Some, [], cond, false, inl, inr, length, ltb, refl, true, ℕ, ◌+◌, ◌++◌,
+    ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop, drop_of_length-le, get_elem?, set, take, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.candid.specs use insert, sorted, sorted_onto
+from Rattle.candid.types use Field
+from Rattle.candid.specs.Lemmas.Header use get-some, some-inj, take-get
+from Rattle.candid.specs.Lemmas.Sleb use bool-cases
+from Rattle.candid.specs.Lemmas.Table use drop-get
+from Rattle.candid.specs.Lemmas.Tables use ltb-lt
+
+length-insert : (x : Field) (l : List Field) → length (insert x l) ≡ suc (length l)
+length-insert x [] = refl
+length-insert x (g ∷ gs) = elim (bool-cases (ltb x.id g.id)) [
+    inl t ↦ rw t refl
+  | inr f ↦ rw f (ap suc (length-insert x gs))
+  ]
+
+length-onto : (done l : List Field) → length (sorted_onto done l) ≡ length done + length l
+length-onto done [] = omega
+length-onto done (f ∷ fs) = omega (length-onto (insert f done) fs, length-insert f done)
+
+pub length-sorted : (l : List Field) → length (sorted l) ≡ length l
+length-sorted l = omega (length-onto [] l)
+
+onto-last : (done l : List Field) (x : Field) → sorted_onto done (l ++ (x ∷ [])) ≡ insert x (sorted_onto done l)
+onto-last done [] x = refl
+onto-last done (f ∷ fs) x = onto-last (insert f done) fs x
+
+-- One more field sorted is one more inserted.
+pub sorted-suc : (l : List Field) (n : ℕ) (x : Field) → get_elem? l n ≡ Some x → sorted (take (suc n) l) ≡ insert x (sorted (take n l))
+sorted-suc l n x h = ap sorted (take-get l n x h) ∙ onto-last [] (take n l) x
+
+-- No id of the fields is below `n`; and each field's id is at most those after it.
+abbrev pub Above : ℕ → List Field → Type 0
+Above n [] = ⊤
+Above n (g ∷ gs) = (n ≤ g.id) × Above n gs
+
+abbrev pub Ordered : List Field → Type 0
+Ordered [] = ⊤
+Ordered (g ∷ gs) = Above g.id gs × Ordered gs
+
+above-less : (n m : ℕ) (l : List Field) → n ≤ m → Above m l → Above n l
+above-less n m [] h a = tt
+above-less n m (g ∷ gs) h a = (omega (h, a.0), above-less n m gs h a.1)
+
+above-insert : (n : ℕ) (x : Field) (l : List Field) → n ≤ x.id → Above n l → Above n (insert x l)
+above-insert n x [] h a = (h, tt)
+above-insert n x (g ∷ gs) h a = elim (bool-cases (ltb x.id g.id)) [
+    inl t ↦ rw t (h, (a.0, a.1))
+  | inr f ↦ rw f (a.0, above-insert n x gs h a.1)
+  ]
+
+ordered-insert : (x : Field) (l : List Field) → Ordered l → Ordered (insert x l)
+ordered-insert x [] o = (tt, tt)
+ordered-insert x (g ∷ gs) o = elim (bool-cases (ltb x.id g.id)) [
+    inl t ↦
+      let h = ltb-lt x.id g.id t in
+      rw t ((omega (h), above-less x.id g.id gs (omega (h)) o.0), (o.0, o.1))
+  | inr f ↦ rw f (above-insert g.id x gs ((ltb-eq-false_iff x.id g.id).0 f) o.0, ordered-insert x gs o.1)
+  ]
+
+ordered-onto : (done l : List Field) → Ordered done → Ordered (sorted_onto done l)
+ordered-onto done [] o = o
+ordered-onto done (f ∷ fs) o = ordered-onto (insert f done) fs (ordered-insert f done o)
+
+pub ordered-sorted : (l : List Field) → Ordered (sorted l)
+ordered-sorted l = ordered-onto [] l tt
+
+above-get : (n : ℕ) (l : List Field) (i : ℕ) (z : Field) → Above n l → get_elem? l i ≡ Some z → n ≤ z.id
+above-get n [] i z a h = absurd (cc h)
+above-get n (g ∷ gs) zero z a h = let e = some-inj g z h in rw (sym e) a.0
+above-get n (g ∷ gs) (suc i) z a h = above-get n gs i z a.1 h
+
+-- A field goes before a last one with a larger id.
+insert-last : (x : Field) (l : List Field) (z : Field) → ltb x.id z.id ≡ true → insert x (l ++ (z ∷ [])) ≡ insert x l ++ (z ∷ [])
+insert-last x [] z h = rw h refl
+insert-last x (g ∷ gs) z h = elim (bool-cases (ltb x.id g.id)) [
+    inl t ↦ rw t refl
+  | inr f ↦ rw f (ap (λ l. g ∷ l) (insert-last x gs z h))
+  ]
+
+-- And after all of them, if the last one's id isn't larger.
+insert-end : (x : Field) (l : List Field) (m : ℕ) (z : Field) → Ordered l → get_elem? l m ≡ Some z → z.id ≤ x.id
+  → insert x (take (suc m) l) ≡ take (suc m) l ++ (x ∷ [])
+insert-end x [] m z o g h = absurd (cc g)
+insert-end x (y ∷ ys) zero z o g h =
+    let e = some-inj y z g in
+    let f : ltb x.id y.id ≡ false = (ltb-eq-false_iff x.id y.id).1 (rw e h) in
+    rw f refl
+insert-end x (y ∷ ys) (suc m) z o g h =
+    let f : ltb x.id y.id ≡ false = (ltb-eq-false_iff x.id y.id).1 (omega (above-get y.id ys m z o.0 g, h)) in
+    rw f (ap (λ l. y ∷ l) (insert-end x ys m z o.1 g h))
+
+pub get-drop : {A : Type 0} (l : List A) (n i : ℕ) → get_elem? (drop n l) i ≡ get_elem? l (n + i)
+get-drop l zero i = let e : 0 + i ≡ i = omega in rw e refl
+get-drop [] (suc n) i = refl
+get-drop (y ∷ ys) (suc n) i = let e : suc n + i ≡ suc (n + i) = omega in rw e (get-drop ys n i)
+
+drop-set : {A : Type 0} (l : List A) (n i : ℕ) (v : A) → drop n (set l (n + i) v) ≡ set (drop n l) i v
+drop-set l zero i v = let e : 0 + i ≡ i = omega in rw e refl
+drop-set [] (suc n) i v = refl
+drop-set (y ∷ ys) (suc n) i v = let e : suc n + i ≡ suc (n + i) = omega in rw e (drop-set ys n i v)
+
+-- A swap of two neighbours, by what is before and after them.
+swap-mid : {A : Type 0} (a : List A) (z x : A) (b : List A)
+  → set (set (a ++ (z ∷ x ∷ b)) (length a) x) (suc (length a)) z ≡ a ++ (x ∷ z ∷ b)
+swap-mid [] z x b = refl
+swap-mid (y ∷ ys) z x b = ap (λ l. y ∷ l) (swap-mid ys z x b)
+
+get-mid : {A : Type 0} (a : List A) (x : A) (b : List A) → get_elem? (a ++ (x ∷ b)) (length a) ≡ Some x
+get-mid [] x b = refl
+get-mid (y ∷ ys) x b = get-mid ys x b
+
+length-take-get : {A : Type 0} (l : List A) (m : ℕ) → m ≤ length l → length (take m l) ≡ m
+length-take-get l zero h = refl
+length-take-get [] (suc m) h = absurd (omega (h))
+length-take-get (y ∷ ys) (suc m) h = ap suc (length-take-get ys m (omega (h)))
+
+-- The new fields are `rows`, while `x` moves down into `l`: `m` fields of `l` are before it. `after` hasn't been sorted.
+abbrev pub Moving : (rows l after : List Field) (x : Field) (m : ℕ) → Type 0
+Moving rows l after x m =
+    (m ≤ length l) × (rows ≡ take m l ++ (x ∷ (drop m l ++ after))) × (insert x l ≡ insert x (take m l) ++ drop m l)
+
+pub moving-start : (rows l after : List Field) (x : Field) (m : ℕ) → m ≡ length l → rows ≡ l ++ (x ∷ after) → Moving rows l after x m
+moving-start rows l after x m e r =
+    let t : take m l ≡ l = take_of_length-le l (omega (e)) in
+    let d : drop m l ≡ [] = drop_of_length-le l (omega (e)) in
+    (omega (e), rw (t, d) r, rw (t, d) (sym (append-nil (insert x l))))
+
+-- What is at `x`' place and just before it.
+pub moving-at : (rows l after : List Field) (x : Field) (m : ℕ) → Moving rows l after x m → get_elem? rows m ≡ Some x
+moving-at rows l after x m v =
+    ap (λ r. get_elem? r m) v.1 ∙ rw-at (take m l) (length-take-get l m v.0)
+  where
+    rw-at : (a : List Field) → length a ≡ m → get_elem? (a ++ (x ∷ (drop m l ++ after))) m ≡ Some x
+    rw-at a e = ap (λ k. get_elem? (a ++ (x ∷ (drop m l ++ after))) k) (sym e) ∙ get-mid a x (drop m l ++ after)
+
+-- `rows` with `m + 1` fields before `x`, the last of which is `z`.
+split-at : (rows l after : List Field) (x : Field) (m : ℕ) (z : Field) → get_elem? l m ≡ Some z → Moving rows l after x (suc m)
+  → rows ≡ take m l ++ (z ∷ x ∷ (drop (suc m) l ++ after))
+split-at rows l after x m z g v =
+    v.1 ∙ ap (λ t. t ++ (x ∷ (drop (suc m) l ++ after))) (take-get l m z g)
+      ∙ append_assoc (take m l) (z ∷ []) (x ∷ (drop (suc m) l ++ after))
+
+pub moving-before : (rows l after : List Field) (x : Field) (m : ℕ) (z : Field) → Moving rows l after x (suc m) → get_elem? rows m ≡ Some z
+  → get_elem? l m ≡ Some z
+moving-before rows l after x m z v h =
+    let s = get-some l m (omega (v.0)) in
+    let r = split-at rows l after x m s.0 s.1 v in
+    let e : length (take m l) ≡ m = length-take-get l m (omega (v.0)) in
+    let g : get_elem? rows (length (take m l)) ≡ Some s.0 =
+      ap (λ q. get_elem? q (length (take m l))) r ∙ get-mid (take m l) s.0 (x ∷ (drop (suc m) l ++ after)) in
+    s.1 ∙ sym g ∙ ap (λ k. get_elem? rows k) e ∙ h
+
+-- One swap down, past `z`.
+pub moving-down : (rows l after : List Field) (x : Field) (m : ℕ) (z : Field) → Moving rows l after x (suc m) → get_elem? rows m ≡ Some z
+  → x.id < z.id → Moving (set (set rows m x) (suc m) z) l after x m
+moving-down rows l after x m z v h lt =
+    let g = moving-before rows l after x m z v h in
+    let e : length (take m l) ≡ m = length-take-get l m (omega (v.0)) in
+    let d : drop m l ≡ z ∷ drop (suc m) l = drop-get l m z g in
+    let b = drop (suc m) l ++ after in
+    let w : set (set (take m l ++ (z ∷ x ∷ b)) m x) (suc m) z ≡ take m l ++ (x ∷ z ∷ b) =
+      ap (λ k. set (set (take m l ++ (z ∷ x ∷ b)) k x) (suc k) z) (sym e) ∙ swap-mid (take m l) z x b in
+    (omega (v.0),
+     ap (λ r. set (set r m x) (suc m) z) (split-at rows l after x m z g v) ∙ w ∙ ap (λ q. take m l ++ (x ∷ (q ++ after))) (sym d),
+     v.2 ∙ ap (λ t. insert x t ++ drop (suc m) l) (take-get l m z g)
+       ∙ ap (λ t. t ++ drop (suc m) l) (insert-last x (take m l) z ((ltb-eq-true_iff x.id z.id).1 lt))
+       ∙ append_assoc (insert x (take m l)) (z ∷ []) (drop (suc m) l)
+       ∙ ap (λ q. insert x (take m l) ++ q) (sym d))
+
+-- Where it stops is its place.
+pub moving-done : (rows l after : List Field) (x : Field) (m : ℕ) → Ordered l → Moving rows l after x m
+  → (m ≡ 0) ⊎ ((z : Field) × (get_elem? rows (m - 1) ≡ Some z) × (0 < m) × (z.id ≤ x.id)) → rows ≡ insert x l ++ after
+moving-done rows l after x zero o v s = v.1 ∙ sym (ap (λ t. t ++ after) v.2)
+moving-done rows l after x (suc m) o v (inl e) = absurd (omega (e))
+moving-done rows l after x (suc m) o v (inr s) =
+    let k : suc m - 1 ≡ m = omega in
+    let g = moving-before rows l after x m s.0 v (ap (λ i. get_elem? rows i) (sym k) ∙ s.1) in
+    let i : insert x l ≡ (take (suc m) l ++ (x ∷ [])) ++ drop (suc m) l =
+      v.2 ∙ ap (λ t. t ++ drop (suc m) l) (insert-end x l m s.0 o g s.3) in
+    v.1 ∙ sym (ap (λ t. t ++ after) (i ∙ append_assoc (take (suc m) l) (x ∷ []) (drop (suc m) l))
+      ∙ append_assoc (take (suc m) l) (x ∷ drop (suc m) l) after)
+
+-- The same, of the fields from `first` on.
+pub drop-swap : (l : List Field) (first m : ℕ) (x z : Field)
+  → drop first (set (set l (first + m) x) (first + suc m) z) ≡ set (set (drop first l) m x) (suc m) z
+drop-swap l first m x z = drop-set (set l (first + m) x) first (suc m) z ∙ ap (λ q. set q (suc m) z) (drop-set l first m x)

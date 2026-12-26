@@ -1,0 +1,9 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> u8 {
+    let mut a: [u8; 4] = [9, 9, 9, 9];
+    let p = &mut a as *mut [u8; 4] as *mut u8;
+    unsafe { core::alloc::write_zeros(p, 3) };
+    a[0] + a[2] + a[3]
+}

@@ -1,0 +1,72 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The bytes of the instructions that `Code` writes, as the binary format of the WebAssembly specification gives
+-- them (its section on instructions), with the bulk memory operations. An index is unsigned LEB128, and the number of
+-- a constant is signed LEB128.
+
+from RattleGenerated.Prelude use List, ℕ, ℤ, ◌∷◌, []
+from Rattle.wasm_encoder.specs.Numbers use sleb, uleb
+
+-- An instruction with one index: of a local, a global, a function or a label.
+abbrev pub indexed : ℕ → ℕ → List ℕ
+indexed opcode index = opcode ∷ uleb index
+
+abbrev pub br : ℕ → List ℕ
+br depth = indexed 0x0c depth
+
+abbrev pub br_if : ℕ → List ℕ
+br_if depth = indexed 0x0d depth
+
+abbrev pub call : ℕ → List ℕ
+call function = indexed 0x10 function
+
+abbrev pub local_get : ℕ → List ℕ
+local_get index = indexed 0x20 index
+
+abbrev pub local_set : ℕ → List ℕ
+local_set index = indexed 0x21 index
+
+abbrev pub local_tee : ℕ → List ℕ
+local_tee index = indexed 0x22 index
+
+abbrev pub global_get : ℕ → List ℕ
+global_get index = indexed 0x23 index
+
+abbrev pub global_set : ℕ → List ℕ
+global_set index = indexed 0x24 index
+
+-- `i32.const` and `i64.const`.
+abbrev pub i32_const : ℤ → List ℕ
+i32_const n = 0x41 ∷ sleb n
+
+abbrev pub i64_const : ℤ → List ℕ
+i64_const n = 0x42 ∷ sleb n
+
+-- `block`, `loop` or `if`, followed by the empty block type.
+abbrev pub begin : ℕ → List ℕ
+begin opcode = [ opcode, 0x40 ]
+
+-- A load or a store, followed by the alignment hint 0 and the offset 0.
+abbrev pub memory_access : ℕ → List ℕ
+memory_access opcode = [ opcode, 0x00, 0x00 ]
+
+-- `memory.init`: the prefix, the operation, data segment 0 and memory 0.
+abbrev pub memory_init : List ℕ
+memory_init = [ 0xfc, 0x08, 0x00, 0x00 ]
+
+-- `memory.copy`: the prefix, the operation, and memory 0 as the target and as the source.
+abbrev pub memory_copy : List ℕ
+memory_copy = [ 0xfc, 0x0a, 0x00, 0x00 ]
+
+-- `memory.fill`: the prefix, the operation and memory 0.
+abbrev pub memory_fill : List ℕ
+memory_fill = [ 0xfc, 0x0b, 0x00 ]
+
+-- `memory.size` of memory 0.
+abbrev pub memory_size : List ℕ
+memory_size = [ 0x3f, 0x00 ]
+
+-- `memory.grow` of memory 0.
+abbrev pub memory_grow : List ℕ
+memory_grow = [ 0x40, 0x00 ]
