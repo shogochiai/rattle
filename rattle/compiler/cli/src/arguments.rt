@@ -96,6 +96,9 @@ options:
                             how many different paths --record-paths lists for a function as taken,
                             and how many as cut short; it only counts the times that the run took
                             any other (default: 256)
+  --instrument-paths        make the program that is compiled from the bodies step's output record
+                            the paths that it takes; the steps after it then need the bodies and
+                            the object of library/record too
 
 options of build, object and verdict, which by default make a dev build. That specializes generic
 code, inlines small functions and allocates registers, and compiles quickly:
@@ -214,6 +217,8 @@ pub struct Arguments<'a> {
     paths_limit: Option<u64>,
     pub record_output: Option<&'a str>,
     record_limit: Option<u64>,
+    /// Whether the bodies have the calls that record a compiled program's paths.
+    pub instruments_paths: bool,
     pub image: Option<&'a str>,
     pub axioms: Vec<&'a str>,
     /// Their names have dots, unlike a foreign function's path.
@@ -275,6 +280,7 @@ impl<'a> Arguments<'a> {
             paths_limit: None,
             record_output: None,
             record_limit: None,
+            instruments_paths: false,
             image: None,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
@@ -347,6 +353,8 @@ impl<'a> Arguments<'a> {
                 arguments.skips_callees = true;
             } else if word.as_str() == "--no-fallback" {
                 arguments.refuses_fallback = true;
+            } else if word.as_str() == "--instrument-paths" {
+                arguments.instruments_paths = true;
             } else if let Some(value) = words.next() {
                 arguments.set(word.as_str(), value.as_str())?;
             } else {
@@ -390,6 +398,9 @@ impl<'a> Arguments<'a> {
         }
         if arguments.record_limit.is_some() && arguments.record_output.is_none() {
             return Err(String::from("error: `--record-paths-limit` needs `--record-paths`"));
+        }
+        if arguments.instruments_paths && !matches!(arguments.step, Step::Bodies) {
+            return Err(String::from("error: only `bodies` takes `--instrument-paths`"));
         }
         // With `--if-io-tests` a program may run no step, and so write no record.
         if arguments.record_output.is_some() && !arguments.if_io_tests.is_empty() {

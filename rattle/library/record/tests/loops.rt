@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Nested loops, with a `break` and a `continue` to the outer ones, and blocks that are left early.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+fn grid(rows: u32, columns: u32, stop: u32) -> u32 {
+    let mut seen = 0;
+    'rows: for row in 0..rows {
+        'columns: for column in 0..columns {
+            if (row + column) % 5 == 4 {
+                continue 'rows;
+            }
+            if row * column == stop {
+                break 'rows;
+            }
+            let mut left = column;
+            loop {
+                if left == 0 {
+                    break;
+                }
+                if left % 3 == 2 {
+                    left -= 1;
+                    continue;
+                }
+                if left == 7 {
+                    continue 'columns;
+                }
+                left -= 1;
+                seen += 1;
+            }
+            if seen > 60 {
+                break 'columns;
+            }
+        }
+        seen += 1;
+    }
+    seen
+}
+
+fn divisor(n: u32) -> u32 {
+    'search: {
+        for it in 2..n {
+            if n % it == 0 {
+                break 'search it;
+            }
+        }
+        0
+    }
+}
+
+/// Its second loop can also return.
+fn sum_up(step: u32) -> u32 {
+    let mut total = 0;
+    let sum = loop {
+        total += step;
+        if total >= 10 || step == 0 {
+            break total;
+        }
+    };
+    while let Some(it) = lower(&mut total) {
+        if it == 3 {
+            return it;
+        }
+    }
+    sum
+}
+
+fn lower(n: &mut u32) -> Option<u32> {
+    if *n == 0 {
+        return None;
+    }
+    *n -= 1;
+    Some(*n)
+}
+
+/// No path leaves its loop by its end.
+fn forever(limit: u32) -> u32 {
+    let mut n = 0;
+    loop {
+        n += 1;
+        if n < limit {
+            continue;
+        }
+        return n;
+    }
+}
+
+fn main() {
+    let mut sum = 0;
+    for (rows, columns, stop) in [(3, 4, 99), (6, 9, 12), (10, 10, 1), (0, 5, 0), (12, 3, 22)] {
+        sum += grid(rows, columns, stop);
+    }
+    for n in 0..12 {
+        sum += sum_up(divisor(n));
+    }
+    sum += forever(1) + forever(5);
+    println!("{sum}");
+}

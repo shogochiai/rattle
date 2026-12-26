@@ -101,7 +101,7 @@ What comes next is the number of a decision, or an `end` as a path has it, such 
 
 ## Which code a record is of
 
-A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump and every record of a run give a function's `mir_hash`. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it. **A record whose `mir_hash` for a function isn't the dump's, or that has none, says nothing about that function's paths.**
+A path's numbers mean something only for one body. A function that is changed keeps its `id`, and its old paths may look like paths of the new body. So the dump and every record give a function's `mir_hash`: the interpreter's and a compiled program's. It is the SHA-256 of the `id`, as eight bytes with the lowest first, and then of the function's bytes in the `.mir` file. That is the MIR as it was lowered: no optimization changes it, and neither do the calls that record. **A record whose `mir_hash` for a function isn't the dump's, or that has none, says nothing about that function's paths.**
 
 The functions that a library writes beside a program's `main`, such as the allocator's, have the same `id` in every program, and each program its own. So read a program's record with that program's dump and those below it.
 
@@ -184,3 +184,9 @@ Each function has these.
 A call is on one path at a time, and stays on it while it calls another function, whose call has a path of its own. So when a run ends inside a call, as one that exits, panics or runs out of steps does, each call that has not returned is on a path that is cut short, unless that path has ended at a call that never returns, as `"diverges"`, or at an `Abort`, as `"abort"`. A panic is a call of a function that never returns, such as `std::rt::panic`, and so is each call that the panic makes on its way to the abort. So those calls and the one that panics have ended their paths, and a call further out is cut short if the function that it called may return. A cut path's choices are the first ones of some of the dump's paths, and that call ran none of those to its end, though another call may have.
 
 Two calls that have not returned are on no path at all. One is a call that had run no step when the run ended, which the record doesn't count: the run's backtrace can name a function that the record leaves out. The other is a `poll` of a coroutine that has finished, which is counted and aborts before it reaches a label.
+
+## What a compiled program took
+
+`rattle bodies --instrument-paths` writes a crate's bodies with calls in them that say which path the run is on. The calls name the functions of [`library/record`](../../../library/record), which counts the paths and writes a file. Without the option, the bodies are the same as ever.
+
+For the functions of the crates that were compiled with it, the file has the interpreter's paths and counts, but for what [the recorder's README](../../../library/record) lists. It has a form of its own, version 2, with no `name`, `arms`, `cut` or `totals`. Each of the two forms keeps its version until a field's meaning changes, so 2 isn't a newer 1.

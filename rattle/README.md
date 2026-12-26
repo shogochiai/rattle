@@ -77,7 +77,7 @@ The `rattle` executable checks these proofs itself, and it is not verified since
 | Folder | Contents |
 |---|---|
 | `compiler/` | The compiler, as ordinary Rattle crates |
-| `library/` | `core`, `alloc`, `std` and the allocators, with their proofs |
+| `library/` | `core`, `alloc`, `std` and the allocators, with their proofs, and [a recorder of paths](library/record/README.md) for unproved programs |
 | `logic/` | The semantics of MIR and the program logic, as AnTT libraries |
 | `bootstrap/`, `reference/` | The backend and front end, written in AnTT, that bootstrap the compiler |
 | `examples/` | Larger verified programs, such as [a compiler](examples/exprc/README.md), [zlib](examples/zlib/README.md) and [a ray tracer](examples/ray_tracer/README.md) |

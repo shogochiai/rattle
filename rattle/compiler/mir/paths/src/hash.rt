@@ -13,7 +13,7 @@ pub struct MirHash([u32; 8]);
 impl MirHash {
     /// The id comes first, as eight bytes with the lowest one first, and then the bytes that the
     /// function has in a `.mir` file. This has to be the MIR as it was lowered, with nothing
-    /// optimized.
+    /// optimized and no calls added.
     pub fn of(id: ItemId, function: &PackedFunction) -> Self {
         let mut hasher = Hasher::new();
         hasher.add(&id.to_bits().to_le_bytes());
@@ -31,6 +31,17 @@ impl MirHash {
         }
         hasher.finish()
     }
+
+    /// The hash as four numbers, for code that passes it in registers. The first has the first
+    /// sixteen digits.
+    pub fn to_words(&self) -> [u64; 4] {
+        let [a, b, c, d, e, f, g, h] = self.0;
+        [joined(a, b), joined(c, d), joined(e, f), joined(g, h)]
+    }
+}
+
+fn joined(high: u32, low: u32) -> u64 {
+    (high as u64) << 32 | low as u64
 }
 
 /// Adds the 64 digits of a hash as a string, with its quotes.

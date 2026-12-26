@@ -3,7 +3,7 @@
 These tools say which paths a test took through a program, and which it didn't.
 
 - **What there is to cover:** `rattle mir --dump-paths FILE.json` also writes each function's decisions, how many paths it has, the paths themselves if they are few, and where in the source each decision is. It reads the MIR that the step writes anyway, and that file is the same with the option as without it.
-- **What a run took:** `rattle interpret --record-paths FILE.json` also writes the paths that the run took, in the dump's numbers.
+- **What a run took:** `rattle interpret --record-paths FILE.json` also writes the paths that the run took, in the dump's numbers. A compiled program can write them too, if its bodies are made with `rattle bodies --instrument-paths`: see [the recorder](../../../library/record).
 
 A **path** is what Ball and Larus count in *Efficient Path Profiling* (MICRO 1996). It starts at a function's entry or at a loop's next round, and ends at a return, an abort, a call that never returns, or the jump back to a loop's top. So a function has finitely many, and a run through a loop is a sequence of them.
 
@@ -56,8 +56,7 @@ So this run covers one of the two paths of `larger`. The other one takes an `a` 
 
 - **The places of loops and ends.** Only a function and its decisions have a place. A path's start at a loop and its end are numbers and words, with no place of their own.
 - **Contracts.** The dump doesn't know which functions may panic, or what a `requires` rules out. It marks only what the MIR itself shows to be unreachable.
-- **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So a record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
-- **The paths that a compiled program takes.** Only the interpreter records. The dump gives what a pass that adds such code needs, but there is no such pass here, and `tools/profile` says why the compiler has no counting mode.
+- **The paths that a test takes.** The `interpret` step runs a crate's `main`. A `#[test]` runs as compiled code, in a harness that picks the test by an argument, and an interpreted program has no arguments. So the interpreter's record of a test needs a root of its own, whose `main` runs that one test. Such a root can get the crate's tests as the one in `bazel/harness` does, and the id of the test to run from `env!`. Each test is then a program to compile and to interpret, and no rule does that.
 - **Paths across calls.** Each function's paths are its own.
 
 ## How it works
@@ -71,3 +70,5 @@ So this run covers one of the two paths of `larger`. The other one takes an `a` 
 The places come from `compiler/cli/src/places.rt`, since this crate reads MIR alone. It goes through the points of each typed body in order, keeps the statements that `Lowering.antt` and `Coroutines.antt` make a decision of, and moves each one's span out of the macro expansions as the driver moves an error's. A future's `poll` gets the body's decisions, and its `drop` gets one for the state and then those of what canceling runs. `src/written.rt` checks that list against the decisions that `src/run.rt` found in the MIR, and prints it only if they agree.
 
 `src/chart.rt` numbers a function's bodies in that same order for the record, and says of each statement which decision, loop or inner body it is. `src/taken.rt` keeps, for each call, the body that it is in and the path that it is on, and counts the paths as they end. The interpreter's `Frame` tells it what each step did: it went into a body, took an arm, went round a loop, or reached an end.
+
+`src/calls.rt` writes a function's body again, with the calls in it. [The recorder's README](../../../library/record/README.md#how-it-works) lists them and where each one goes. It goes through the statements in the same order and counts decisions and loops as it meets them, so its numbers are those of `src/run.rt`, and it asks `src/never.rt` which calls never return, as that does. The calls give `()`, and put it in a variable that has that type. If the function has none, it gets one more, after its others. Only a `WithWitness` numbers its variables after those of the function, and lowering gives a function with any of these a `()` of its own, so no number changes.
