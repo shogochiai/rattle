@@ -84,7 +84,7 @@ pub fn program_record(
     let mut types = Types::new(&items);
     let names = crate::dump::declared_names(units);
     let reached = program::instances(&functions, main, &mut types, &names);
-    paths::record(&paths::Rows::new(&reached), name, text)
+    paths::record(units, &paths::Rows::new(&reached), name, text)
 }
 
 /// `compile`: the module of a program from its optimized MIR, by section 8.5 of `SPEC-step-5.md`. `main` is found on

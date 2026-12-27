@@ -28,9 +28,27 @@ It prints for each crate:
               `unreachable` or `fault` aren't ones to cover, so they are in neither number. Nor are those of a
               function with more paths than its dump lists: the report says how many of them the runs took.
 
+Before it counts, it checks that the files belong together. Its status says what it found, the first that holds:
+
+  3  Another version of the tools wrote a file: its `schema_version` isn't the one that this reads, or it has no
+     `mir_hash`. Nothing is counted. Update the pinned tools, and write the dumps and the records again.
+  1  The accounts don't close: a `mir_hash` of a record, for the crate or a function, isn't the dump's, so the run was
+     of other code. Or a run called a function of a dumped crate that the dump doesn't have, or two dumps of one crate
+     have different hashes. The functions that differ are left out. Also any warning, with --strict.
+  4  The numbers are incomplete, for one of these reasons:
+       cfg_target_mismatch  A dump's `effective_cfg` isn't that of its `requested_target`, so it can lack the code of
+                            the target and have another's, and 100% of it means nothing.
+       missing_mir_hash     A record has `null` for its `mir_hash`, so nothing says which crate it is of. A compiled
+                            program can't know it.
+  0  None of these
+
+With 1 and 4 it still prints the numbers, to look at. 2 is for a wrong command line.
+
+A record has the hash of one whole crate, the one whose `main` ran. Of the other crates it has the hashes of the
+functions that the run called. So if a function that no run called has changed there since the dump, nothing says so.
+
 A dump and a record come from different code, so this also checks each against the other, and warns where:
 
-  - a function's `mir_hash` differs, so that the record is of other code, and is left out
   - a function doesn't have the same decisions in both
   - a run took a path that the dump doesn't list, or was cut short on one that starts none of them
   - a function's counts don't add up, where the record lists every path
@@ -93,7 +111,7 @@ def takeable(decision):
     return [arm for arm in range(decision["arms"]) if arm not in unreachable]
 
 
-def merged(record, names, path, warn):
+def merged(record, names, path, differs):
     """The record of a compiled program (version 2) in the form of the interpreter's, with its roots added up."""
     functions = {}
     for root in record["roots"]:
@@ -107,7 +125,7 @@ def merged(record, names, path, warn):
                 "id": id, "name": name, "mir_hash": function["mir_hash"], "calls": 0,
                 "arms": [[0] * arms for arms in shape], "taken": []})
             if mine["mir_hash"] != function["mir_hash"]:
-                warn(f"{path}: {name} has two hashes")
+                differs(f"{path}: {name} has two hashes")
                 mine["mir_hash"] = None
             mine["calls"] += function["calls"]
             mine["taken"] += function["taken"]
@@ -116,6 +134,66 @@ def merged(record, names, path, warn):
                     if decision < len(shape) and arm < shape[decision]:
                         mine["arms"][decision][arm] += taken["count"]
     return [dict(function, cut=[], unlisted=0) for function in functions.values()]
+
+
+# The head that a dump and a record have in common. `mir_paths` and `library/record` write it.
+SCHEMA_VERSION = 1
+
+FAILED, DRIFT, INCOMPLETE = 1, 3, 4
+
+
+class Drift(Exception):
+    """A file that another version of the tools wrote."""
+
+
+def read(path, versions, keys):
+    """A dump or a record, if it is of the versions that this reads and its head has these keys."""
+    with open(path) as file:
+        found = json.load(file)
+    if found.get("version") not in versions:
+        known = " and ".join(str(version) for version in versions)
+        raise Drift(f"{path} has version {found.get('version')}, and this reads {known}")
+    if found.get("schema_version") != SCHEMA_VERSION:
+        has = f"schema_version {found['schema_version']}" if "schema_version" in found else "no schema_version"
+        raise Drift(f"{path} has {has}, and this reads {SCHEMA_VERSION}")
+    for key, kinds in keys.items():
+        if key not in found:
+            raise Drift(f"{path} has no {key}")
+        if not isinstance(found[key], kinds):
+            raise Drift(f"{path} has {json.dumps(found[key])} for its {key}")
+    check_functions(path, found["functions"] if "functions" in found else [
+        function for root in found["roots"] for function in root["functions"]])
+    return found
+
+
+def check_functions(path, functions):
+    """Each function of a file has to have its hash."""
+    for function in functions:
+        if not isinstance(function.get("mir_hash"), str):
+            raise Drift(f"{path} has no mir_hash for {function.get('name', function['id'])}")
+
+
+def cfg_of(target):
+    """The `target_arch` and `target_os` that `cfg` has to have for a target such as `arm64-macos` or
+    `aarch64-apple-darwin`, or `None` if its name doesn't say."""
+    parts = target.split("-")
+    if len(parts) < 2:
+        return None
+    # The vendor may be left out, and what is behind the system isn't of interest here: `x86_64-linux-gnu`.
+    has_vendor = len(parts) > 2 and parts[1] not in ("linux", "macos", "darwin", "windows")
+    arch, system = parts[0], parts[2 if has_vendor else 1]
+    return {"arm64": "aarch64"}.get(arch, arch), {"darwin": "macos"}.get(system, system)
+
+
+def cfg_mismatch(dump):
+    """What is wrong with the target that a dump's crate was read for, as a text, or `None`."""
+    asked, cfg = dump["requested_target"], dump["effective_cfg"]
+    found = (cfg.get("target_arch"), cfg.get("target_os"))
+    wanted = cfg_of(asked)
+    if found == wanted:
+        return None
+    text = f"it was asked for {asked}, and its cfg is {found[0]}/{found[1]}"
+    return text if wanted is None else f"{text} in place of {wanted[0]}/{wanted[1]}"
 
 
 KEYS = ("capacity", "uninstrumented", "threads", "forks", "skipped")
@@ -128,6 +206,8 @@ def losses(record, has_lists):
         return ["it doesn't say what it lacks"]
     found = [f"it doesn't say its `{key}`" for key in KEYS if key not in lacks]
     for key, value in lacks.items():
+        if key == "missing_mir_hash":
+            continue   # That is a reason of its own.
         if key == "uninstrumented" and value is None:
             if not has_lists:
                 found.append("it can't say which functions don't record, so give the lists with --instrumented")
@@ -271,7 +351,10 @@ def percent(part, whole):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Branch and path coverage of recorded runs.")
+    parser = argparse.ArgumentParser(
+        description="Branch and path coverage of recorded runs.",
+        epilog="Status: 0, or 1 if a record is of other code than the dumps (or on a warning, with --strict), 3 if "
+               "another version of the tools wrote a file, 4 if the numbers are incomplete.")
     parser.add_argument("--dump", nargs="+", required=True, metavar="FILE")
     parser.add_argument("--record", nargs="+", required=True, metavar="FILE")
     parser.add_argument("--instrumented", nargs="+", default=[], metavar="FILE")
@@ -285,29 +368,54 @@ def main():
     parser.add_argument("--leave-out", nargs="+", default=[], metavar="END",
                         choices=["return", "repeat", "abort", "diverges"])
     options = parser.parse_args()
+    try:
+        return report(options)
+    except Drift as error:
+        if options.json:
+            # A report of an earlier run may be there.
+            with open(options.json, "w") as file:
+                json.dump({"status": "tool version drift", "error": str(error)}, file, indent=1)
+                file.write("\n")
+        print(f"error: tool version drift, so the pinned tools have to be updated: {error}", file=sys.stderr)
+        return DRIFT
 
+
+def report(options):
     warnings = []
+    # Where a record isn't of the dumps' code, and why the numbers are incomplete, each as (reason, text).
+    unclosed = []
+    incomplete = []
 
     def warn(message):
         warnings.append(message)
         print(f"warning: {message}", file=sys.stderr)
 
+    def differs(message):
+        unclosed.append(message)
+        warn(message)
+
     functions = {}
     order = []
-    dumped = set()
+    dumped = {}   # crate -> the hash of its dump
+    everywhere = set()   # the functions of the dumps, also those that --only leaves out
     for path in options.dump:
-        with open(path) as file:
-            dump = json.load(file)
-        if dump["version"] != 1:
-            sys.exit(f"error: {path} has version {dump['version']}, and this reads version 1")
-        dumped.add(dump["crate"])
+        dump = read(path, (1,), {"mir_hash": str, "rattle_rev": str, "requested_target": str, "effective_cfg": dict})
+        mismatch = cfg_mismatch(dump)
+        if mismatch:
+            incomplete.append(("cfg_target_mismatch", f"{path}: {mismatch}"))
+        if dumped.setdefault(dump["crate"], dump["mir_hash"]) != dump["mir_hash"]:
+            differs(f"{path}: another dump of {dump['crate']} has another `mir_hash`")
         for function in dump["functions"]:
+            everywhere.add(function["id"])
             if options.only and not any(function["name"].startswith(prefix) for prefix in options.only):
                 continue
             if function["id"] in functions:
                 # A program's own copy of a library's function, such as `global::extern-*`, is in each
                 # program's dump. It is one function if the dumps say the same of it.
-                if without_places(functions[function["id"]][1]) != without_places(function):
+                first = functions[function["id"]][1]
+                if first["mir_hash"] != function["mir_hash"]:
+                    differs(f"{path}: {function['name']} has another `mir_hash` than in another dump")
+                elif without_places(first) != without_places(function):
                     warn(f"{function['name']}: two dumps have it, and they differ")
                 continue
             functions[function["id"]] = (dump["crate"], function)
@@ -316,14 +424,15 @@ def main():
     for path in options.instrumented:
         with open(path) as file:
             listed = json.load(file)
-        if listed["version"] != 1:
-            sys.exit(f"error: {path} has version {listed['version']}, and this reads version 1")
+        if listed.get("version") != 1:
+            raise Drift(f"{path} has version {listed.get('version')}, and this reads 1")
+        check_functions(path, listed["functions"])
         for function in listed["functions"]:
             _, dumped_as = functions.get(function["id"], (None, None))
             if dumped_as is None:
                 continue
             if function["mir_hash"] != dumped_as["mir_hash"]:
-                warn(f"{path}: {function['name']} has another `mir_hash` than in the dump")
+                differs(f"{path}: {function['name']} has another `mir_hash` than in the dump")
             # A program's allocator never records, since the recorder allocates too.
             elif not function["is_instrumented"] and not function["name"].startswith("global::"):
                 warn(f"{path}: {function['name']} doesn't record its paths")
@@ -332,16 +441,21 @@ def main():
     # The functions of the records that are in no dump, each once however many records have it.
     outside = set()
     for path in options.record:
-        with open(path) as file:
-            record = json.load(file)
-        if record["version"] not in (1, 2):
-            sys.exit(f"error: {path} has version {record['version']}, and this reads versions 1 and 2")
+        record = read(path, (1, 2), {"mir_hash": (str, type(None))})
+        lacks = record.get("incomplete")
+        if record["mir_hash"] is None or isinstance(lacks, dict) and lacks.get("missing_mir_hash"):
+            incomplete.append(("missing_mir_hash", f"{path}: it doesn't say which crate's MIR it is of"))
+        elif "crate" not in record:
+            if record["mir_hash"] not in dumped.values() and not options.root_not_dumped:
+                differs(f"{path}: its `mir_hash` is that of none of the dumps")
+        elif dumped.get(record["crate"], record["mir_hash"]) != record["mir_hash"]:
+            differs(f"{path}: the `mir_hash` of {record['crate']} is another than in its dump")
         for loss in losses(record, options.instrumented):
             warn(f"{path}: {loss}")
         if record["version"] == 2:
             shapes = {id: (function["name"], [decision["arms"] for decision in function["decisions"]])
                       for id, (_, function) in functions.items()}
-            record["functions"] = merged(record, shapes, path, warn)
+            record["functions"] = merged(record, shapes, path, differs)
         inside = 0
         for function in record["functions"]:
             if function["id"] not in functions:
@@ -349,21 +463,28 @@ def main():
                 continue
             inside += 1
             if function["mir_hash"] != functions[function["id"]][1]["mir_hash"]:
-                warn(f"{path}: {function['name']} has another `mir_hash` than in the dump, so it is left out")
+                differs(f"{path}: {function['name']} has another `mir_hash` than in the dump, so it is left out")
                 continue
             taken.setdefault(function["id"], Taken(function["name"])).add(function, warn)
         if record["functions"] and inside == 0 and not options.only:
             warn(f"{path}: none of its functions are in the dumps; is it a record of the programs that they are of?")
-        # The crate whose `main` ran is the one whose dump is easiest to mix up, as the libraries' are the same.
-        # A compiled program's record doesn't name it.
-        if "crate" in record and not options.only and not options.root_not_dumped:
-            own = record["crate"] + "::"
-            missing = [f["name"] for f in record["functions"] if f["name"].startswith(own) and f["id"] not in functions]
-            if record["crate"] not in dumped:
-                warn(f"{path}: it is a record of a run of {record['crate']}, and no dump is of {record['crate']}")
-            elif missing:
-                warn(f"{path}: {len(missing)} functions of {record['crate']}, such as {missing[0]}, are in none of "
-                     f"the dumps; is the dump of {record['crate']} of the program that ran?")
+        # A dump has every function of its crate, so one that ran and isn't there is of other code. But a program's own
+        # copy of a function of `global` is only in the program's dump. A compiled program's record has no names.
+        missing = {}
+        for function in record["functions"]:
+            krate = function["name"].split("::")[0]
+            if function["id"] not in everywhere and krate in dumped and krate != "global":
+                missing.setdefault(krate, []).append(function["name"])
+        for krate, names in missing.items():
+            differs(f"{path}: {len(names)} functions of {krate}, such as {names[0]}, are in none of the dumps; is the "
+                    f"dump of {krate} of the code that ran?")
+        # A compiled program's record doesn't name the crate whose `main` ran either.
+        if "crate" in record and not options.only and not options.root_not_dumped and record["crate"] not in dumped:
+            warn(f"{path}: it is a record of a run of {record['crate']}, and no dump is of {record['crate']}")
+
+    # Before the numbers, since nobody may read those without it.
+    for reason, text in incomplete:
+        print(f"incomplete: {reason}: {text}")
 
     crates = {}
     results = []
@@ -459,11 +580,26 @@ def main():
 
     if options.json:
         with open(options.json, "w") as file:
-            json.dump({"crates": crates, "functions": results, "warnings": warnings}, file, indent=1)
+            json.dump({
+                "status": "not closed" if unclosed else "warnings" if warnings and options.strict else
+                          "incomplete" if incomplete else "ok",
+                "unclosed": unclosed,
+                "incomplete": [{"reason": reason, "text": text} for reason, text in incomplete],
+                "crates": crates, "functions": results, "warnings": warnings}, file, indent=1)
             file.write("\n")
     if warnings:
         print(f"{len(warnings)} warnings", file=sys.stderr)
-    return 1 if warnings and options.strict else 0
+    if unclosed:
+        print(f"error: the accounts don't close: {len(unclosed)} times a dump and a record, or two dumps, are of "
+              f"different code", file=sys.stderr)
+        return FAILED
+    if warnings and options.strict:
+        return FAILED
+    if incomplete:
+        reasons = ", ".join(sorted({reason for reason, _ in incomplete}))
+        print(f"error: the numbers are incomplete: {reasons}", file=sys.stderr)
+        return INCOMPLETE
+    return 0
 
 
 if __name__ == "__main__":

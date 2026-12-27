@@ -10,6 +10,7 @@ use cli::{disk, messages, steps};
 use codegen::Unit;
 use interpreter::{Options, Program};
 use mir_library::Foreign;
+use mir_paths::MirHash;
 use std::io::Write;
 
 #[never_panics]
@@ -75,7 +76,8 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
     disk::write(arguments.output, format!("{run}\n").as_bytes())?;
     // The record is of a run that was stopped, too. It comes last, so that one that can't be written takes nothing else
     // of the run with it.
-    if let (Some(path), Some(taken)) = (arguments.record_output, taken) {
+    if let (Some(path), Some(mut taken)) = (arguments.record_output, taken) {
+        taken.mir_hash = hash_of_crate(&units, main);
         disk::write(path, taken.finish(arguments.crate_name).as_bytes())?;
     }
     if run.outcome().is_finished() {
@@ -87,6 +89,21 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
         None => String::new(),
     };
     Err(format!("error: the program was stopped, since it {}{limit}", run.outcome()))
+}
+
+/// The hash that the dump of the crate with this function has, which is of all its functions.
+#[never_panics]
+fn hash_of_crate(units: &[Unit], main: ItemId) -> Option<MirHash> {
+    for unit in units {
+        if unit.functions().iter().any(|function| function.id() == main) {
+            let mut hashes = Vec::new();
+            for function in unit.functions() {
+                hashes.push(MirHash::of(function.id(), function.item()));
+            }
+            return Some(MirHash::of_all(&hashes));
+        }
+    }
+    None
 }
 
 #[never_panics]

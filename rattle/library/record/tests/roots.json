@@ -1,5 +1,5 @@
-{"version":2,
-"incomplete":{"capacity":0,"uninstrumented":null,"threads":[],"forks":0,"skipped":[]},
+{"version":2,"schema_version":1,"mir_hash":null,
+"incomplete":{"capacity":0,"uninstrumented":null,"threads":[],"forks":0,"skipped":[],"missing_mir_hash":true},
 "roots":[
 {"root":null,"functions":[
 {"id":"0778ad72a3fd5883","mir_hash":"..","calls":2,"taken":[{"start":["entry"],"choices":[[0,0]],"end":["return"],"count":2}]},

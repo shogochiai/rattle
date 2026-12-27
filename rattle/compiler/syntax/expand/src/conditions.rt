@@ -86,6 +86,16 @@ impl Configuration {
         settings
     }
 
+    /// The value of a name that only the target decides, such as `target_os`, as `cfg` takes it.
+    pub fn target_value(&self, name: &str) -> Option<&'static str> {
+        for &(given, value) in self.platform.values() {
+            if given == name {
+                return Some(value);
+            }
+        }
+        None
+    }
+
     /// Whether its `.rs` files are written for an edition that is older than this one.
     pub fn is_before(&self, edition: u16) -> bool {
         self.edition < edition

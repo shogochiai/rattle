@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Tests that coverage.py takes a record only with the dump of the code that ran.
+
+    [RATTLE=...] python3 .github/test_coverage.py
+
+With RATTLE, a compiler, it also makes the files of a small program, runs it, and tests with those. Without it, those
+tests are skipped."""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CORE = os.path.join(HERE, "../rattle/library/core/src/lib.rt")
+RATTLE = os.environ.get("RATTLE") and os.path.abspath(os.environ["RATTLE"])
+
+HASH, OTHER = "a" * 64, "b" * 64
+START = {"start": ["entry"], "choices": [[0, 0]], "end": ["return"]}
+OTHERWISE = {"start": ["entry"], "choices": [[0, 1]], "end": ["return"]}
+
+DUMP = {
+    "version": 1, "schema_version": 1, "rattle_rev": "0123456789abcdef", "requested_target": "x86_64-linux",
+    "effective_cfg": {"target_arch": "x86_64", "target_os": "linux"}, "mir_hash": HASH, "crate": "app",
+    "functions": [{
+        "name": "app::main", "id": "1" * 16, "mir_hash": HASH, "entry": "start",
+        "decisions": [{"kind": "cond", "arms": 2}], "branches": 2, "paths": 2, "ends": {"return": 2},
+        "listed": [START, OTHERWISE]}]}
+RECORD = {
+    "version": 1, "schema_version": 1, "mir_hash": HASH, "crate": "app",
+    "incomplete": {"capacity": 0, "uninstrumented": [], "threads": [], "forks": 0, "skipped": []},
+    "functions": [{
+        "name": "app::main", "id": "1" * 16, "mir_hash": HASH, "calls": 2, "arms": [[1, 1]],
+        "taken": [dict(START, count=1), dict(OTHERWISE, count=1)], "cut": [], "unlisted": 0}]}
+# What `library/record` writes for the same run.
+NATIVE = {
+    "version": 2, "schema_version": 1, "mir_hash": None,
+    "incomplete": dict(RECORD["incomplete"], missing_mir_hash=True),
+    "roots": [{"root": None, "functions": [{
+        "id": "1" * 16, "mir_hash": HASH, "calls": 2, "taken": RECORD["functions"][0]["taken"]}]}]}
+
+
+def without(value, key):
+    """A copy that has the key nowhere, as a file of an older version."""
+    if isinstance(value, dict):
+        return {name: without(inner, key) for name, inner in value.items() if name != key}
+    return [without(inner, key) for inner in value] if isinstance(value, list) else value
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def path(self, name):
+        return os.path.join(self.folder, name)
+
+    def write(self, name, value):
+        with open(self.path(name), "w") as file:
+            json.dump(value, file)
+        return self.path(name)
+
+    def report(self, status, dump, record, *options):
+        """What the script prints, and what it writes with --json, if it ends with this status."""
+        written = self.path("report.json")
+        dumps = dump if isinstance(dump, list) else [dump]
+        done = subprocess.run(
+            [sys.executable, os.path.join(HERE, "coverage.py"), "--json", written, *options, "--dump",
+             *(self.write(f"dump{at}.json", each) for at, each in enumerate(dumps)),
+             "--record", self.write("record.json", record)],
+            capture_output=True, text=True)
+        self.assertEqual(done.returncode, status, done.stdout + done.stderr)
+        found = None
+        if os.path.exists(written):
+            with open(written) as file:
+                found = json.load(file)
+            os.remove(written)
+        return done.stdout, done.stderr, found
+
+
+class Made(Case):
+    """With files that are written here."""
+
+    def test_the_same_code_passes(self):
+        out, err, found = self.report(0, DUMP, RECORD, "--strict")
+        self.assertRegex(out, r"paths +2 / 2 +100\.0%")
+        self.assertEqual((err, found["status"]), ("", "ok"))
+
+    def test_another_hash_does_not_close(self):
+        for change in ("crate", "function"):
+            record = copy.deepcopy(RECORD)
+            (record if change == "crate" else record["functions"][0])["mir_hash"] = OTHER
+            _, err, found = self.report(1, DUMP, record)
+            self.assertIn("the accounts don't close", err)
+            self.assertEqual((found["status"], len(found["unclosed"])), ("not closed", 1))
+
+    def test_two_dumps_of_one_crate_have_to_be_the_same(self):
+        other = copy.deepcopy(DUMP)
+        other["mir_hash"] = other["functions"][0]["mir_hash"] = OTHER
+        for dumps in ([DUMP, other], [other, DUMP]):
+            _, _, found = self.report(1, dumps, RECORD)
+            self.assertEqual(found["status"], "not closed")
+        self.report(0, [DUMP, DUMP], RECORD, "--strict")
+
+    def test_a_function_that_the_dump_lacks_does_not_close(self):
+        record = copy.deepcopy(RECORD)
+        record["functions"].append(dict(record["functions"][0], name="app::more", id="2" * 16))
+        # Nothing has the hash of the crate here, as the run began in another.
+        for options in ([], ["--root-not-dumped"], ["--only", "app::main"]):
+            _, err, _ = self.report(1, DUMP, dict(record, crate="harness"), *options)
+            self.assertIn("such as app::more, are in none of the dumps", err)
+        dump = copy.deepcopy(DUMP)
+        dump["functions"].append(dict(dump["functions"][0], name="app::more", id="2" * 16))
+        self.report(0, dump, record, "--only", "app::main", "--strict")
+
+    def test_a_native_record_with_a_hash_is_compared(self):
+        native = dict(NATIVE, mir_hash=HASH, incomplete=dict(NATIVE["incomplete"], missing_mir_hash=False))
+        self.report(0, DUMP, native, "--strict")
+        self.report(1, DUMP, dict(native, mir_hash=OTHER))
+        self.report(4, DUMP, dict(native, incomplete=NATIVE["incomplete"]))
+
+    def test_the_report_says_that_a_warning_fails(self):
+        record = dict(RECORD, incomplete=dict(RECORD["incomplete"], forks=1))
+        self.assertEqual(self.report(1, DUMP, record, "--strict")[2]["status"], "warnings")
+        self.assertEqual(self.report(0, DUMP, record)[2]["status"], "ok")
+
+    def test_other_versions_are_drift(self):
+        dump_keys = ("schema_version", "mir_hash", "rattle_rev", "requested_target", "effective_cfg")
+        cases = [(without(DUMP, key), RECORD) for key in dump_keys]
+        cases += [(DUMP, without(RECORD, key)) for key in ("schema_version", "mir_hash")]
+        cases += [(dict(DUMP, schema_version=2), RECORD), (DUMP, dict(RECORD, schema_version=2))]
+        cases += [(dict(DUMP, version=2), RECORD), (DUMP, dict(RECORD, version=3)), (dict(DUMP, mir_hash=None), RECORD)]
+        # Only the functions lack it.
+        cases += [(dict(without(DUMP, "mir_hash"), mir_hash=HASH), RECORD)]
+        cases += [(DUMP, dict(without(RECORD, "mir_hash"), mir_hash=HASH))]
+        # A value that no version writes.
+        cases += [(dict(DUMP, requested_target=None), RECORD), (dict(DUMP, effective_cfg="x"), RECORD)]
+        cases += [(dict(DUMP, mir_hash=[]), RECORD), (DUMP, dict(RECORD, mir_hash=[]))]
+        cases += [(DUMP, dict(RECORD, functions=[dict(RECORD["functions"][0], mir_hash=None)]))]
+        for dump, record in cases:
+            out, err, found = self.report(3, dump, record)
+            self.assertIn("error: tool version drift, so the pinned tools have to be updated", err)
+            self.assertEqual((out, found["status"]), ("", "tool version drift"))
+
+    def test_the_cfg_of_another_target_is_incomplete(self):
+        def dump(target, arch, system):
+            return dict(DUMP, requested_target=target, effective_cfg={"target_arch": arch, "target_os": system})
+
+        for case in (("arm64-macos", "x86_64", "linux"), ("arm64-macos", "aarch64", "linux"),
+                     ("arm64-macos", "x86_64", "macos"), ("x86_64-windows", "x86_64", "linux"),
+                     ("x86_64-linux", None, None), ("unheard", "x86_64", "linux")):
+            out, err, found = self.report(4, dump(*case), RECORD)
+            self.assertTrue(out.startswith("incomplete: cfg_target_mismatch: "), out)
+            self.assertIn("incomplete: cfg_target_mismatch", err)
+            self.assertEqual(found["status"], "incomplete")
+            self.assertEqual([each["reason"] for each in found["incomplete"]], ["cfg_target_mismatch"])
+        for case in (("arm64-macos", "aarch64", "macos"), ("aarch64-apple-darwin", "aarch64", "macos"),
+                     ("x86_64-windows", "x86_64", "windows"), ("wasm32-unknown-unknown", "wasm32", "unknown"),
+                     ("x86_64-unknown-linux-musl", "x86_64", "linux"), ("x86_64-linux-gnu", "x86_64", "linux")):
+            self.report(0, dump(*case), RECORD, "--strict")
+
+    def test_a_record_that_does_not_know_its_hash_is_incomplete(self):
+        out, _, found = self.report(4, DUMP, NATIVE)
+        self.assertTrue(out.startswith("incomplete: missing_mir_hash: "), out)
+        self.assertRegex(out, r"paths +2 / 2")
+        self.assertEqual([each["reason"] for each in found["incomplete"]], ["missing_mir_hash"])
+
+    def test_other_code_counts_before_what_is_incomplete(self):
+        native = copy.deepcopy(NATIVE)
+        native["roots"][0]["functions"][0]["mir_hash"] = OTHER
+        _, _, found = self.report(1, DUMP, native)
+        self.assertEqual((found["status"], len(found["incomplete"])), ("not closed", 1))
+
+
+SOURCE = """\
+fn larger(a: u8, b: u8) -> u8 {
+    if a < b { b } else { a }
+}
+
+fn main() -> u8 {
+    larger(3, 5) ^ larger(5, 3)
+}
+"""
+
+
+@unittest.skipUnless(RATTLE, "RATTLE names no compiler")
+class Compiled(Case):
+    """With the files that a compiler and a run of the program write."""
+
+    def step(self, step, crate, *arguments):
+        command = [RATTLE, step, "--crate-name", crate, "--library-crates", "core", "--output", f"{crate}.{step}"]
+        subprocess.run([*command, *arguments], cwd=self.folder, check=True, stdout=subprocess.DEVNULL)
+
+    def dumped(self, source, *options):
+        """The dump of a program."""
+        with open(self.path("app.rt"), "w") as file:
+            file.write(source)
+        self.step("mir", "app", "--interface", "core.interface", "--codegen-interface", "core.codegen-interface",
+                  *options, "--dump-paths", "app.json", "app.rt")
+        with open(self.path("app.json")) as file:
+            return json.load(file)
+
+    def setUp(self):
+        super().setUp()
+        for step in ("interface", "codegen-interface", "mir"):
+            self.step(step, "core", CORE)
+        self.dump = self.dumped(SOURCE)
+        self.step("interpret", "app", "--record-paths", "app.taken.json", "core.mir", "app.mir")
+        with open(self.path("app.taken.json")) as file:
+            self.record = json.load(file)
+
+    def test_the_gate(self):
+        with self.subTest("a dump, a run and a report of one source"):
+            self.assertEqual(self.dump["requested_target"], "x86_64-linux")
+            self.assertEqual(self.dump["effective_cfg"], {"target_arch": "x86_64", "target_os": "linux"})
+            self.assertEqual(self.dump["mir_hash"], self.record["mir_hash"])
+            out, _, found = self.report(0, self.dump, self.record, "--strict")
+            self.assertRegex(out, r"paths +3 / 3 +100\.0%")
+            self.assertEqual(found["status"], "ok")
+        with self.subTest("a branch that changed after the run"):
+            changed = self.dumped(SOURCE.replace("a < b", "a <= b"))
+            _, err, found = self.report(1, changed, self.record)
+            self.assertIn("the accounts don't close", err)
+            self.assertIn("the `mir_hash` of app is another than in its dump", err)
+            self.assertIn("app::larger has another `mir_hash`", err)
+        with self.subTest("files of the version before the hashes"):
+            for dump, record in ((without(self.dump, "mir_hash"), self.record),
+                                 (self.dump, without(self.record, "mir_hash"))):
+                _, err, _ = self.report(3, dump, record)
+                self.assertIn("tool version drift", err)
+        with self.subTest("a cfg that isn't the target's"):
+            out, _, _ = self.report(4, dict(self.dump, requested_target="arm64-macos"), self.record)
+            self.assertIn("cfg_target_mismatch", out)
+        with self.subTest("the compiler's other targets"):
+            for target in ("x86_64-windows", "wasm32-unknown-unknown"):
+                dump = self.dumped(SOURCE, "--target", target)
+                self.assertEqual(dump["requested_target"], target)
+                self.report(0, dump, self.record, "--strict")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -48,6 +48,8 @@ It is one JSON object, with each function on a line of its own. All of it is in 
 | Field | Meaning |
 |---|---|
 | `version` | 2, which says that the file has this form. [The interpreter's](../../compiler/mir/paths/FORMAT.md#what-a-run-took) has a form of its own, which is version 1. |
+| `schema_version` | 1, the version of [the head](../../compiler/mir/paths/FORMAT.md#the-head) that the dump has too |
+| `mir_hash` | Always `null`. A dump has the hash of its whole crate there. The program knows only that of each function that ran. |
 | `incomplete` | What the record is missing, [see below](#what-is-missing) |
 | `roots` | Each root that has paths: its id as `root`, or `null` for those that belong to none, and its `functions` |
 
@@ -55,7 +57,7 @@ Each function has its `id`, its `mir_hash` as in the dump, how many `calls` of i
 
 ## What is missing
 
-`incomplete` has all of these fields in every record. **A record is complete only if `capacity` and `forks` are 0, and `threads` and `skipped` are empty.** Otherwise it may lack paths that the run took, and a path that isn't in it says nothing.
+`incomplete` has all of these fields in every record. **A record has every path that it should only if `capacity` and `forks` are 0, and `threads` and `skipped` are empty.** Otherwise it may lack paths that the run took, and a path that isn't in it says nothing.
 
 | Field | Meaning |
 |---|---|
@@ -64,6 +66,7 @@ Each function has its `id`, its `mir_hash` as in the dump, how many `calls` of i
 | `threads` | Each other thread that was there when `main` returned: the `id` of the function of its first recorded call, or `null` if it has made none, and how many of its calls are `open` |
 | `forks` | How many losses in forked children are known. It is only a sign, since one lost path may count twice, and a child that is left counts once. |
 | `skipped` | The ids of the functions with calls that couldn't be noted. A `null` at the end stands for more functions, after 64 of them. |
+| `missing_mir_hash` | Always `true`, since `mir_hash` is `null`. The hash of each function still says whether it is the dump's. But a function that changed and didn't run isn't in the record, so nothing tells of it. |
 
 - **Threads.** Linux's list in `/proc/self/task` says which ones there are. One that has been joined, whose scope has ended or that has just sent its last message may be there for a moment longer. So the program waits until no other thread is left, and not at all if there is none. It waits for up to a tenth of a second if each of them still has a call open, and otherwise for up to a second. All of them go on meanwhile, after `main` has returned. If one ends the process then, or panics, there is no record, and the program ends as that thread made it. If it can't read the list, as in a sandbox, it can't rule out a thread. Then `threads` has the ones that it knows and always one more, with `null`.
 - **Forked children.** A child that can't write a path puts a byte into a pipe. The pipe also says if a child is still running when `main` returns, after a wait of up to a tenth of a second. A line that is cut off or a file that can't be read counts too, and so does another program that wanted to write the same record. If the first process has closed the pipe itself, by closing descriptors that it doesn't know, that counts as one loss, also when files of its own have the numbers now. Those are left alone.

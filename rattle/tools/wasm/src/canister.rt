@@ -262,7 +262,7 @@ pub fn record(
     let plan = plan(units, &functions, &mut table)?;
     let names = crate::dump::declared_names(units);
     let reached = program::walk(&functions, &plan.roots, &plan.imports, &mut table, &names);
-    crate::paths::record(&Rows::new(&reached), name, text)
+    crate::paths::record(units, &Rows::new(&reached), name, text)
 }
 
 /// The module of a plan, on the plain path or the optimized one.

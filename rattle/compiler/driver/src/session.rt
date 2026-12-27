@@ -307,6 +307,11 @@ impl Session {
         self.are_imports_new = true;
     }
 
+    /// The value that `cfg` takes for a name that only the target decides, in the crate as it was read.
+    pub fn target_value(&self, name: &str) -> Option<&'static str> {
+        self.configuration.target_value(name)
+    }
+
     pub fn modules(&self) -> &[Module] {
         &self.modules
     }

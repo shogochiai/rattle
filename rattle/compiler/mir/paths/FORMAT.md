@@ -42,10 +42,10 @@ The file is one JSON object. Each function is on a line of its own, and so is ea
 | Field | Meaning |
 |---|---|
 | `version` | 1. It changes when a field's meaning does. |
+| `schema_version`, `rattle_rev`, `requested_target`, `effective_cfg`, `mir_hash` | [Where it is from](#the-head) |
 | `crate` | The crate's name |
 | `limit` | The `--dump-paths-limit` |
 | `functions` | The functions, in the order of the MIR file |
-| `mir_hash` | The SHA-256 of the functions' `mir_hash`es, 32 bytes each, in this order |
 | `totals` | The sums of `decisions`, `arms`, `branches`, `paths` and `ends` over the functions, how many `functions` there are, how many of them are `unlisted`, and how many of the decisions are `placed`, which is to have an `at` |
 
 Each function has these.
@@ -82,6 +82,27 @@ Each path has these.
 The paths of one start are together, in the order of their choices. The starts come in this order: the entry or the labels, and then the loops.
 
 A `"fault"` is a body that ends with no return, or an exit that names no block or loop. The compiler writes neither, so its count is 0.
+
+## The head
+
+A dump and a record are read together, though two steps wrote them, maybe with two versions of the compiler. So the first line of each says where it is from.
+
+| Field | In | Meaning |
+|---|---|---|
+| `schema_version` | Both | 1, the version of the fields of this table. It is the same number in a dump and in every record, whatever `version` they have. |
+| `mir_hash` | Both | The SHA-256 of the `mir_hash`es of all functions of the crate, 32 bytes each, in the dump's order. A record has that of the crate whose `main` ran, also of the functions that the run didn't call, or `null` if what writes it can't know it. |
+| `rattle_rev` | The dump | Which compiler wrote it: the hash of the compiler's source, which its other files have too. It isn't a commit, since the compiler doesn't know that. |
+| `requested_target` | The dump | The word that `--target` had, or `x86_64-linux` without the option |
+| `effective_cfg` | The dump | The `target_arch` and `target_os` that `cfg` had when the crate was read. They come from what reads the crate, and not from the target's name. |
+
+A reader has to refuse these:
+
+- **A file of another `schema_version`, or without one of the fields.** Another version of the tools wrote it, so it says nothing of the code.
+- **A record whose `mir_hash` isn't that of its crate's dump.** The run was of other code.
+- **A dump whose `effective_cfg` isn't that of its `requested_target`.** The crate was read for another target, so the dump lacks the code that is only for the one asked for, and a run that takes all its paths shows nothing. If what calls the compiler drops the `--target` that it was given, the dump can't know.
+- **A record with `null` for its `mir_hash`, as a whole one.** Its functions' hashes can still be compared one by one.
+
+`.github/coverage.py` does so, with a status for each.
 
 ## The graph
 
@@ -163,7 +184,7 @@ The record has the functions of every crate that the run called, so the dumps to
 
 `--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
 
-The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `crate` whose `main` ran, the `limit` of that run, and these.
+The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `schema_version` and `mir_hash` of [the head](#the-head), the `crate` whose `main` ran, the `limit` of that run, and these.
 
 | Field | Meaning |
 |---|---|
@@ -202,8 +223,9 @@ A path that a record doesn't have was not taken, or the record lacks it. So ever
 | `forks` | How many times a forked child is known to have lost some of its paths |
 | `skipped` | The `id`s of the functions that had a call which couldn't be noted. A `null` at the end stands for more of them. |
 | `messages` | Only in a WebAssembly module's record: how many of a canister's messages have no beginning, no end, or not all of their lines in between |
+| `missing_mir_hash` | Only where the `mir_hash` in [the head](#the-head) is `null`, and then `true` |
 
-**A record is whole only if it has each of the first five keys, and each is 0 or `[]`,** and so is `messages` where it is. A record with anything else there, or without the object or one of its keys, says which paths a run took, but not which it didn't: a tool that measures coverage has to refuse it. A `null` has to be made up for in another way, or it counts as a loss.
+**A record is whole only if it has each of the first five keys, and each is 0 or `[]`,** and so is `messages` where it is, and it has no `missing_mir_hash`. A record with anything else there, or without the object or one of its keys, says which paths a run took, but not which it didn't: a tool that measures coverage has to refuse it. A `null` has to be made up for in another way, or it counts as a loss.
 
 | Key | The interpreter | A compiled program | A WebAssembly module |
 |---|---|---|---|
@@ -212,6 +234,7 @@ A path that a record doesn't have was not taken, or the record lacks it. So ever
 | `threads` | Yes | Yes | `[]` |
 | `forks` | 0, as it runs no child | Yes | 0 |
 | `skipped` | `[]` | Yes | `[]` |
+| `missing_mir_hash` | Never | Always: each call has only its own function's hash | Only if not just one of the MIR files has functions of the crate |
 
 What `cut` has is no loss: the record says where each of those calls was. Neither is how the program ended its run, by a return, an exit, an abort or a panic, or how it failed. The `--output` of `interpret` says that. But where the interpreter stopped the run, the first thread would have gone on, so `threads` has it, before the others. That is so for a run that is out of steps, for one that reaches another of the interpreter's limits, also if it then aborts, and for one that needs what the interpreter doesn't have, such as a system call. The status of `interpret` says only whether the program finished: it is 1 if something stopped it, a panic too. The record is written in both cases, and only `incomplete` says whether it lacks something.
 
@@ -240,4 +263,4 @@ So a program's record can be trusted for the functions that these lists have wit
 
 `rattle bodies --instrument-paths` writes a crate's bodies with calls in them that say which path the run is on. The calls name the functions of [`library/record`](../../../library/record), which counts the paths and writes a file. Without the option, the bodies are the same as ever.
 
-For the functions of the crates that were compiled with it, the file has the interpreter's paths and counts, but for what [the recorder's README](../../../library/record) lists. It has a form of its own, version 2, with no `name`, `arms`, `cut` or `totals`. Each of the two forms keeps its version until a field's meaning changes, so 2 isn't a newer 1.
+For the functions of the crates that were compiled with it, the file has the interpreter's paths and counts, but for what [the recorder's README](../../../library/record) lists. It has a form of its own, version 2, with no `crate`, `name`, `arms`, `cut` or `totals`, and its head has `null` for `mir_hash`. Each of the two forms keeps its version until a field's meaning changes, so 2 isn't a newer 1.
