@@ -84,8 +84,8 @@ sums() {
 framed() {
     local unlisted
     unlisted=$(tail -n 1 "$1" | sed -nE 's/.*"unlisted":([0-9]+)\}\}$/\1/p')
-    diff <(head -n 3 "$1") - << END || return 1
-{"version":1,"crate":"$2","limit":$3,
+    diff <(head -n 3 "$1" | without_hashes -) - << END || return 1
+{"version":1,"schema_version":1,"mir_hash":"","crate":"$2","limit":$3,
 "incomplete":$(lacking "$unlisted" "${4:-}"),
 "functions":[
 END
@@ -145,6 +145,12 @@ for key in capacity uninstrumented threads forks skipped; do
     ! cmp -s walks.json silent.json || fails "walks.json has no $key"
     disagrees 'lacks something' silent.json core.paths.json walks.paths.json
 done
+
+# So is one of a run of other code, by the hash in its head alone, and one that has none there.
+sed -E '1s/"mir_hash":"./"mir_hash":"g/' walks.json > other.json
+disagrees "a run of a crate whose MIR is not the dump's" other.json core.paths.json walks.paths.json
+sed -E '1s/"mir_hash":"[0-9a-f]+"/"mir_hash":null/' walks.json > other.json
+disagrees "a run of a crate whose MIR is not the dump's" other.json core.paths.json walks.paths.json
 
 # So is one that was cut off, or that has fewer functions or calls than its totals say.
 head -n 3 walks.json > short.json

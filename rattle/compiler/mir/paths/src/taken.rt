@@ -9,6 +9,7 @@ use crate::incomplete::{Incomplete, push_incomplete};
 use crate::json::{
     push_choices, push_count, push_end, push_id, push_index, push_start, push_string,
 };
+use crate::origin::push_schema_version;
 use crate::plan::Route;
 use crate::run::{End, Start};
 use base::ItemId;
@@ -175,6 +176,9 @@ pub struct Taken {
     /// The functions that the run called, in the order of their first calls.
     tallies: Vec<Tally>,
     numbers: HashMap<ItemId, usize>,
+    /// The hash of all functions of the crate whose `main` runs, as the crate's dump has it. What runs the
+    /// program fills it in. Without it the record says that it is missing.
+    pub mir_hash: Option<MirHash>,
     /// What the record lacks, but for what the limit leaves out, which this counts itself.
     pub incomplete: Incomplete,
 }
@@ -185,6 +189,7 @@ impl Taken {
             limit,
             tallies: Vec::new(),
             numbers: HashMap::new(),
+            mir_hash: None,
             incomplete: Incomplete::nothing(),
         }
     }
@@ -397,12 +402,18 @@ impl Taken {
     pub fn finish(&self, krate: &str) -> String {
         let mut text = String::from("{\"version\":");
         push_count(&mut text, VERSION);
+        push_schema_version(&mut text);
+        text.push_str(",\"mir_hash\":");
+        match &self.mir_hash {
+            Some(hash) => push_hash(&mut text, hash),
+            None => text.push_str("null"),
+        }
         text.push_str(",\"crate\":");
         push_string(&mut text, krate);
         text.push_str(",\"limit\":");
         push_count(&mut text, self.limit);
         text.push_str(",\n\"incomplete\":");
-        push_incomplete(&mut text, &self.incomplete, self.unlisted());
+        push_incomplete(&mut text, &self.incomplete, self.unlisted(), self.mir_hash.is_none());
         text.push_str(",\n\"functions\":[");
 
         let mut totals = Totals {

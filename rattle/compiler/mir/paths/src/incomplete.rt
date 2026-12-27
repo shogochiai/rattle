@@ -43,8 +43,14 @@ impl Incomplete {
     }
 }
 
-/// Adds the object. `unlisted` is how many times `Taken` left a path out.
-pub(crate) fn push_incomplete(out: &mut String, it: &Incomplete, unlisted: u64) {
+/// Adds the object. `unlisted` is how many times `Taken` left a path out, and `has_no_hash` whether the
+/// record can't say which crate's MIR it is of.
+pub(crate) fn push_incomplete(
+    out: &mut String,
+    it: &Incomplete,
+    unlisted: u64,
+    has_no_hash: bool,
+) {
     out.push_str("{\"capacity\":");
     push_count(out, it.capacity.saturating_add(unlisted));
     out.push_str(",\"uninstrumented\":[");
@@ -72,6 +78,9 @@ pub(crate) fn push_incomplete(out: &mut String, it: &Incomplete, unlisted: u64) 
     if let Some(messages) = it.messages {
         out.push_str(",\"messages\":");
         push_count(out, messages);
+    }
+    if has_no_hash {
+        out.push_str(",\"missing_mir_hash\":true");
     }
     out.push('}');
 }

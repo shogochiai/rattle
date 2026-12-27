@@ -322,6 +322,8 @@ pub struct Arguments<'a> {
     pub uses_avx512: bool,
     pub foreign_stack: u64,
     pub platform: Platform,
+    /// The word that `--target` has, or the default's name.
+    pub requested_target: &'a str,
     search_depth: u32,
     effort: EffortConfig,
     pub tests: Tests,
@@ -397,6 +399,7 @@ impl<'a> Arguments<'a> {
             uses_avx512: false,
             foreign_stack: limits::DEFAULT_FOREIGN_STACK_BYTES,
             platform: Platform::Linux,
+            requested_target: DEFAULT_TARGET,
             search_depth: limits::DEFAULT_SEARCH_DEPTH,
             effort: EffortConfig::default(),
             tests: Tests::Erased,
@@ -1022,7 +1025,10 @@ impl<'a> Arguments<'a> {
             "--table-space" => self.table_space = parse_size(value)?,
             "--processor" => self.uses_avx512 = parse_processor(value)?,
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
-            "--target" => self.platform = parse_target(value)?,
+            "--target" => {
+                self.platform = parse_target(value)?;
+                self.requested_target = value;
+            }
             "--threads" => self.threads = Some(parse_count(value)?),
             "--seed" => self.seed = Some(parse_amount(value)?),
             "--record-paths" if value.ends_with(".json") => self.record_output = Some(value),
@@ -1282,9 +1288,11 @@ fn parse_processor(word: &str) -> Result<bool, String> {
     }
 }
 
+const DEFAULT_TARGET: &str = "x86_64-linux";
+
 /// Each target's name. The first is the default.
 pub(crate) const TARGETS: &[(&str, Platform)] = &[
-    ("x86_64-linux", Platform::Linux),
+    (DEFAULT_TARGET, Platform::Linux),
     ("x86_64-windows", Platform::Windows),
     ("wasm32-unknown-unknown", Platform::Web),
 ];

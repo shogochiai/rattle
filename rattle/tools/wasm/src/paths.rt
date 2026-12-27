@@ -15,7 +15,7 @@
 use crate::lower::STATICS_BASE;
 use crate::program::Instances;
 use base::ItemId;
-use codegen::Named;
+use codegen::{Named, Unit};
 use mir::PackedFunction;
 use mir_paths::{Chart, MirHash, Plan, Start, Taken};
 use std::collections::BTreeMap;
@@ -907,11 +907,32 @@ pub struct Reading {
     pub others: u64,
 }
 
+/// The hash that the dump of this crate has, which is of all its functions, also of those that the module doesn't reach.
+/// There is none if no unit has a function of the crate, or more than one has.
+fn hash_of_crate(units: &[Unit], krate: &str) -> Option<MirHash> {
+    let prefix = format!("{krate}::");
+    let mut found = None;
+    for unit in units {
+        if !unit.functions().iter().any(|function| function.name().as_str().starts_with(prefix.as_str())) {
+            continue;
+        }
+        let mut hashes = Vec::new();
+        for function in unit.functions() {
+            hashes.push(MirHash::of(function.id(), function.item()));
+        }
+        if found.replace(MirHash::of_all(&hashes)).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
 /// The record of what modules with these functions wrote: every line of a text that has one, wherever in it, so that
 /// it may be a log. Lines of other modules are left out, since a log may have several canisters' lines. A line that
 /// was cut is left out too, and then a message isn't whole.
-pub fn record(rows: &Rows<'_>, krate: &str, text: &str) -> Result<Reading, String> {
+pub fn record(units: &[Unit], rows: &Rows<'_>, krate: &str, text: &str) -> Result<Reading, String> {
     let mut taken = Taken::new(u64::MAX);
+    taken.mir_hash = hash_of_crate(units, krate);
     let mut missed = 0u64;
     let mut found = false;
     let mut others = 0u64;
@@ -987,6 +1008,11 @@ pub fn record(rows: &Rows<'_>, krate: &str, text: &str) -> Result<Reading, Strin
     }
 
     let mut lacks = Vec::new();
+    if taken.mir_hash.is_none() {
+        lacks.push(format!(
+            "error: the record doesn't say which code it is of: not exactly one MIR file has functions of {krate}"
+        ));
+    }
     for row in &rows.rows {
         if row.plan.is_none() {
             taken.incomplete.uninstrumented.push(row.function.id());

@@ -158,6 +158,10 @@ play all.log canister_init canister_post_upgrade "canister_update add" "canister
     "returned returned returned returned trapped trapped trapped returned " ] || fail "$(cat all.log.ends)"
 whole all.log
 [ ! -s said ] || fail "$(cat said)"
+# A crate that none of the files is of.
+lacking 1 "$tool" paths-canister nobody nobody.json all.log "${files[@]}"
+grep -q "^error: the record doesn't say which code it is of" said || fail "$(cat said)"
+grep -q '"missing_mir_hash":true' nobody.json || fail "the record of nobody doesn't say that it has no hash"
 python3 - all.log.json << 'END'
 import json, sys
 

@@ -84,7 +84,7 @@ paths_of() {
 # lacks RECORD [THREADS [FORKS [SKIPPED]]]: the record says that it is missing this, and no more. Each is as in the record.
 lacks() {
     local expected="\"incomplete\":{\"capacity\":0,\"uninstrumented\":null"
-    expected+=",\"threads\":[${2:-}],\"forks\":${3:-0},\"skipped\":[${4:-}]},"
+    expected+=",\"threads\":[${2:-}],\"forks\":${3:-0},\"skipped\":[${4:-}],\"missing_mir_hash\":true},"
     diff <(echo "$expected") <(sed -n 2p "$1") || fails "$1 should say that it lacks this"
 }
 
@@ -102,7 +102,7 @@ hashes_of() {
 has_dumped_hashes() {
     hashes_of "$1" > recorded.hashes
     [ -s recorded.hashes ] || fails "$1 has no hashes"
-    [ "$(without_threads "$1" | grep -o '"id":"' | wc -l)" = "$(grep -oE '"mir_hash":"' "$1" | wc -l)" ] || fails "a function of $1 has no hash"
+    [ "$(without_threads "$1" | grep -o '"id":"' | wc -l)" = "$(grep -oE '"id":"[0-9a-f]{16}","mir_hash":"' "$1" | wc -l)" ] || fails "a function of $1 has no hash"
     hashes_of "${dumps[@]}" "$2" > dumped.hashes
     [ -z "$(LC_ALL=C comm -23 recorded.hashes dumped.hashes)" ] || fails "$1 has a hash that no dump has"
 }

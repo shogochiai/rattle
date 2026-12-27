@@ -45,6 +45,8 @@ So the run took one of the two paths through `larger`. The other one starts at t
 
 A **path** starts at a function's entry or at a loop's next round, and ends at a return, a panic or the jump back to the loop's top. So each function has finitely many.
 
+The dump and the record each say which code they are of. If that isn't the same, or the dump was made for another target than the one asked for, `coverage.py` ends with a status of its own, and not with a number that looks good ([the head of the files](../rattle/compiler/mir/paths/FORMAT.md#the-head)).
+
 [Try it](#try-it) has the commands in full.
 
 ## The changes
@@ -64,6 +66,8 @@ They are in this order, and each has its own documentation and tests.
 | 9 | Let a compiled program's record say what it is missing | Threads that are left, losses of forked children, calls that couldn't be noted | [README](../rattle/library/record/README.md#what-is-missing) |
 | 10 | wasm: a record of a module says what it lacks | Functions that aren't counted, full tables, messages whose lines are lost | [README](../rattle/tools/wasm/PATHS.md) |
 
+One more commit, on top of these, adds [a head](../rattle/compiler/mir/paths/FORMAT.md#the-head) to the dump and to the three records, and makes `coverage.py` check it. **A compiled program can't know the hash in it, so `coverage.py` always calls its record incomplete.**
+
 Commits 1 to 4 are meant for Open Rattle, and 7 to 9 would be proposed as parts of 2 and 4, without what 7 says of WebAssembly. 5, 6 and 10 build on another project's work, so they would belong there. Open Rattle has a WebAssembly backend of its own, which doesn't count paths yet.
 
 Writing tests for paths that nothing had taken also turned up [a small bug in Rattle's code](notes/finds-all.md).
@@ -72,7 +76,8 @@ Writing tests for paths that nothing had taken also turned up [a small bug in Ra
 
 | Branch | What it is |
 |---|---|
-| `fork` | Open Rattle's `main`, the ten commits, and the `.github/README.md` that you are reading, with its `pull-requests` and `notes` |
+| `fork` | Open Rattle's `main`, the ten commits, the `.github/README.md` that you are reading, with its `pull-requests` and `notes`, and the head of the files |
+| `fork-on-anthropic` | What `fork` was before it moved to Open Rattle's `main` |
 | `path-coverage` | These changes on Anthropic's `main`, as they were first written. The third is another one there: it imports system calls by `#[link_name = "linux.fork"]`. It stays as it is, since other projects name its commits. |
 | `main` | Anthropic's `main`, with nothing added |
 | `claude/*` | Older development branches and notes, some in Japanese. The series above replaces them. |
@@ -84,6 +89,7 @@ Writing tests for paths that nothing had taken also turned up [a small bug in Ra
 - The compiler built from the series passes the new tests, run as the shell scripts that they are.
 - The compiler that is built with itself is the same, byte for byte, as the one that built it.
 - The proofs of the library crates that commits 1 to 4 and 7 to 9 add or change go through, run a step at a time. So do those of `mir_to_wasm_proved`, which say only that the WebAssembly tool's own code has no undefined behaviour, and nothing of the modules that it writes. No contract was weakened, and no `axioms` or `unproved` was added. The binary crate `compiler/cli/rattle` is not proved with these changes, since it needs more memory than was at hand.
+- After the head was added, all of the tests above ran again, those of `coverage.py` and of the WebAssembly tool, too. So did the proofs of the crates that it changes, `mir_paths`, `path_record`, `expansion`, `driver`, `cli`, `interpreter` and `mir_to_wasm`, and the build of the compiler with itself.
 - With none of the options, the compiler writes what Open Rattle's writes. For `core` and a small program, every file of every step was compared: the executables are the same, and the other files differ only in the hash of the compiler's own source.
 - **What is measured is a run of a program's `main`.** No build rule records the paths of `#[test]` functions yet, while `cargo rattle coverage --test` has their lines. To measure one, run it from a small program of its own ([what is missing](../rattle/compiler/mir/paths/README.md#what-is-missing)).
 
@@ -118,7 +124,7 @@ rattle/tests/unproved/processes.sh         $(mktemp -d)
 rattle/library/record/tests/recorded.sh    $(mktemp -d)
 ```
 
-The test of the WebAssembly counts, `rattle/tools/wasm/tests/paths.sh`, also needs `mir_to_wasm` and the Python package `wasmtime`.
+`RATTLE=... python3 .github/test_coverage.py` tests `coverage.py`. The test of the WebAssembly counts, `rattle/tools/wasm/tests/paths.sh`, also needs `mir_to_wasm` and the Python package `wasmtime`.
 
 ## Contributing and contact
 

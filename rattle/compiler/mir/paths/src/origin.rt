@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the head of a dump says of the step that wrote it, so that a reader can refuse one that another
+//! version of the compiler wrote, or one of a crate that was read for another target than the one asked for.
+
+use crate::json::{push_count, push_string};
+
+/// The version of the fields that the heads of a dump and of a record have in common. A reader takes the
+/// two together only if both have the one that it knows. `library/record` has the same number.
+const SCHEMA_VERSION: u64 = 1;
+
+/// Where a dump comes from.
+#[derive(Clone, Copy)]
+pub struct Origin<'a> {
+    /// Which compiler wrote it: the hash of the compiler's source.
+    pub rattle_rev: &'a str,
+    /// What the command line asked for.
+    pub requested_target: &'a str,
+    /// The values of `cfg`'s `target_arch` and `target_os` that the crate was read with. They have to come
+    /// from what read it, and not from the target's name, or nobody could see that the two differ.
+    pub target_arch: Option<&'a str>,
+    pub target_os: Option<&'a str>,
+}
+
+pub(crate) fn push_schema_version(out: &mut String) {
+    out.push_str(",\"schema_version\":");
+    push_count(out, SCHEMA_VERSION);
+}
+
+pub(crate) fn push_origin(out: &mut String, it: Origin<'_>) {
+    out.push_str(",\"rattle_rev\":");
+    push_string(out, it.rattle_rev);
+    out.push_str(",\"requested_target\":");
+    push_string(out, it.requested_target);
+    out.push_str(",\"effective_cfg\":{\"target_arch\":");
+    push_known(out, it.target_arch);
+    out.push_str(",\"target_os\":");
+    push_known(out, it.target_os);
+    out.push('}');
+}
+
+fn push_known(out: &mut String, value: Option<&str>) {
+    match value {
+        Some(value) => push_string(out, value),
+        None => out.push_str("null"),
+    }
+}

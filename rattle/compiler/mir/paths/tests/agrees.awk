@@ -6,6 +6,7 @@
 #
 # - Its `incomplete` says that it lacks nothing. A record without that, or without one of its keys, is refused as one
 #   that lacks something is. OBJECT is what a record has there that is meant to lack something.
+# - The hash in its head is the one that the dump of its crate has there.
 # - It ends with its totals, and has as many functions and calls as they say. So one that was cut off is refused.
 # - Each function that the record has is one that the dumps have, with the same name, the same hash of
 #   its MIR and as many arms in each decision.
@@ -23,6 +24,13 @@ function settle(  key) {
         fail(current " has " calls " calls and " starts " paths from its entry or a label")
     for (key in took) if (took[key] != tally[key] + 0) fail(current " took an arm as no path did")
     for (key in tally) if (!(key in took)) fail(current " has a path through an arm that it has not")
+}
+FNR == 1 {
+    match($0, /"crate":"[^"]+"/)
+    crate = substr($0, RSTART, RLENGTH)
+    head = match($0, /"mir_hash":"[^"]+"/) ? substr($0, RSTART, RLENGTH) : "none"
+    if (FILENAME != record) heads[crate] = head
+    else if (head == "none" || head != heads[crate]) fail("a run of a crate whose MIR is not the dump's")
 }
 FILENAME != record && /^\{"name":/ {
     match($0, /"id":"[0-9a-f]+"/)

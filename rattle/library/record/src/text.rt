@@ -10,6 +10,9 @@ type Hashes = HashMap<u64, Option<MirHash>>;
 /// A reader checks this. The interpreter's record, which has no roots, is version 1.
 const VERSION: u64 = 2;
 
+/// The version of the head that a dump and every record have in common. `mir_paths` has the same number.
+const SCHEMA_VERSION: u64 = 1;
+
 /// What the record doesn't have.
 #[derive(Drop)]
 pub(crate) struct Incomplete {
@@ -24,9 +27,10 @@ pub(crate) struct Incomplete {
 
 /// The record's text, around that of its roots.
 pub(crate) fn of(missing: &Incomplete, roots: &str) -> String {
-    // The recorder has room for every path. It can't know which functions have no calls of it.
+    // The recorder has room for every path. It can't know which functions have no calls of it, and neither the hash of
+    // a whole crate, since each call has only that of its own function.
     let mut text = format!(
-        "{{\"version\":{VERSION},\n\"incomplete\":{{\"capacity\":0,\"uninstrumented\":null,\"threads\":["
+        "{{\"version\":{VERSION},\"schema_version\":{SCHEMA_VERSION},\"mir_hash\":null,\n\"incomplete\":{{\"capacity\":0,\"uninstrumented\":null,\"threads\":["
     );
     for (place, (function, open)) in missing.threads.iter().enumerate() {
         text.push_str(if place == 0 { "{\"id\":" } else { ",{\"id\":" });
@@ -40,7 +44,7 @@ pub(crate) fn of(missing: &Incomplete, roots: &str) -> String {
         }
         push_id(&mut text, *function);
     }
-    text.push_str("]},\n\"roots\":[");
+    text.push_str("],\"missing_mir_hash\":true},\n\"roots\":[");
     text.push_str(roots);
     text.push_str("\n]}\n");
     text

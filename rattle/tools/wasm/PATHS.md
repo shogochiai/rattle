@@ -49,6 +49,7 @@ The record says it in `incomplete`, as [every record does](../../compiler/mir/pa
 | `capacity` | How many times a path had no room (the lines `m`) |
 | `uninstrumented` | The functions that the module has and that have too many paths for a 64-bit number, whether or not the run called them |
 | `messages` | How many messages aren't whole. For a program it is 0, or 1 if its lines were cut off. |
+| `missing_mir_hash` | Not exactly one of the MIR files has functions of the crate that the record is of, so its `mir_hash` is `null` |
 | `threads`, `forks`, `skipped` | Always empty: a module has one thread, and notes every call |
 
 `compile-paths` and `canister-paths` warn of the functions that aren't counted, and end with status 0, since such a module may still be of use.

@@ -11,9 +11,10 @@ core=$(realpath -s "$here/../../../../library/core/src/lib.rt")
 mkdir -p "$1"
 cd "$1"
 
-# without_hashes FILE: any change to the MIR changes the hashes, and other checks cover them.
+# without_hashes FILE: any change to the MIR changes the hashes, and any to the compiler its own. Other checks cover the
+# first.
 without_hashes() {
-    sed -E 's/"mir_hash":"[0-9a-f]{64}"/"mir_hash":""/g' "$1"
+    sed -E 's/"mir_hash":"[0-9a-f]{64}"/"mir_hash":""/g; 1s/"rattle_rev":"[0-9a-f]{16}"/"rattle_rev":""/' "$1"
 }
 
 # step STEP CRATE ARGUMENT...
@@ -59,8 +60,20 @@ diff -u "$here/exact.json" <(without_hashes exact.json)
 for dump in exact ends shapes spots; do
     digits=$(grep -oE '^\{"name":.*"mir_hash":"[0-9a-f]{64}"' $dump.json | grep -oE '[0-9a-f]{64}' | tr -d '\n')
     sum=$(printf "$(sed -E 's/../\\x&/g' <<< "$digits")" | sha256sum | cut -d ' ' -f 1)
-    grep -qF "],\"mir_hash\":\"$sum\"" $dump.json || { echo "the hash of $dump is not $sum"; exit 1; }
+    head -n 1 $dump.json | grep -qF "},\"mir_hash\":\"$sum\",\"crate\":" || { echo "the hash of $dump is not $sum"; exit 1; }
 done
+
+# The head says which target was asked for, and which values `cfg` had for it.
+heads() {
+    step mir shapes "${below[@]}" --target "$1" --dump-paths target.json shapes.rt
+    head -n 1 target.json | grep -qF "\"requested_target\":\"$1\",\"effective_cfg\":{\"target_arch\":\"$2\",\"target_os\":\"$3\"}" ||
+        { head -n 1 target.json; echo "the head should be that of $1"; exit 1; }
+}
+heads x86_64-linux x86_64 linux
+cmp shapes.json target.json
+heads x86_64-windows x86_64 windows
+heads wasm32-unknown-unknown wasm32 unknown
+step mir shapes "${below[@]}" shapes.rt
 
 # Over the limit, a function's paths are only counted. No count depends on the limit.
 step mir shapes "${below[@]}" --dump-paths counted.json --dump-paths-limit 0 shapes.rt
