@@ -7,6 +7,7 @@ ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 
 mod beside;
 mod told;
+mod unused;
 
 use crate::axioms;
 use crate::ids::{Ids, StoredIds};
@@ -339,6 +340,14 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     }
     let (bodies, expansions) = bodies_of(&session, &written, pool)?;
 
+    let mut unused = unused::Unused::among(arguments.crate_name, &mir, session.items());
+    for module in session.modules() {
+        unused.read(module.source().as_str());
+    }
+    for expansion in session.expansions().iter().chain(&expansions) {
+        unused.read_expansion(expansion);
+    }
+
     let mut computed = Computed::new(&mir, session.built_constants());
     computed.interfaces = session.codegen_interfaces().to_vec();
     let mut sources = Sources::new(arguments.crate_name, &session, computed, expansions);
@@ -346,6 +355,11 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     let proofs = sources.read_library(&arguments.antt_files, arguments.tests)?;
     let mut inputs = Inputs::new(arguments, &session, &summed, &sources)?;
     let (contracts, interfaces) = read_contracts(arguments, &known, &mut inputs, pool)?;
+    for (_, text) in sources.antt_files() {
+        unused.read(text);
+    }
+    unused.read_contracts(&contracts);
+    let unused = unused.finish();
     if !specs.is_empty()
         && contracts.iter().any(
             |it|
@@ -393,7 +407,7 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     };
 
     let told = match &proved {
-        Ok((Some((theorem, _)), _)) => told::of(arguments.crate_name, &mir, theorem),
+        Ok((Some((theorem, _)), _)) => told::of(arguments.crate_name, &mir, theorem, &unused),
         _ => String::new(),
     };
 

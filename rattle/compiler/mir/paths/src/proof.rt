@@ -4,13 +4,13 @@
 
 use crate::file::PathsFile;
 use crate::hash::{MirHash, push_hash};
-use crate::json::{push_count, push_string};
+use crate::json::{push_count, push_id, push_string};
 use crate::origin::push_schema_version;
 use base::ItemId;
 use mir::PackedFunction;
 
 /// A reader checks this. It changes when a field's meaning does.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 
 /// What a step says of a crate's proofs.
 #[derive(Clone, Copy)]
@@ -44,7 +44,9 @@ pub(crate) fn push_proof(out: &mut String, state: State, judged: u64, is_incompl
 #[derive(Drop)]
 pub struct Proof {
     hashes: Vec<MirHash>,
-    judged: u64,
+    proved: Vec<ItemId>,
+    /// The private constants that the theorem leaves out, and that nothing uses.
+    excluded: Vec<ItemId>,
     is_incomplete: bool,
 }
 
@@ -52,20 +54,34 @@ impl Proof {
     pub fn new() -> Self {
         Proof {
             hashes: Vec::new(),
-            judged: 0,
+            proved: Vec::new(),
+            excluded: Vec::new(),
             is_incomplete: false,
         }
     }
 
     /// Adds a function of the crate, in the dump's order, with the MIR that the theorem has for it. One that the
-    /// theorem leaves out, or has other MIR for, isn't judged.
-    pub fn add(&mut self, id: ItemId, function: &PackedFunction, proved: Option<&PackedFunction>) {
+    /// theorem leaves out, or has other MIR for, isn't judged. Then the proof is incomplete, unless it is the body of
+    /// a private constant that nothing uses.
+    pub fn add(
+        &mut self,
+        id: ItemId,
+        function: &PackedFunction,
+        proved: Option<&PackedFunction>,
+        is_unused_constant: bool,
+    ) {
         let hash = MirHash::of(id, function);
         self.hashes.push(hash);
         match proved {
-            Some(it) if MirHash::of(id, it) == hash => self.judged = self.judged.saturating_add(1),
+            Some(it) if MirHash::of(id, it) == hash => self.proved.push(id),
+            None if is_unused_constant => self.excluded.push(id),
             _ => self.is_incomplete = true,
         }
+    }
+
+    /// Says that the theorem lacks something of the crate that is no function.
+    pub fn lack(&mut self) {
+        self.is_incomplete = true;
     }
 
     /// The whole text. It is true only once the crate's typing step has accepted the theorem.
@@ -78,13 +94,31 @@ impl Proof {
         push_hash(&mut text, &MirHash::of_all(&self.hashes));
         text.push_str(",\"crate\":");
         push_string(&mut text, krate);
-        let state = if self.judged == 0 {
+        let judged = self.proved.len() as u64;
+        let state = if judged == 0 {
             State::NothingToJudge
         } else {
             State::Proved
         };
-        push_proof(&mut text, state, self.judged, self.is_incomplete);
-        text.push_str("}\n");
+        push_proof(&mut text, state, judged, self.is_incomplete);
+        text.push_str(",\"proved_items\":");
+        push_ids(&mut text, &self.proved);
+        text.push_str(",\"excluded_unused_private_consts\":{\"count\":");
+        push_count(&mut text, self.excluded.len() as u64);
+        text.push_str(",\"items\":");
+        push_ids(&mut text, &self.excluded);
+        text.push_str("}}\n");
         text
     }
+}
+
+fn push_ids(out: &mut String, ids: &[ItemId]) {
+    out.push('[');
+    for (index, id) in ids.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        push_id(out, *id);
+    }
+    out.push(']');
 }

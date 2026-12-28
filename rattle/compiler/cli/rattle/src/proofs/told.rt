@@ -8,28 +8,38 @@ use base::ItemId;
 use cli::arguments::Arguments;
 use codegen::Unit;
 use encoding::SharedBytes;
-use mir::PackedFunction;
+use mir::{Declaration, PackedDeclaration, PackedFunction};
 use mir_paths::{PathsFile, Proof};
 use prover::Layers;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The text for a crate with this MIR, of which the theorem has what it proves.
+/// The text for a crate with this MIR, of which the theorem has what it proves. `unused` are the private constants that
+/// nothing uses.
 #[never_panics]
-pub fn of(krate: &str, whole: &Unit, theorem: &Layers) -> String {
+pub fn of(krate: &str, whole: &Unit, theorem: &Layers, unused: &BTreeSet<ItemId>) -> String {
     let mut proved: BTreeMap<ItemId, &PackedFunction> = BTreeMap::new();
-    for layer in theorem.0.as_slice() {
-        for function in layer.mir().functions() {
+    let mut declared: BTreeMap<ItemId, &PackedDeclaration> = BTreeMap::new();
+    for unit in theorem.0.as_slice().iter().map(|it| it.mir()).chain([theorem.1.mir()]) {
+        for function in unit.functions() {
             proved.insert(function.id(), function.item());
         }
-    }
-    for function in theorem.1.mir().functions() {
-        proved.insert(function.id(), function.item());
+        for declaration in unit.declarations() {
+            declared.insert(declaration.id(), declaration.item());
+        }
     }
 
     let mut proof = Proof::new();
     for function in whole.functions() {
         let id = function.id();
-        proof.add(id, function.item(), proved.get(&id).copied());
+        proof.add(id, function.item(), proved.get(&id).copied(), unused.contains(&id));
+    }
+    // A dump has no statics or thread locals, so only this says that one isn't in the theorem.
+    for it in whole.declarations() {
+        if matches!(it.item().get(), Declaration::Static(_) | Declaration::ThreadLocal(_))
+            && !declared.get(&it.id()).is_some_and(|found| found.is_same(it.item()))
+        {
+            proof.lack();
+        }
     }
     proof.finish(krate)
 }

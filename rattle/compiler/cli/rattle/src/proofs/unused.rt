@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which of a crate's constants nothing uses. A theorem leaves out a private one that no proved function needs, and
+//! `--proof-output` may only say so of those that nothing else can rest on either.
+//!
+//! MIR can't show this, since a use of a constant may leave just its value there, and a contract leaves nothing. So
+//! this goes by the text, and in doubt a constant counts as used: its name may stand only where it is declared, and
+//! nowhere else in the crate's modules, in what its macros write, or in its specs and proofs. A comment or another
+//! item of the same name counts too.
+
+use base::ItemId;
+use codegen::Unit;
+use mir::{Function, FunctionRef, Preorder, Rvalue, Statement};
+use prover::Contracts;
+use resolve::Expansion;
+use std::collections::{BTreeMap, BTreeSet};
+use types::{ItemKind, Items, Owner};
+
+/// The constants that may be unused, and how often each one's name was read so far.
+#[derive(Drop)]
+pub struct Unused {
+    krate: String,
+    constants: Vec<(ItemId, String)>,
+    found: BTreeMap<String, u64>,
+}
+
+impl Unused {
+    /// Those that are private and stand in a module. A constant of a trait or an impl is found by its type,
+    /// and `_` is there for its check.
+    #[never_panics]
+    pub fn among(krate: &str, whole: &Unit, items: &Items) -> Self {
+        let mut unused = Unused {
+            krate: String::from(krate),
+            constants: Vec::new(),
+            found: BTreeMap::new(),
+        };
+        let mut used = BTreeSet::new();
+        for function in whole.functions() {
+            add_callees(&function.item().get(), &mut used);
+        }
+
+        for function in whole.functions() {
+            let id = function.id();
+            if let Some(item) = items.find(id)
+                && matches!(item.kind(), ItemKind::Const(_))
+                && matches!(item.constant(), Some((Owner::Module, _)))
+                && !item.is_public()
+                && item.krate() == krate
+                && !used.contains(&id)
+            {
+                let name = bare(item.name());
+                if name != "_" {
+                    unused.constants.push((id, String::from(name)));
+                    unused.found.insert(String::from(name), 0);
+                }
+            }
+        }
+        unused
+    }
+
+    /// Counts the names in a module, or in a file of specs or proofs. There, `file-LIMIT` has the name `LIMIT`.
+    #[never_panics]
+    pub fn read(&mut self, text: &str) {
+        if self.constants.is_empty() {
+            return;
+        }
+        for word in text.split(|it: char| !(it.is_ascii_alphanumeric() || it == '_')) {
+            if let Some(count) = self.found.get_mut(word) {
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+
+    /// Counts those in what a macro wrote.
+    #[never_panics]
+    pub fn read_expansion(&mut self, expansion: &Expansion) {
+        for text in expansion.file.file().input().texts() {
+            self.read(text);
+        }
+    }
+
+    /// Takes the crate's own contracts, which know what its specs name. The theorem step may not have those files.
+    #[never_panics]
+    pub fn read_contracts(&mut self, contracts: &[Contracts]) {
+        for it in contracts {
+            if it.krate() == self.krate.as_str() {
+                // The specs write `r#type` for a constant that was declared so. Here it is `type`.
+                self.constants.retain(|constant| {
+                    let raw = format!("r#{}", constant.1);
+                    !it.names_in_specs(constant.1.as_str()) && !it.names_in_specs(raw.as_str())
+                });
+            }
+        }
+    }
+
+    /// Those whose names were read once, which is where they are declared.
+    #[never_panics]
+    pub fn finish(self) -> BTreeSet<ItemId> {
+        let mut ids = BTreeSet::new();
+        for (id, name) in &self.constants {
+            if self.found.get(name) == Some(&1) {
+                ids.insert(*id);
+            }
+        }
+        ids
+    }
+}
+
+#[never_panics]
+fn bare(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// The functions that this one calls or points to. A constant that MIR computes at each use is one.
+#[never_panics]
+fn add_callees(function: &Function<'_>, out: &mut BTreeSet<ItemId>) {
+    let mut walk = Preorder::new(function.body.clone(), ());
+    while let Some((statement, ())) = walk.next() {
+        match statement {
+            Statement::Assign(_, Rvalue::FunctionPointer(FunctionRef::Function(id, _)))
+            | Statement::Call(_, FunctionRef::Function(id, _), _) => {
+                out.insert(id);
+            }
+            Statement::WithWitness(..)
+            | Statement::WithStorage(..)
+            | Statement::Cond(..)
+            | Statement::Switch(..)
+            | Statement::Block(_)
+            | Statement::Loop(_) => walk.enter(&statement, ()),
+            _ => {}
+        }
+    }
+}

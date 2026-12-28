@@ -111,26 +111,36 @@ A reader has to refuse these:
 `rattle typing --proof-output FILE.json` also writes what is proved of a crate. The `theorem` step knows which MIR its theorem is about, and the crate is proved only once the `typing` step has accepted that theorem. So this is the last step's file. That step removes an older one before it starts, so there is none if it fails. **The `theorem` step doesn't know the file, so remove an older one before you run that.** The file is one line:
 
 ```json
-{"schema":"rattle-paths/proof","version":1,"schema_version":1,"mir_hash":"f0cc…","crate":"app","proof":{"state":"proved","judged_count":2,"incomplete":false}}
+{"schema":"rattle-paths/proof","version":2,"schema_version":1,"mir_hash":"f0cc…","crate":"app","proof":{"state":"proved","judged_count":2,"incomplete":false},"proved_items":["742f3e82bf371cb3","9d1b5c2e07a64f38"],"excluded_unused_private_consts":{"count":1,"items":["afd7fed26c574306"]}}
 ```
 
 | Field | Meaning |
 |---|---|
+| `version` | 2. It changes when a field's meaning does, or when there is one more that a file has to have. |
 | `mir_hash` | That of [the head](#the-head), made from the MIR that the `theorem` step read. It is the dump's if both are of the same source, for the same target and with the same options. |
 | `state` | `"proved"`, or `"nothing_to_judge"` if the theorem has none of the crate's functions. A dump has `"not_judged"`. |
-| `judged_count` | How many of the crate's functions the theorem has, with just the MIR that is hashed |
-| `incomplete` | Whether it lacks a function that the dump has, as with `--only` and `--unproved-module`. A theorem also leaves out a private constant that no proved function needs, and in a crate with a `main` a derived function that nothing uses, so it is `true` for such a crate even without these options. |
+| `judged_count` | How many `proved_items` there are |
+| `incomplete` | Whether the crate has anything that is neither in `proved_items` nor in `excluded_unused_private_consts`, or a static or thread local that the theorem lacks |
+| `proved_items` | The `id` of each of the dump's functions that the theorem has, with just the MIR that is hashed |
+| `excluded_unused_private_consts` | The `count` of the constants below, and in `items` the `id` of each |
+
+A dump has the body of each constant as a function, and a theorem leaves out those that no proved function needs. **`excluded_unused_private_consts` has the ones that nothing else can rest on either.** Each is a plain `const` of a module that isn't `pub`, that no function calls in MIR, and whose name stands nowhere but in its declaration: not in the crate's modules with their contracts, not in what its macros write, and not in its `specs/` and `proofs/`. A use often leaves only the value in MIR, and a contract leaves nothing there, so it is the text that counts. In doubt a constant is used: another item of the same name, a comment that has it, or a second unused constant that names it is enough. They weren't judged, so nothing about them is proved.
+
+Everything else that a theorem leaves out makes the proof incomplete: with `--only` and `--unproved-module` a function, and also without them a constant that is public or used but whose value was already computed, a constant of an impl, a static that nothing uses, and in a crate with a `main` a derived function that nothing uses.
 
 **A crate's MIR is proved only if all of these hold,** and a field that is missing is never made up for:
 
-- `schema` is `"rattle-paths/proof"`, and the two versions are 1.
+- `schema` is `"rattle-paths/proof"`, `version` is 2 and `schema_version` is 1.
 - `mir_hash` is the dump's. Another one is of other code, however well that is proved.
 - `state` is `"proved"`, and `judged_count` is over 0. Where nothing was judged, nothing is proved.
 - `incomplete` is `false`.
+- The two lists are as long as their counts say, have no item twice and none in common, and are together just the dump's functions.
 
-`.github/coverage.py --proof FILE.json` checks this, and refuses any other file with a status of its own. It doesn't use a proof for anything else yet: no path counts as unreachable for it.
+**What that shows of a path** is only that no run takes one that ends in `"unreachable"` or `"fault"`, and only in a function of `proved_items`. A path of an excluded constant stays unclassified, however it ends.
 
-**The hash is of the MIR, and that has no contracts.** If only a `requires`, an `ensures` or an attribute such as `#[total]` changes, an older proof still has the dump's hash, and says what held of the older contracts.
+`.github/coverage.py --proof FILE.json` checks this, and refuses any other file with a status of its own. With a file that it takes, it also counts how many of the dump's paths are proved unreachable, and fails if a run took one of those. Its other numbers stay as they are.
+
+**The hash is of the MIR, and that has no contracts.** If only a `requires`, an `ensures` or an attribute such as `#[total]` changes, an older proof still has the dump's hash, and says what held of the older contracts. The hash is made from the bodies of functions and constants alone, and has nothing else that the crate declares: not the types of fields or the discriminants of an enum, not what an impl gives for a trait's types and constants or the trait's own defaults, and not the first value of a static. If only such a declaration changes, and no body does, an older proof is still taken.
 
 The theorem takes the contracts of the crates below as they are, so those need proofs of their own. It also takes those of the functions that an `extern "Rattle"` block declares, which a later crate has to define and prove. Neither makes `incomplete` true. And it can rest on axioms that `--axiom` lets it use. Only a verdict puts all of a program's theorems together and lists its axioms.
 

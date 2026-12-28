@@ -17,8 +17,9 @@
   --json FILE         Also write the numbers as JSON. Another tool's file of that name is an error, and stays. So is a
                       link to a file.
   --proof FILE...     What `rattle typing --proof-output` wrote for a dumped crate. Each has to show that the very MIR
-                      of the dump is proved, or the status is 5. It changes no number. The MIR has no contracts, so
-                      this can't tell a proof of older contracts of the same code.
+                      of the dump is proved, or the status is 5. It also sorts the dumps' paths, as
+                      "The paths' accounts" below says, and changes no other number. The hash is of the functions'
+                      bodies, so this can't tell a proof of older contracts or type definitions.
   --strict            Exit with 1 if there is any warning.
   --root-not-dumped   The records are of a crate that has no dump here, such as a test harness.
   --leave-out END...  Don't count paths with these ends, as in `--leave-out diverges abort` for functions that
@@ -32,6 +33,18 @@ It prints for each crate:
               `unreachable` or `fault` aren't ones to cover, so they are in neither number. Nor are those of a
               function with more paths than its dump lists: the report says how many of them the runs took.
 
+The paths' accounts, with --proof, have each path of a function that the dump lists in just one place:
+
+  covered             A run took it to its end.
+  proved_unreachable  It ends in `unreachable` or `fault`, no run took it, and a proof that is taken has its function
+                      among the `proved_items`. That is all that a proof says of single paths: an arm that a run missed
+                      in a proved function can still be one to test.
+  contradicted        The same, but a run took it. So a proof rests on something false, or a file is wrong. A path that
+                      only the record has is here too, as for a function with more paths than its dump lists.
+  unclassified        Any other. All paths of `excluded_unused_private_consts` that no run took are here, however they
+                      end, since those constants were not judged. `promoted_from_excluded` counts any that isn't.
+  lost                The dump counts it and doesn't list it, or the other way round.
+
 Before it counts, it checks that the files belong together. Its status says what it found, the first that holds:
 
   3  Another version of the tools wrote a file, or another tool: its `schema` or `schema_version` isn't the one that
@@ -39,10 +52,13 @@ Before it counts, it checks that the files belong together. Its status says what
      and the records again.
   1  The accounts don't close: a `mir_hash` of a record, for the crate or a function, isn't the dump's, so the run was
      of other code. Or a run called a function of a dumped crate that the dump doesn't have, or two dumps of one crate
-     have different hashes. The functions that differ are left out. Also any warning, with --strict.
+     have different hashes. The functions that differ are left out. Or a path is `contradicted` or `lost`, or was
+     promoted from an excluded constant. Also any warning, with --strict.
   5  A file that --proof names doesn't show that the MIR of a dump is proved. It does so only if it is whole and has the
      proof's schema, exactly the `mir_hash` of its crate's dump, the state "proved", a `judged_count` over 0 and
-     `"incomplete": false`. A field that is missing has no default. That no function had to be judged is no proof.
+     `"incomplete": false`. Its `proved_items` and `excluded_unused_private_consts` have to be as many as it counts,
+     to have no item in common, and to be together just the functions of the dump. A field that is missing has no
+     default, so a file of an older version is refused too. That no function had to be judged is no proof.
   4  The numbers are incomplete, for one of these reasons:
        cfg_target_mismatch  A dump's `effective_cfg` isn't that of its `requested_target`, so it can lack the code of
                             the target and have another's, and 100% of it means nothing.
@@ -152,6 +168,12 @@ SCHEMA_VERSION = 1
 DUMP, RECORD, INSTRUMENTED, PROOF, REPORT = (
     f"rattle-paths/{kind}" for kind in ("dump", "record", "instrumented", "proof", "report"))
 
+# A proof's own version, and the fields that it has to have. None has a default, so an older file is refused as soon as
+# there is one more here.
+PROOF_VERSION = 2
+PROOF_KEYS = ("version", "schema_version", "mir_hash", "crate", "proof", "proved_items",
+              "excluded_unused_private_consts")
+
 FAILED, USAGE, DRIFT, INCOMPLETE, UNPROVED = 1, 2, 3, 4, 5
 
 
@@ -236,7 +258,17 @@ def unique(pairs):
     return found
 
 
-def read_proof(path, dumped, disputed):
+def read_ids(name, ids):
+    """A list of a proof's items, each once."""
+    if not isinstance(ids, list) or not all(
+            isinstance(id, str) and re.fullmatch("[0-9a-f]{16}", id) for id in ids):
+        raise Refused(f"its {name} is no list of ids")
+    if len(set(ids)) != len(ids):
+        raise Refused(f"its {name} has an item twice")
+    return set(ids)
+
+
+def read_proof(path, dumped, disputed, members):
     """What a file says of a crate's proofs, if that is a proof of the MIR that the crate's dump is of. Whatever is
     missing, unknown or of another type refuses it: there is no default."""
     try:
@@ -248,12 +280,12 @@ def read_proof(path, dumped, disputed):
         check_schema("it", found, PROOF)
     except Drift as error:
         raise Refused(str(error)) from None
-    for key in ("version", "schema_version", "mir_hash", "crate", "proof"):
+    for key in PROOF_KEYS:
         if key not in found:
             raise Refused(f"it has no {key}")
-    if not is_number(found["version"], 1) or not is_number(found["schema_version"], SCHEMA_VERSION):
+    if not is_number(found["version"], PROOF_VERSION) or not is_number(found["schema_version"], SCHEMA_VERSION):
         raise Refused(f"it has version {json.dumps(found['version'])} and schema_version "
-                      f"{json.dumps(found['schema_version'])}, and this reads 1 and {SCHEMA_VERSION}")
+                      f"{json.dumps(found['schema_version'])}, and this reads {PROOF_VERSION} and {SCHEMA_VERSION}")
     crate, hash, proof = found["crate"], found["mir_hash"], found["proof"]
     if not isinstance(hash, str) or not re.fullmatch("[0-9a-f]{64}", hash):
         raise Refused(f"it has {json.dumps(hash)} for its mir_hash")
@@ -275,7 +307,63 @@ def read_proof(path, dumped, disputed):
         raise Refused(f"its judged_count is {json.dumps(judged)}, and nothing is proved where nothing is judged")
     if lacks is not False:
         raise Refused(f"its incomplete is {json.dumps(lacks)}, and not false")
-    return {"crate": crate, "mir_hash": hash, "judged_count": judged, "file": path}
+
+    proved, left_out = read_ids("proved_items", found["proved_items"]), found["excluded_unused_private_consts"]
+    if not isinstance(left_out, dict):
+        raise Refused(f"it has {json.dumps(left_out)} for its excluded_unused_private_consts")
+    for key in ("count", "items"):
+        if key not in left_out:
+            raise Refused(f"its excluded_unused_private_consts has no {key}")
+    excluded = read_ids("excluded_unused_private_consts", left_out["items"])
+    if judged != len(proved):
+        raise Refused(f"its judged_count is {judged}, and it has {len(proved)} proved_items")
+    if not is_number(left_out["count"], len(excluded)):
+        raise Refused(f"it counts {json.dumps(left_out['count'])} excluded_unused_private_consts, and has "
+                      f"{len(excluded)}")
+    if proved & excluded:
+        raise Refused(f"{min(proved & excluded)} is in both its proved_items and its excluded_unused_private_consts")
+    if proved | excluded != members[crate]:
+        raise Refused(f"its items aren't those of the dump of {crate}: "
+                      f"{min((proved | excluded) ^ members[crate])} is in only one of them")
+    return {"crate": crate, "mir_hash": hash, "judged_count": judged, "file": path,
+            "proved_items": sorted(proved), "excluded_unused_private_consts": sorted(excluded)}
+
+
+def may_promote(id, proofs):
+    """Whether a path of this function may count as proved unreachable. Only a proved item's may: a constant that a
+    proof leaves out was never judged, whatever else a proof says of it. The dumps of two crates can hold one function,
+    so this doesn't ask whose proof it is."""
+    return (any(id in proof["proved_items"] for proof in proofs)
+            and not any(id in proof["excluded_unused_private_consts"] for proof in proofs))
+
+
+def account(functions, taken, proofs):
+    """Each path that the dumps list, in just one of these places, and how many are counted and not listed."""
+    excluded = {id for proof in proofs for id in proof["excluded_unused_private_consts"]}
+    found = {"paths": 0, "covered": 0, "proved_unreachable": 0, "contradicted": 0, "unclassified": 0, "lost": 0,
+             "promoted_from_excluded": 0, "unlisted_functions": 0}
+    for id, (_, function) in functions.items():
+        ended = taken[id].ended if id in taken else {}
+        may = may_promote(id, proofs)
+        listed = {key_of(path) + (tuple(path["end"]),) for path in function["listed"] or ()}
+        # What a proof shows of a function's paths is that none gets to an `Unreachable`, whether one is listed or not.
+        promoted = {path for path in listed | set(ended) if may and path[2][0] in NEVER_COVERED}
+        found["contradicted"] += sum(path in ended for path in promoted)
+        if function["listed"] is None:
+            found["unlisted_functions"] += 1
+            continue
+        found["paths"] += function["paths"]
+        # Each function's own, so that one that lists too many doesn't hide another's.
+        found["lost"] += abs(function["paths"] - len(listed))
+        for path in listed:
+            if path in ended:
+                found["covered"] += path not in promoted
+            elif path in promoted and not (id in taken and taken[id].unlisted):
+                found["proved_unreachable"] += 1
+                found["promoted_from_excluded"] += id in excluded
+            else:   # Also where the run took paths that its record doesn't list, since this may be one.
+                found["unclassified"] += 1
+    return found
 
 
 KEYS = ("capacity", "uninstrumented", "threads", "forks", "skipped")
@@ -550,6 +638,7 @@ def report(options):
     functions = {}
     order = []
     dumped = {}   # crate -> the hash of its dump
+    members = {}   # crate -> the ids of its dump's functions
     disputed = set()   # the crates whose dumps have different ones
     everywhere = set()   # the functions of the dumps, also those that --only leaves out
     for path in options.dump:
@@ -561,6 +650,7 @@ def report(options):
         if dumped.setdefault(dump["crate"], dump["mir_hash"]) != dump["mir_hash"]:
             disputed.add(dump["crate"])
             differs(f"{path}: another dump of {dump['crate']} has another `mir_hash`")
+        members.setdefault(dump["crate"], set()).update(function["id"] for function in dump["functions"])
         for function in dump["functions"]:
             everywhere.add(function["id"])
             if options.only and not any(function["name"].startswith(prefix) for prefix in options.only):
@@ -580,7 +670,7 @@ def report(options):
     proofs, refused = [], []
     for path in options.proof:
         try:
-            proofs.append(read_proof(path, dumped, disputed))
+            proofs.append(read_proof(path, dumped, disputed, members))
         except Refused as error:
             refused.append(f"{path}: {error}")
 
@@ -653,6 +743,12 @@ def report(options):
         print(f"proved: {proof['crate']}: {proof['judged_count']} functions, in the MIR that the dump is of")
     for text in refused:
         print(f"not proved: {text}")
+    accounts = account(functions, taken, proofs) if options.proof else None
+    if accounts:
+        print("accounts: " + ", ".join(f"{key} {count}" for key, count in accounts.items()))
+        for key in ("contradicted", "lost", "promoted_from_excluded"):
+            if accounts[key]:
+                differs(f"the paths' accounts have {accounts[key]} {key}")
 
     crates = {}
     results = []
@@ -753,13 +849,13 @@ def report(options):
                       "proof refused" if refused else "incomplete" if incomplete else "ok",
             "unclosed": unclosed,
             "incomplete": [{"reason": reason, "text": text} for reason, text in incomplete],
-            "proofs": proofs, "refused_proofs": refused,
+            "accounts": accounts, "proofs": proofs, "refused_proofs": refused,
             "crates": crates, "functions": results, "warnings": warnings})
     if warnings:
         print(f"{len(warnings)} warnings", file=sys.stderr)
     if unclosed:
         print(f"error: the accounts don't close: {len(unclosed)} times a dump and a record, or two dumps, are of "
-              f"different code", file=sys.stderr)
+              f"different code, or a path is where none may be", file=sys.stderr)
         return FAILED
     if warnings and options.strict:
         return FAILED
