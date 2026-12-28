@@ -85,7 +85,7 @@ framed() {
     local unlisted
     unlisted=$(tail -n 1 "$1" | sed -nE 's/.*"unlisted":([0-9]+)\}\}$/\1/p')
     diff <(head -n 3 "$1" | without_hashes -) - << END || return 1
-{"version":1,"schema_version":1,"mir_hash":"","crate":"$2","limit":$3,
+{"schema":"rattle-paths/record","version":1,"schema_version":1,"mir_hash":"","crate":"$2","limit":$3,
 "incomplete":$(lacking "$unlisted" "${4:-}"),
 "functions":[
 END

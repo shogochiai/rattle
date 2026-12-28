@@ -121,6 +121,9 @@ options:
                             `requires` that it proves no arguments meet; the verdict is the same
   --records FILE            the .contracts.records of each crate below, even indirectly, which make a
                             trial over its cache faster
+  --proof-output FILE       where the typing step also writes, as JSON, of how many of the crate's
+                            functions the theorem is, and the hash of their MIR that --dump-paths
+                            gives
   --unproved-module MODULE  prove only as much of it as the other modules use
   --bodies FILE             a crate's bodies, which guide a verdict's optimizations; for object with
                             --whole-program, those of a crate that keeps an object of its own
@@ -286,6 +289,7 @@ pub struct Arguments<'a> {
     /// Whether the bodies have the calls that record a compiled program's paths.
     pub instruments_paths: bool,
     pub instrumented_output: Option<&'a str>,
+    pub proof_output: Option<&'a str>,
     pub image: Option<&'a str>,
     pub axioms: Vec<&'a str>,
     /// Their names have dots, unlike a foreign function's path.
@@ -365,6 +369,7 @@ impl<'a> Arguments<'a> {
             record_limit: None,
             instruments_paths: false,
             instrumented_output: None,
+            proof_output: None,
             image: None,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
@@ -535,6 +540,9 @@ impl<'a> Arguments<'a> {
                 "error: a step takes only one of `--record-paths` and `--if-io-tests`",
             ));
         }
+        if arguments.proof_output.is_some() && !matches!(arguments.step, Step::Typing) {
+            return Err(String::from("error: only `typing` takes `--proof-output`"));
+        }
         arguments.check_image()?;
         arguments.check_target(links_windows)?;
         arguments.check_processor()?;
@@ -636,6 +644,7 @@ impl<'a> Arguments<'a> {
             self.paths_output,
             self.record_output,
             self.instrumented_output,
+            self.proof_output,
         ];
         for &other in &others {
             match other {
@@ -1037,6 +1046,8 @@ impl<'a> Arguments<'a> {
                 self.instrumented_output = Some(value);
             }
             "--instrumented-output" => return Err(format!("error: {value} doesn't end in `.json`")),
+            "--proof-output" if value.ends_with(".json") => self.proof_output = Some(value),
+            "--proof-output" => return Err(format!("error: {value} doesn't end in `.json`")),
             "--record-paths-limit" => self.record_limit = Some(parse_amount(value)?),
             _ => set_effort(&mut self.effort, option, value)?,
         }

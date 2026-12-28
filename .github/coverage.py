@@ -14,7 +14,11 @@
   --functions         Also print a line for each function.
   --missed            List the arms and paths that no run took, with the places of the decisions.
   --files             Also give the branch coverage of each source file.
-  --json FILE         Also write the numbers as JSON.
+  --json FILE         Also write the numbers as JSON. Another tool's file of that name is an error, and stays. So is a
+                      link to a file.
+  --proof FILE...     What `rattle typing --proof-output` wrote for a dumped crate. Each has to show that the very MIR
+                      of the dump is proved, or the status is 5. It changes no number. The MIR has no contracts, so
+                      this can't tell a proof of older contracts of the same code.
   --strict            Exit with 1 if there is any warning.
   --root-not-dumped   The records are of a crate that has no dump here, such as a test harness.
   --leave-out END...  Don't count paths with these ends, as in `--leave-out diverges abort` for functions that
@@ -30,11 +34,15 @@ It prints for each crate:
 
 Before it counts, it checks that the files belong together. Its status says what it found, the first that holds:
 
-  3  Another version of the tools wrote a file: its `schema_version` isn't the one that this reads, or it has no
-     `mir_hash`. Nothing is counted. Update the pinned tools, and write the dumps and the records again.
+  3  Another version of the tools wrote a file, or another tool: its `schema` or `schema_version` isn't the one that
+     this reads, or it has no `mir_hash`. Nothing is counted. Update the pinned tools, and write the dumps
+     and the records again.
   1  The accounts don't close: a `mir_hash` of a record, for the crate or a function, isn't the dump's, so the run was
      of other code. Or a run called a function of a dumped crate that the dump doesn't have, or two dumps of one crate
      have different hashes. The functions that differ are left out. Also any warning, with --strict.
+  5  A file that --proof names doesn't show that the MIR of a dump is proved. It does so only if it is whole and has the
+     proof's schema, exactly the `mir_hash` of its crate's dump, the state "proved", a `judged_count` over 0 and
+     `"incomplete": false`. A field that is missing has no default. That no function had to be judged is no proof.
   4  The numbers are incomplete, for one of these reasons:
        cfg_target_mismatch  A dump's `effective_cfg` isn't that of its `requested_target`, so it can lack the code of
                             the target and have another's, and 100% of it means nothing.
@@ -42,7 +50,8 @@ Before it counts, it checks that the files belong together. Its status says what
                             program can't know it.
   0  None of these
 
-With 1 and 4 it still prints the numbers, to look at. 2 is for a wrong command line.
+With 1, 4 and 5 it still prints the numbers, to look at. 2 is for a wrong command line, such as a --json that names
+another tool's file.
 
 A record has the hash of one whole crate, the one whose `main` ran. Of the other crates it has the hashes of the
 functions that the run called. So if a function that no run called has changed there since the dump, nothing says so.
@@ -59,6 +68,8 @@ A dump and a record come from different code, so this also checks each against t
 
 import argparse
 import json
+import os
+import re
 import sys
 
 
@@ -136,20 +147,32 @@ def merged(record, names, path, differs):
     return [dict(function, cut=[], unlisted=0) for function in functions.values()]
 
 
-# The head that a dump and a record have in common. `mir_paths` and `library/record` write it.
+# The head that a dump, a record and a proof have in common. `mir_paths` and `library/record` write it.
 SCHEMA_VERSION = 1
+DUMP, RECORD, INSTRUMENTED, PROOF, REPORT = (
+    f"rattle-paths/{kind}" for kind in ("dump", "record", "instrumented", "proof", "report"))
 
-FAILED, DRIFT, INCOMPLETE = 1, 3, 4
+FAILED, USAGE, DRIFT, INCOMPLETE, UNPROVED = 1, 2, 3, 4, 5
 
 
 class Drift(Exception):
     """A file that another version of the tools wrote."""
 
 
-def read(path, versions, keys):
+def check_schema(path, found, schema):
+    """A file has to say that it is one of these, since another tool's may have fields of the same names."""
+    if not isinstance(found, dict) or found.get("schema") != schema:
+        has = "no schema"
+        if isinstance(found, dict) and "schema" in found:
+            has = f"the schema {json.dumps(found['schema'])}"
+        raise Drift(f"{path} has {has}, and this reads {schema}")
+
+
+def read(path, schema, versions, keys):
     """A dump or a record, if it is of the versions that this reads and its head has these keys."""
     with open(path) as file:
         found = json.load(file)
+    check_schema(path, found, schema)
     if found.get("version") not in versions:
         known = " and ".join(str(version) for version in versions)
         raise Drift(f"{path} has version {found.get('version')}, and this reads {known}")
@@ -194,6 +217,65 @@ def cfg_mismatch(dump):
         return None
     text = f"it was asked for {asked}, and its cfg is {found[0]}/{found[1]}"
     return text if wanted is None else f"{text} in place of {wanted[0]}/{wanted[1]}"
+
+
+class Refused(Exception):
+    """A file that doesn't show that a crate is proved."""
+
+
+def is_number(value, number):
+    """Python takes `true` for 1 and `1.0` too, and JSON doesn't."""
+    return type(value) is int and value == number
+
+
+def unique(pairs):
+    """An object of JSON. Which of two fields of one name counts, nothing says."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("it has a field twice")
+    return found
+
+
+def read_proof(path, dumped, disputed):
+    """What a file says of a crate's proofs, if that is a proof of the MIR that the crate's dump is of. Whatever is
+    missing, unknown or of another type refuses it: there is no default."""
+    try:
+        with open(path) as file:
+            found = json.load(file, object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError) as error:
+        raise Refused(f"it can't be read: {error}") from None
+    try:
+        check_schema("it", found, PROOF)
+    except Drift as error:
+        raise Refused(str(error)) from None
+    for key in ("version", "schema_version", "mir_hash", "crate", "proof"):
+        if key not in found:
+            raise Refused(f"it has no {key}")
+    if not is_number(found["version"], 1) or not is_number(found["schema_version"], SCHEMA_VERSION):
+        raise Refused(f"it has version {json.dumps(found['version'])} and schema_version "
+                      f"{json.dumps(found['schema_version'])}, and this reads 1 and {SCHEMA_VERSION}")
+    crate, hash, proof = found["crate"], found["mir_hash"], found["proof"]
+    if not isinstance(hash, str) or not re.fullmatch("[0-9a-f]{64}", hash):
+        raise Refused(f"it has {json.dumps(hash)} for its mir_hash")
+    if not isinstance(crate, str) or crate not in dumped:
+        raise Refused(f"it is of {json.dumps(crate)}, and no dump is")
+    if crate in disputed:
+        raise Refused(f"the dumps of {crate} have different hashes, so nothing says which code is meant")
+    if hash != dumped[crate]:
+        raise Refused(f"its mir_hash is another than that of the dump of {crate}, so the proof is of other code")
+    if not isinstance(proof, dict):
+        raise Refused(f"it has {json.dumps(proof)} for its proof")
+    for key in ("state", "judged_count", "incomplete"):
+        if key not in proof:
+            raise Refused(f"its proof has no {key}")
+    state, judged, lacks = proof["state"], proof["judged_count"], proof["incomplete"]
+    if state != "proved":
+        raise Refused(f"its state is {json.dumps(state)}, and not \"proved\"")
+    if type(judged) is not int or judged <= 0:
+        raise Refused(f"its judged_count is {json.dumps(judged)}, and nothing is proved where nothing is judged")
+    if lacks is not False:
+        raise Refused(f"its incomplete is {json.dumps(lacks)}, and not false")
+    return {"crate": crate, "mir_hash": hash, "judged_count": judged, "file": path}
 
 
 KEYS = ("capacity", "uninstrumented", "threads", "forks", "skipped")
@@ -346,6 +428,69 @@ def measure(function, taken, warn, left_out=()):
     return result
 
 
+class Foreign(Exception):
+    """A file that another tool wrote where the report goes."""
+
+
+REPORT_HEAD = ('{\n "schema": "%s"' % REPORT).encode()
+
+
+def report_begin(path):
+    with open(path, "rb") as file:
+        return file.read(len(REPORT_HEAD))
+
+
+def check_old_report(path):
+    """As `mir_paths` does for its files: what doesn't begin as a report isn't written over."""
+    if os.path.isfile(path):
+        if os.path.islink(path):
+            # Such as /dev/stdout, which a report must not take the place of.
+            raise Foreign(f"{path} is a link to a file, so give the file's own name")
+        found = report_begin(path)
+        if found and found != REPORT_HEAD:
+            raise Foreign(f"{path} isn't a report of this script, so writing it would overwrite another tool's file; "
+                          f"remove it first")
+
+
+def remove_old_report(path):
+    """An older report must not outlive a run that fails, nor a part of one a run that was killed."""
+    check_old_report(path)
+    partial = f"{path}.partial"
+    if os.path.isfile(partial) and not os.path.islink(partial) and REPORT_HEAD.startswith(report_begin(partial)):
+        os.remove(partial)
+    if os.path.isfile(path):
+        os.remove(path)
+
+
+def write_report(path, found):
+    try:
+        write_whole(path, found)
+    except OSError as error:
+        raise Foreign(f"can't write {path}: {error}") from None
+
+
+def write_whole(path, found):
+    """The report gets its name only once it is whole."""
+    text = json.dumps(dict(schema=REPORT, **found), indent=1) + "\n"
+    if os.path.exists(path) and not os.path.isfile(path):
+        # A pipe or a device.
+        with open(path, "w") as file:
+            file.write(text)
+        return
+    partial = f"{path}.partial"
+    # This fails if there is one, so what is removed below is this run's own.
+    file = open(partial, "x")
+    try:
+        with file:
+            file.write(text)
+        check_old_report(path)
+        os.replace(partial, path)
+    except BaseException:
+        if os.path.exists(partial):
+            os.remove(partial)
+        raise
+
+
 def percent(part, whole):
     return "    -" if whole == 0 else f"{100 * part / whole:5.1f}%"
 
@@ -354,10 +499,11 @@ def main():
     parser = argparse.ArgumentParser(
         description="Branch and path coverage of recorded runs.",
         epilog="Status: 0, or 1 if a record is of other code than the dumps (or on a warning, with --strict), 3 if "
-               "another version of the tools wrote a file, 4 if the numbers are incomplete.")
+               "another version of the tools wrote a file, 4 if the numbers are incomplete, 5 if a --proof is refused.")
     parser.add_argument("--dump", nargs="+", required=True, metavar="FILE")
     parser.add_argument("--record", nargs="+", required=True, metavar="FILE")
     parser.add_argument("--instrumented", nargs="+", default=[], metavar="FILE")
+    parser.add_argument("--proof", nargs="+", default=[], metavar="FILE")
     parser.add_argument("--only", action="append", default=[], metavar="PREFIX")
     parser.add_argument("--functions", action="store_true")
     parser.add_argument("--missed", action="store_true")
@@ -368,16 +514,23 @@ def main():
     parser.add_argument("--leave-out", nargs="+", default=[], metavar="END",
                         choices=["return", "repeat", "abort", "diverges"])
     options = parser.parse_args()
+    if options.json:
+        try:
+            remove_old_report(options.json)
+        except (Foreign, OSError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return USAGE
     try:
-        return report(options)
-    except Drift as error:
-        if options.json:
-            # A report of an earlier run may be there.
-            with open(options.json, "w") as file:
-                json.dump({"status": "tool version drift", "error": str(error)}, file, indent=1)
-                file.write("\n")
-        print(f"error: tool version drift, so the pinned tools have to be updated: {error}", file=sys.stderr)
-        return DRIFT
+        try:
+            return report(options)
+        except Drift as error:
+            print(f"error: tool version drift, so the pinned tools have to be updated: {error}", file=sys.stderr)
+            if options.json:
+                write_report(options.json, {"status": "tool version drift", "error": str(error)})
+            return DRIFT
+    except Foreign as error:
+        print(f"error: {error}", file=sys.stderr)
+        return USAGE
 
 
 def report(options):
@@ -397,13 +550,16 @@ def report(options):
     functions = {}
     order = []
     dumped = {}   # crate -> the hash of its dump
+    disputed = set()   # the crates whose dumps have different ones
     everywhere = set()   # the functions of the dumps, also those that --only leaves out
     for path in options.dump:
-        dump = read(path, (1,), {"mir_hash": str, "rattle_rev": str, "requested_target": str, "effective_cfg": dict})
+        dump = read(path, DUMP, (1,), {"mir_hash": str, "rattle_rev": str, "requested_target": str,
+                                       "effective_cfg": dict, "proof": dict})
         mismatch = cfg_mismatch(dump)
         if mismatch:
             incomplete.append(("cfg_target_mismatch", f"{path}: {mismatch}"))
         if dumped.setdefault(dump["crate"], dump["mir_hash"]) != dump["mir_hash"]:
+            disputed.add(dump["crate"])
             differs(f"{path}: another dump of {dump['crate']} has another `mir_hash`")
         for function in dump["functions"]:
             everywhere.add(function["id"])
@@ -421,9 +577,17 @@ def report(options):
             functions[function["id"]] = (dump["crate"], function)
             order.append(function["id"])
 
+    proofs, refused = [], []
+    for path in options.proof:
+        try:
+            proofs.append(read_proof(path, dumped, disputed))
+        except Refused as error:
+            refused.append(f"{path}: {error}")
+
     for path in options.instrumented:
         with open(path) as file:
             listed = json.load(file)
+        check_schema(path, listed, INSTRUMENTED)
         if listed.get("version") != 1:
             raise Drift(f"{path} has version {listed.get('version')}, and this reads 1")
         check_functions(path, listed["functions"])
@@ -441,7 +605,7 @@ def report(options):
     # The functions of the records that are in no dump, each once however many records have it.
     outside = set()
     for path in options.record:
-        record = read(path, (1, 2), {"mir_hash": (str, type(None))})
+        record = read(path, RECORD, (1, 2), {"mir_hash": (str, type(None))})
         lacks = record.get("incomplete")
         if record["mir_hash"] is None or isinstance(lacks, dict) and lacks.get("missing_mir_hash"):
             incomplete.append(("missing_mir_hash", f"{path}: it doesn't say which crate's MIR it is of"))
@@ -485,6 +649,10 @@ def report(options):
     # Before the numbers, since nobody may read those without it.
     for reason, text in incomplete:
         print(f"incomplete: {reason}: {text}")
+    for proof in proofs:
+        print(f"proved: {proof['crate']}: {proof['judged_count']} functions, in the MIR that the dump is of")
+    for text in refused:
+        print(f"not proved: {text}")
 
     crates = {}
     results = []
@@ -520,7 +688,8 @@ def report(options):
 
     for krate, total in crates.items():
         print(f"crate {krate}")
-        print(f"  functions {total['called']:>7} / {total['functions']:<7} {percent(total['called'], total['functions'])}")
+        print(f"  functions {total['called']:>7} / {total['functions']:<7} "
+              f"{percent(total['called'], total['functions'])}")
         print(f"  branches  {total['branches_taken']:>7} / {total['branches']:<7} "
               f"{percent(total['branches_taken'], total['branches'])}")
         at_least = ">=" if total["at_least"] else "  "
@@ -579,14 +748,13 @@ def report(options):
                     print(f"    not covered: {path}")
 
     if options.json:
-        with open(options.json, "w") as file:
-            json.dump({
-                "status": "not closed" if unclosed else "warnings" if warnings and options.strict else
-                          "incomplete" if incomplete else "ok",
-                "unclosed": unclosed,
-                "incomplete": [{"reason": reason, "text": text} for reason, text in incomplete],
-                "crates": crates, "functions": results, "warnings": warnings}, file, indent=1)
-            file.write("\n")
+        write_report(options.json, {
+            "status": "not closed" if unclosed else "warnings" if warnings and options.strict else
+                      "proof refused" if refused else "incomplete" if incomplete else "ok",
+            "unclosed": unclosed,
+            "incomplete": [{"reason": reason, "text": text} for reason, text in incomplete],
+            "proofs": proofs, "refused_proofs": refused,
+            "crates": crates, "functions": results, "warnings": warnings})
     if warnings:
         print(f"{len(warnings)} warnings", file=sys.stderr)
     if unclosed:
@@ -595,6 +763,9 @@ def report(options):
         return FAILED
     if warnings and options.strict:
         return FAILED
+    if refused:
+        print(f"error: {len(refused)} files don't show that the MIR of a dump is proved", file=sys.stderr)
+        return UNPROVED
     if incomplete:
         reasons = ", ".join(sorted({reason for reason, _ in incomplete}))
         print(f"error: the numbers are incomplete: {reasons}", file=sys.stderr)

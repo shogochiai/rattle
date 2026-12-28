@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What `--proof-output` says of a crate's proofs. The theorem step knows which MIR it proved, and the crate is proved
+//! only once the typing step has accepted that theorem. So the first puts the text into the theorem's file, and only
+//! the second writes it where others read it.
+
+use base::ItemId;
+use cli::arguments::Arguments;
+use codegen::Unit;
+use encoding::SharedBytes;
+use mir::PackedFunction;
+use mir_paths::{PathsFile, Proof};
+use prover::Layers;
+use std::collections::BTreeMap;
+
+/// The text for a crate with this MIR, of which the theorem has what it proves.
+#[never_panics]
+pub fn of(krate: &str, whole: &Unit, theorem: &Layers) -> String {
+    let mut proved: BTreeMap<ItemId, &PackedFunction> = BTreeMap::new();
+    for layer in theorem.0.as_slice() {
+        for function in layer.mir().functions() {
+            proved.insert(function.id(), function.item());
+        }
+    }
+    for function in theorem.1.mir().functions() {
+        proved.insert(function.id(), function.item());
+    }
+
+    let mut proof = Proof::new();
+    for function in whole.functions() {
+        let id = function.id();
+        proof.add(id, function.item(), proved.get(&id).copied());
+    }
+    proof.finish(krate)
+}
+
+#[never_panics]
+pub fn text_of(told: &SharedBytes) -> Result<String, String> {
+    String::from_utf8(told.as_slice().to_vec()).map_err(
+        |_| String::from("error: internal: the theorem's file says in no text what it proves"),
+    )
+}
+
+/// Writes it, if the step is asked for it.
+#[never_panics]
+#[unconfined]
+pub fn write(arguments: &Arguments<'_>, told: &SharedBytes) -> Result<(), String> {
+    match arguments.proof_output {
+        Some(path) => mir_paths::write_file(path, PathsFile::Proof, &text_of(told)?),
+        None => Ok(()),
+    }
+}

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What was proved of a crate, with the hash of the MIR that it was proved of. FORMAT.md gives the format.
+
+use crate::file::PathsFile;
+use crate::hash::{MirHash, push_hash};
+use crate::json::{push_count, push_string};
+use crate::origin::push_schema_version;
+use base::ItemId;
+use mir::PackedFunction;
+
+/// A reader checks this. It changes when a field's meaning does.
+const VERSION: u64 = 1;
+
+/// What a step says of a crate's proofs.
+#[derive(Clone, Copy)]
+pub(crate) enum State {
+    /// The step looked at no proof.
+    NotJudged,
+    /// The step looked for functions to judge, and there was none. That proves nothing.
+    NothingToJudge,
+    /// Each function that it judged is proved.
+    Proved,
+}
+
+/// Adds the block that says what is proved. No field is ever left out, so that none needs a default.
+pub(crate) fn push_proof(out: &mut String, state: State, judged: u64, is_incomplete: bool) {
+    out.push_str(",\"proof\":{\"state\":");
+    out.push_str(match state {
+        State::NotJudged => "\"not_judged\"",
+        State::NothingToJudge => "\"nothing_to_judge\"",
+        State::Proved => "\"proved\"",
+    });
+    out.push_str(",\"judged_count\":");
+    push_count(out, judged);
+    out.push_str(if is_incomplete {
+        ",\"incomplete\":true}"
+    } else {
+        ",\"incomplete\":false}"
+    });
+}
+
+/// What was proved of one crate, which grows by a function at a time.
+#[derive(Drop)]
+pub struct Proof {
+    hashes: Vec<MirHash>,
+    judged: u64,
+    is_incomplete: bool,
+}
+
+impl Proof {
+    pub fn new() -> Self {
+        Proof {
+            hashes: Vec::new(),
+            judged: 0,
+            is_incomplete: false,
+        }
+    }
+
+    /// Adds a function of the crate, in the dump's order, with the MIR that the theorem has for it. One that the
+    /// theorem leaves out, or has other MIR for, isn't judged.
+    pub fn add(&mut self, id: ItemId, function: &PackedFunction, proved: Option<&PackedFunction>) {
+        let hash = MirHash::of(id, function);
+        self.hashes.push(hash);
+        match proved {
+            Some(it) if MirHash::of(id, it) == hash => self.judged = self.judged.saturating_add(1),
+            _ => self.is_incomplete = true,
+        }
+    }
+
+    /// The whole text. It is true only once the crate's typing step has accepted the theorem.
+    pub fn finish(&self, krate: &str) -> String {
+        let mut text = String::from(PathsFile::Proof.head());
+        text.push_str(",\"version\":");
+        push_count(&mut text, VERSION);
+        push_schema_version(&mut text);
+        text.push_str(",\"mir_hash\":");
+        push_hash(&mut text, &MirHash::of_all(&self.hashes));
+        text.push_str(",\"crate\":");
+        push_string(&mut text, krate);
+        let state = if self.judged == 0 {
+            State::NothingToJudge
+        } else {
+            State::Proved
+        };
+        push_proof(&mut text, state, self.judged, self.is_incomplete);
+        text.push_str("}\n");
+        text
+    }
+}

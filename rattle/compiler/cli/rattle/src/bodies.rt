@@ -16,6 +16,7 @@ use codegen::BuildError;
 use limits::CompilationConfig;
 use link_versions::Versions;
 use mir_library::{Bodies, LoadError, Visible};
+use mir_paths::PathsFile;
 use object::Object;
 use pool::Pool;
 
@@ -32,7 +33,7 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         disk::remove_old(path)?;
     }
     if let Some(path) = arguments.instrumented_output {
-        disk::remove_old(path)?;
+        mir_paths::remove_old_file(path, PathsFile::Instrumented)?;
     }
     let (mut session, mut versions) = open_for_linking(arguments, pool)?;
     let outcome = session.bodies_and_interfaces(pool);
@@ -61,7 +62,9 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     std::mem::forget((session, bodies));
     outcome?;
     match (arguments.instrumented_output, list) {
-        (Some(path), Some(list)) => disk::write(path, list.finish().as_bytes()),
+        (Some(path), Some(list)) => {
+            mir_paths::write_file(path, PathsFile::Instrumented, &list.finish())
+        }
         _ => Ok(()),
     }
 }

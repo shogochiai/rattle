@@ -7,6 +7,7 @@
 #![never_panics]
 
 mod forked;
+mod output;
 mod roots;
 mod skipped;
 mod text;
@@ -19,13 +20,13 @@ use crate::threads::{Entry, Threads};
 use crate::told::Told;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::env;
 use std::hash::FoldState;
 use std::io::{self, Write};
 use std::marker::Unconditional;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::{env, fs};
 
 /// The variables that name the file to write, and the file that lists the roots.
 const OUTPUT: &str = "RATTLE_PATHS";
@@ -351,12 +352,7 @@ fn asked() -> Result<Option<Record>, String> {
 #[unconfined]
 fn prepared(output: &PathBuf, name: &str) -> Result<Vec<u64>, String> {
     // A run that stops before `main` returns writes no record, and an older one isn't its own.
-    // What isn't a plain file, such as a pipe or a link, stays.
-    if fs::symlink_metadata(output).is_ok_and(|it| it.is_file())
-        && let Err(error) = fs::remove_file(output)
-    {
-        return Err(format!("can't remove the old {name}: {error}"));
-    }
+    output::remove_old(output, name)?;
     match value_of(ROOTS)? {
         Some(path) => roots::read(&path),
         None => Ok(Vec::new()),
@@ -486,9 +482,8 @@ fn write(record: &Record) {
         skipped: skipped::all(),
     };
     let text = text::of(&missing, &roots);
-    if let Err(error) = fs::write(&record.output, text.as_bytes()) {
-        let name = record.name.as_str();
-        complain(&format!("no paths are recorded: can't write {name}: {error}"));
+    if let Err(why) = output::write(&record.output, record.name.as_str(), &text) {
+        complain(&format!("no paths are recorded: {why}"));
     }
     // Until here it keeps others from the record.
     record.forked.remove();

@@ -83,6 +83,21 @@ END
 done
 grep -q '"cut":\[$' panic_unwrap.wasm.json
 
+# Another tool's file stays as it is, and an old record is replaced.
+printf '{"tool":"another"}' > theirs.json
+gcd=(gcd.lines core.mir gcd.mir wasm_runtime.mir)
+! "$tool" paths gcd theirs.json "${gcd[@]}" 2> said || fail "another tool's file should be an error"
+grep -q "would overwrite another tool's file" said || fail "$(cat said)"
+[ "$(cat theirs.json)" = '{"tool":"another"}' ] || fail "another tool's file has changed"
+sed 's/"calls":/"calls":1/' gcd.wasm.json > theirs.json
+"$tool" paths gcd theirs.json "${gcd[@]}"
+cmp gcd.wasm.json theirs.json
+[ ! -e theirs.json.partial ] || fail "a part of a record is left"
+ln -s /proc/self/fd/1 stdout
+! "$tool" paths gcd stdout "${gcd[@]}" 2> said > printed || fail "a link to a file should be an error"
+grep -q "is a link to a file" said && [ -L stdout ] || fail "$(cat said)"
+"$tool" paths gcd stdout "${gcd[@]}" | cmp - gcd.wasm.json
+
 # What the lines of a run lack, with how many messages have no whole end.
 cut_short() {
     lacking 1 "$tool" paths gcd cut.json cut.lines core.mir gcd.mir wasm_runtime.mir

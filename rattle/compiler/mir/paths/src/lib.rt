@@ -9,6 +9,7 @@
 
 mod calls;
 mod chart;
+mod file;
 mod graph;
 mod hash;
 mod incomplete;
@@ -17,17 +18,20 @@ mod json;
 mod never;
 mod origin;
 mod plan;
+mod proof;
 mod run;
 mod taken;
 mod written;
 
 pub use crate::calls::{RECORDER, with_calls};
 pub use crate::chart::{Chart, Mark};
+pub use crate::file::{PathsFile, remove_old_file, write_file};
 pub use crate::hash::MirHash;
 pub use crate::incomplete::{Incomplete, LeftThread};
 pub use crate::instrumented::Instrumented;
 pub use crate::origin::Origin;
 pub use crate::plan::{Plan, Route};
+pub use crate::proof::Proof;
 pub use crate::run::{End, Start};
 pub use crate::taken::{Taken, Trail};
 pub use crate::written::{Source, Whence, Written};
@@ -37,6 +41,7 @@ use crate::json::{
     push_choices, push_count, push_end, push_id, push_index, push_indices, push_start, push_string,
 };
 use crate::origin::{push_origin, push_schema_version};
+use crate::proof::{State, push_proof};
 use crate::run::{Decision, Ends, Found, Run};
 use crate::written::{fits, push_written};
 use base::ItemId;
@@ -80,13 +85,16 @@ pub struct Dump {
 
 impl Dump {
     pub fn new(krate: &str, limit: u64, origin: Origin<'_>) -> Self {
-        let mut head = String::from("{\"version\":");
+        let mut head = String::from(PathsFile::Dump.head());
+        head.push_str(",\"version\":");
         push_count(&mut head, VERSION);
         push_schema_version(&mut head);
         push_origin(&mut head, origin);
         head.push_str(",\"mir_hash\":");
         let mut text = String::from(",\"crate\":");
         push_string(&mut text, krate);
+        // The step that writes this proves nothing.
+        push_proof(&mut text, State::NotJudged, 0, true);
         text.push_str(",\"limit\":");
         push_count(&mut text, limit);
         text.push_str(",\"functions\":[");

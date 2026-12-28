@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The record's file. It is made as `mir_paths::write_file` makes the compiler's: another tool's file is never written
+//! over, and the record gets its name only once it is whole.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
+
+/// What each record begins with, and no other tool's file does. `mir_paths` has the same.
+pub(crate) const HEAD: &str = "{\"schema\":\"rattle-paths/record\"";
+
+/// Removes the record of an earlier run, and what a run that was stopped left of its own. What isn't a plain file, such
+/// as a pipe or a link, stays. It fails, and removes nothing, if there is another tool's file.
+#[unconfined]
+pub(crate) fn remove_old(output: &PathBuf, name: &str) -> Result<(), String> {
+    check_old(output, name)?;
+    let partial = partial_of(&end_of(output));
+    // Another's file of that name stays, and then the record can't be written.
+    if is_plain(&partial)
+        && HEAD.as_bytes().starts_with(beginning(&partial, name)?.as_slice())
+        && let Err(error) = fs::remove_file(&partial)
+    {
+        return Err(format!("can't remove the old {name}.partial: {error}"));
+    }
+    if fs::symlink_metadata(output).is_ok_and(|it| it.is_file())
+        && let Err(error) = fs::remove_file(output)
+    {
+        return Err(format!("can't remove the old {name}: {error}"));
+    }
+    Ok(())
+}
+
+/// Writes the record. The other processes that may have this name are kept out by the lock.
+#[unconfined]
+pub(crate) fn write(output: &PathBuf, name: &str, text: &str) -> Result<(), String> {
+    // The program may have written there since it began.
+    check_old(output, name)?;
+    let end = end_of(output);
+    let is_new = fs::symlink_metadata(&end).is_err_and(|error| error.kind() == ErrorKind::NotFound);
+    let written = if is_plain(&end) || is_new {
+        write_whole(&end, text.as_bytes())
+    } else {
+        // A pipe, a device, or a link to nothing: there is nothing to write over.
+        fs::write(output, text.as_bytes())
+    };
+    written.map_err(|error| format!("can't write {name}: {error}"))
+}
+
+#[unconfined]
+fn write_whole(output: &PathBuf, text: &[u8]) -> io::Result<()> {
+    let partial = partial_of(output);
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&partial)?;
+    let written = file.write_all(text);
+    drop(file);
+    let outcome = written.and_then(|()| fs::rename(&partial, output));
+    if outcome.is_err() {
+        let _unused = fs::remove_file(&partial);
+    }
+    outcome
+}
+
+/// Fails if there is a file that has something in it and isn't a record.
+#[unconfined]
+fn check_old(output: &PathBuf, name: &str) -> Result<(), String> {
+    if !is_plain(output) {
+        return Ok(());
+    }
+    let begin = beginning(output, name)?;
+    if begin.is_empty() || begin.as_slice() == HEAD.as_bytes() {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} doesn't begin with `{HEAD}`, so writing it would overwrite another tool's file; remove it first"
+    ))
+}
+
+/// As many bytes of a file as a record's head has, or all if it has fewer.
+#[unconfined]
+fn beginning(path: &PathBuf, name: &str) -> Result<Vec<u8>, String> {
+    read_beginning(path).map_err(|error| format!("can't read the old {name}: {error}"))
+}
+
+#[unconfined]
+fn read_beginning(path: &PathBuf) -> io::Result<Vec<u8>> {
+    let mut begin = Vec::new();
+    File::open(path)?.take(HEAD.len() as u64).read_to_end(&mut begin)?;
+    Ok(begin)
+}
+
+#[unconfined]
+fn is_plain(path: &PathBuf) -> bool {
+    fs::metadata(path).is_ok_and(|it| it.is_file())
+}
+
+/// Where a link to a plain file leads. The link stays, so the record goes there.
+#[unconfined]
+fn end_of(output: &PathBuf) -> PathBuf {
+    match fs::canonicalize(output) {
+        Ok(end) if is_plain(&end) => end,
+        _ => output.clone(),
+    }
+}
+
+/// The record's name while it is being written.
+fn partial_of(output: &PathBuf) -> PathBuf {
+    let mut name = output.clone().into_os_string();
+    name.push(".partial");
+    PathBuf::from(name)
+}

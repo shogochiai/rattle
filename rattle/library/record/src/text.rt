@@ -2,6 +2,7 @@
 
 //! The record as JSON, and the numbers in the files that go with it.
 
+use crate::output::HEAD;
 use crate::{ABORT, DIVERGES, ENTRY, LABEL, MirHash, NO_ROOT, REPEAT, RETURN, Way};
 use std::collections::HashMap;
 
@@ -30,7 +31,7 @@ pub(crate) fn of(missing: &Incomplete, roots: &str) -> String {
     // The recorder has room for every path. It can't know which functions have no calls of it, and neither the hash of
     // a whole crate, since each call has only that of its own function.
     let mut text = format!(
-        "{{\"version\":{VERSION},\"schema_version\":{SCHEMA_VERSION},\"mir_hash\":null,\n\"incomplete\":{{\"capacity\":0,\"uninstrumented\":null,\"threads\":["
+        "{HEAD},\"version\":{VERSION},\"schema_version\":{SCHEMA_VERSION},\"mir_hash\":null,\n\"incomplete\":{{\"capacity\":0,\"uninstrumented\":null,\"threads\":["
     );
     for (place, (function, open)) in missing.threads.iter().enumerate() {
         text.push_str(if place == 0 { "{\"id\":" } else { ",{\"id\":" });
