@@ -46,8 +46,18 @@ NATIVE = {
         "id": "1" * 16, "mir_hash": HASH, "calls": 2, "taken": RECORD["functions"][0]["taken"]}]}]}
 # What `rattle typing --proof-output` writes.
 PROOF = {
-    "schema": "rattle-paths/proof", "version": 1, "schema_version": 1, "mir_hash": HASH, "crate": "app",
-    "proof": {"state": "proved", "judged_count": 1, "incomplete": False}}
+    "schema": "rattle-paths/proof", "version": 2, "schema_version": 1, "mir_hash": HASH, "crate": "app",
+    "proof": {"state": "proved", "judged_count": 1, "incomplete": False}, "proved_items": ["1" * 16],
+    "excluded_unused_private_consts": {"count": 0, "items": []}}
+# The same crate with a private constant that nothing uses. Both it and `main` have a path to an `Unreachable`.
+NOWHERE = {"start": ["entry"], "choices": [[0, 1]], "end": ["unreachable"]}
+UNUSED = "2" * 16
+WITH_UNUSED = dict(DUMP, functions=[
+    dict(DUMP["functions"][0], name=name, id=id, ends={"return": 1, "unreachable": 1}, listed=[START, NOWHERE])
+    for name, id in (("app::main", "1" * 16), ("app::UNUSED", UNUSED))])
+RUN_OF_START = dict(RECORD, functions=[
+    dict(RECORD["functions"][0], calls=1, arms=[[1, 0]], taken=[dict(START, count=1)])])
+WITHOUT_UNUSED = dict(PROOF, excluded_unused_private_consts={"count": 1, "items": [UNUSED]})
 
 
 def without(value, key):
@@ -235,13 +245,113 @@ class Made(Case):
         for value in (None, [], "proved", True):
             self.refused(dict(PROOF, proof=value), "for its proof")
 
+    def test_an_unused_constant_that_is_left_out_is_taken(self):
+        out, _, found = self.proof(0, WITHOUT_UNUSED, "--strict", dump=WITH_UNUSED, record=RUN_OF_START)
+        self.assertEqual(found["proofs"][0]["excluded_unused_private_consts"], [UNUSED])
+        # The path of `main` to an `Unreachable` is proved to be one that no run takes. That of the constant isn't.
+        self.assertEqual(found["accounts"], {
+            "paths": 4, "covered": 1, "proved_unreachable": 1, "contradicted": 0, "unclassified": 2, "lost": 0,
+            "promoted_from_excluded": 0, "unlisted_functions": 0})
+        self.assertRegex(out, "(?m)^accounts: .*promoted_from_excluded 0")
+
+    def test_a_path_is_promoted_only_by_a_proof_that_is_taken(self):
+        for proof in (dict(WITHOUT_UNUSED, mir_hash=OTHER), dict(WITHOUT_UNUSED, proved_items=[])):
+            found = self.proof(5, proof, dump=WITH_UNUSED, record=RUN_OF_START)[2]
+            self.assertEqual((found["accounts"]["proved_unreachable"], found["accounts"]["unclassified"]), (0, 3))
+        self.assertIsNone(self.report(0, WITH_UNUSED, RUN_OF_START)[2]["accounts"])
+        # Nor is one that a run may have taken, since its record doesn't list all.
+        more = dict(RUN_OF_START, functions=[dict(RUN_OF_START["functions"][0], unlisted=1)])
+        found = self.proof(0, WITHOUT_UNUSED, dump=WITH_UNUSED, record=more)[2]
+        self.assertEqual((found["accounts"]["proved_unreachable"], found["accounts"]["unclassified"]), (0, 3))
+
+    def test_accounts_that_do_not_close_fail(self):
+        both = [dict(START, count=1), dict(NOWHERE, count=1)]
+        taken = dict(RECORD, functions=[dict(RECORD["functions"][0], taken=both)])
+        _, err, found = self.proof(1, WITHOUT_UNUSED, dump=WITH_UNUSED, record=taken)
+        self.assertEqual((found["accounts"]["contradicted"], found["accounts"]["proved_unreachable"]), (1, 0))
+        self.assertIn("1 contradicted", err)
+        # In a constant that wasn't judged, it contradicts nothing.
+        taken["functions"][0].update(id=UNUSED, name="app::UNUSED")
+        found = self.proof(0, WITHOUT_UNUSED, dump=WITH_UNUSED, record=taken)[2]
+        self.assertEqual((found["accounts"]["contradicted"], found["accounts"]["covered"]), (0, 2))
+        fewer = dict(DUMP, functions=[dict(DUMP["functions"][0], listed=[START])])
+        self.assertIn("1 lost", self.proof(1, PROOF, dump=fewer, record=RUN_OF_START)[1])
+
+        # One that lists too many doesn't make up for one that lists too few.
+        two = dict(WITH_UNUSED, functions=[
+            dict(WITH_UNUSED["functions"][0], listed=[START]), dict(WITH_UNUSED["functions"][1], paths=1)])
+        self.assertIn("2 lost", self.proof(1, WITHOUT_UNUSED, dump=two, record=RUN_OF_START)[1])
+        # A path that no dump lists contradicts a proof all the same.
+        taken = dict(RECORD, functions=[dict(RECORD["functions"][0], taken=both)])
+        beyond = dict(DUMP, functions=[dict(DUMP["functions"][0], listed=None)])
+        found = self.proof(1, PROOF, dump=beyond, record=taken)[2]
+        self.assertEqual((found["accounts"]["contradicted"], found["accounts"]["unlisted_functions"]), (1, 1))
+
+    def test_a_shared_function_is_judged_by_any_proof_of_it(self):
+        both = [dict(START, count=1), dict(NOWHERE, count=1)]
+        taken = dict(RECORD, functions=[dict(RECORD["functions"][0], taken=both)])
+        app = dict(DUMP, functions=WITH_UNUSED["functions"][:1])
+        app, other = self.write("a.json", app), self.write("b.json", dict(app, crate="other", mir_hash=OTHER))
+        record, proof = self.write("r.json", taken), self.write("p.json", PROOF)
+        for dumps in ((app, other), (other, app)):
+            done = subprocess.run(
+                [sys.executable, os.path.join(HERE, "coverage.py"), "--dump", *dumps, "--record", record,
+                 "--proof", proof],
+                capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertIn("contradicted 1", done.stdout)
+
+    def test_a_proof_whose_items_do_not_add_up_is_refused(self):
+        def refused(why, dump=WITH_UNUSED, **changes):
+            out = self.proof(5, dict(WITHOUT_UNUSED, **changes), dump=dump, record=RUN_OF_START)[0]
+            self.assertRegex(out, "(?m)^not proved: .*" + why)
+
+        def left_out(count, *items):
+            return {"count": count, "items": list(items)}
+
+        main = "1" * 16
+        # An item in both.
+        refused("is in both", excluded_unused_private_consts=left_out(2, UNUSED, main))
+        refused("is in both", excluded_unused_private_consts=left_out(1, main))
+        # Counts of others.
+        refused("it counts 0", excluded_unused_private_consts=left_out(0, UNUSED))
+        refused("it counts 2", excluded_unused_private_consts=left_out(2, UNUSED))
+        refused("it counts true", excluded_unused_private_consts=left_out(True, UNUSED))
+        refused("its judged_count is 1, and it has 0", proved_items=[])
+        refused("its judged_count is 1, and it has 2", proved_items=[main, UNUSED])
+        # An item twice, or one that is none.
+        refused("twice", excluded_unused_private_consts=left_out(2, UNUSED, UNUSED))
+        refused("twice", proved_items=[main, main])
+        for items in (None, {}, main, [1], ["app::main"], [[main]]):
+            refused("no list of ids", proved_items=items)
+        for value in (None, [], [UNUSED], 1):
+            refused("for its excluded_unused_private_consts", excluded_unused_private_consts=value)
+        refused("has no count", excluded_unused_private_consts={"items": [UNUSED]})
+        refused("has no items", excluded_unused_private_consts={"count": 1})
+        # Items that aren't the dump's.
+        refused("in only one", excluded_unused_private_consts=left_out(0))
+        refused("in only one", dump=DUMP)
+        refused("in only one", proved_items=["3" * 16])
+
+    def test_only_unused_constants_are_no_proof(self):
+        none = {"state": "nothing_to_judge", "judged_count": 0, "incomplete": False}
+        self.refused(dict(WITHOUT_UNUSED, proof=none, proved_items=[]), "nothing_to_judge")
+        self.refused(dict(WITHOUT_UNUSED, proof=dict(none, state="proved"), proved_items=[]), "nothing is judged")
+
+    def test_a_proof_of_the_version_before_is_refused(self):
+        old = dict(without(without(PROOF, "proved_items"), "excluded_unused_private_consts"), version=1)
+        self.refused(old, "no proved_items")
+        self.refused(dict(old, proved_items=PROOF["proved_items"]), "no excluded_unused_private_consts")
+
     def test_what_is_no_proof_of_ours_is_refused(self):
         self.refused(dict(PROOF, schema="another-tool/proof"), "another-tool")
         self.refused(dict(PROOF, schema="rattle-paths/dump"), "rattle-paths/dump")
         # A dump says itself that it proves nothing.
         self.refused(DUMP, "rattle-paths/dump")
-        self.refused(dict(DUMP, schema="rattle-paths/proof"), "not_judged")
-        self.refused(dict(PROOF, version=2), "version 2")
+        self.refused(dict(DUMP, schema="rattle-paths/proof"), "no proved_items")
+        self.refused(dict(PROOF, proof=DUMP["proof"]), "not_judged")
+        self.refused(dict(PROOF, version=1), "version 1")
+        self.refused(dict(PROOF, version=3), "version 3")
         self.refused(dict(PROOF, version=True), "version true")
         self.refused(dict(PROOF, schema_version=2), "schema_version 2")
         self.refused(dict(PROOF, crate="other"), "no dump is")

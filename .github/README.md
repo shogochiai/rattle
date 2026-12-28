@@ -68,7 +68,7 @@ They are in this order, and each has its own documentation and tests.
 
 One more commit, on top of these, adds [a head](../rattle/compiler/mir/paths/FORMAT.md#the-head) to the dump and to the three records, and makes `coverage.py` check it. **A compiled program can't know the hash in it, so `coverage.py` always calls its record incomplete.**
 
-And one adds what is proved: `rattle typing --proof-output` says [which MIR a crate's theorem is of](../rattle/compiler/mir/paths/FORMAT.md#what-is-proved), and `coverage.py --proof` takes that only for a dump of exactly this MIR. A proof of older code, of no function or of a part of the crate is refused. All files of paths now name their schema, and [none is written over another tool's file or in parts](../rattle/compiler/mir/paths/FORMAT.md#how-a-file-is-written).
+And one adds what is proved: `rattle typing --proof-output` says [which MIR a crate's theorem is of](../rattle/compiler/mir/paths/FORMAT.md#what-is-proved), and `coverage.py --proof` takes that only for a dump of exactly this MIR. A proof of other function bodies, of no function or of a part of the crate is refused. One is still taken after a change to only the contracts or the declarations, such as a field's type ([why](../rattle/compiler/mir/paths/FORMAT.md#what-is-proved)). Only private constants that nothing uses may be left out, and the file lists them. All files of paths now name their schema, and [none is written over another tool's file or in parts](../rattle/compiler/mir/paths/FORMAT.md#how-a-file-is-written).
 
 Commits 1 to 4 are meant for Open Rattle, and 7 to 9 would be proposed as parts of 2 and 4, without what 7 says of WebAssembly. 5, 6 and 10 build on another project's work, so they would belong there. Open Rattle has a WebAssembly backend of its own, which doesn't count paths yet.
 
@@ -92,7 +92,7 @@ Writing tests for paths that nothing had taken also turned up [a small bug in Ra
 - The compiler that is built with itself is the same, byte for byte, as the one that built it.
 - The proofs of the library crates that commits 1 to 4 and 7 to 9 add or change go through, run a step at a time. So do those of `mir_to_wasm_proved`, which say only that the WebAssembly tool's own code has no undefined behaviour, and nothing of the modules that it writes. No contract was weakened, and no `axioms` or `unproved` was added. The binary crate `compiler/cli/rattle` is not proved with these changes, since it needs more memory than was at hand.
 - After the head was added, all of the tests above ran again, those of `coverage.py` and of the WebAssembly tool, too. So did the proofs of the crates that it changes, `mir_paths`, `path_record`, `expansion`, `driver`, `cli`, `interpreter` and `mir_to_wasm`, and the build of the compiler with itself.
-- After what is proved was added, those tests ran again, and `proof_output.sh` with them. So did the proofs of `mir_paths`, `path_record`, `cli`, `interpreter` and `mir_to_wasm`, and the build of the compiler with itself. `coverage.py --proof` was also given the files that the compiler wrote for a small program: it took the proof of the same code, and refused it once the code had changed.
+- After what is proved was added, those tests ran again, and `proof_output.sh` with them. So did the proofs of `mir_paths`, `path_record`, `cli`, `interpreter` and `mir_to_wasm`, and the build of the compiler with itself. `coverage.py --proof` was also given the files that the compiler wrote for a small program: it took the proof of the same code, and refused it once the code had changed. With the constants that a proof may leave out, all of these tests ran again, and `proof_output.sh` with `COVERAGE`. So did the proofs of `mir_paths`, `prover`, `cli`, `interpreter` and `mir_to_wasm`, and the build of the compiler with itself.
 - With none of the options, the compiler writes what Open Rattle's writes. For `core` and a small program, every file of every step was compared: the executables are the same, and the other files differ only in the hash of the compiler's own source.
 - **What is measured is a run of a program's `main`.** No build rule records the paths of `#[test]` functions yet, while `cargo rattle coverage --test` has their lines. To measure one, run it from a small program of its own ([what is missing](../rattle/compiler/mir/paths/README.md#what-is-missing)).
 
@@ -127,7 +127,7 @@ rattle/tests/unproved/system_calls.sh      $(mktemp -d)
 rattle/library/record/tests/recorded.sh    $(mktemp -d)
 ```
 
-`RATTLE=... python3 .github/test_coverage.py` tests `coverage.py`. `rattle/tests/prover/proof_output.sh` makes proofs, so it needs the logic's libraries as the other tests there do. The test of the WebAssembly counts, `rattle/tools/wasm/tests/paths.sh`, also needs `mir_to_wasm` and the Python package `wasmtime`.
+`RATTLE=... python3 .github/test_coverage.py` tests `coverage.py`. `rattle/tests/prover/proof_output.sh` makes proofs, and with `COVERAGE=.../coverage.py` also gives them to that script, so it needs the logic's libraries as the other tests there do. The test of the WebAssembly counts, `rattle/tools/wasm/tests/paths.sh`, also needs `mir_to_wasm` and the Python package `wasmtime`.
 
 ## Contributing and contact
 

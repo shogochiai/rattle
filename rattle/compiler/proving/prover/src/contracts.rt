@@ -353,6 +353,19 @@ impl Contracts {
         self.in_specs.as_slice()
     }
 
+    /// Whether `specs/` names a constant or a static that is called this, in any module.
+    #[never_panics]
+    pub fn names_in_specs(&self, name: &str) -> bool {
+        for it in self.in_specs() {
+            for part in it.as_str().split('-') {
+                if part == name {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     #[never_panics]
     pub(crate) fn returned(&self) -> &[Item] {
         self.returned.as_slice()
