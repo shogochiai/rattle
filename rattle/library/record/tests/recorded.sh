@@ -160,7 +160,7 @@ diff <(total plain.paths) <(total roots.paths)
 
 # unrecorded MESSAGE VARIABLE=VALUE...: such a run says why it has no record, does the same as ever, and leaves none.
 unrecorded() {
-    echo old > old.record
+    cp plain.record old.record
     env "${@:2}" ./roots.link > printed 2> errors || fails "the program failed with ${*:2}"
     grep -qF "no paths are recorded: $1" errors || { cat errors; fails "it should say: $1"; }
     [ ! -e old.record ] || fails "there is a record with ${*:2}"
@@ -172,6 +172,32 @@ unrecorded "can't read none" RATTLE_PATHS=old.record RATTLE_PATHS_ROOTS=none
 rm -f old.record
 env RATTLE_PATHS=none/record ./roots.link 2> errors > /dev/null
 grep -qF "no paths are recorded: can't write none/record" errors || { cat errors; fails "it should say that it can't write"; }
+
+# Another tool's file stays as it is, also behind a link, and the program does the same as ever.
+for text in '{"tool":"another"}' '[]' words '{"schema":"rattle-paths/dump"}'; do
+    printf '%s' "$text" > theirs
+    for name in theirs link.record; do
+        ln -sf theirs link.record
+        stat -c '%i %s %y' theirs > before
+        env RATTLE_PATHS=$name ./roots.link > printed 2> errors || fails "the program failed beside another's file"
+        grep -qF "would overwrite another tool's file" errors || { cat errors; fails "it should keep another's file"; }
+        [ "$(cat theirs)" = "$text" ] && stat -c '%i %s %y' theirs | cmp - before || fails "another's file has changed"
+        [ -s printed ] && [ ! -e theirs.partial ] && [ ! -e theirs.forked ] || fails "the program left something"
+    done
+done
+
+# A run that is killed as it writes can leave a part under another name, which the next one removes. A link stays.
+cp plain.record theirs
+head -c 100 plain.record > theirs.partial
+env RATTLE_PATHS=theirs ./roots.link > /dev/null
+head -c 10 plain.record > theirs.partial
+env RATTLE_PATHS=theirs ./roots.link > /dev/null
+cmp theirs plain.record
+[ ! -e theirs.partial ] || fails "a part of a record is left"
+head -c 100 plain.record > theirs.partial
+env RATTLE_PATHS=link.record ./roots.link > /dev/null
+cmp theirs plain.record
+[ -L link.record ] && [ ! -e theirs.partial ] || fails "a link to a record should stay one"
 
 # Two bodies with one id are no one function, so its hash is none, whether or not they take the same path.
 step bodies twice "${options[@]}" "$here/twice.rt"

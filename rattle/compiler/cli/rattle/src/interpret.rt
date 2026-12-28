@@ -10,7 +10,7 @@ use cli::{disk, messages, steps};
 use codegen::Unit;
 use interpreter::{Options, Program};
 use mir_library::Foreign;
-use mir_paths::MirHash;
+use mir_paths::{MirHash, PathsFile};
 use std::io::Write;
 
 #[never_panics]
@@ -78,7 +78,7 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
     // of the run with it.
     if let (Some(path), Some(mut taken)) = (arguments.record_output, taken) {
         taken.mir_hash = hash_of_crate(&units, main);
-        disk::write(path, taken.finish(arguments.crate_name).as_bytes())?;
+        mir_paths::write_file(path, PathsFile::Record, &taken.finish(arguments.crate_name))?;
     }
     if run.outcome().is_finished() {
         return Ok(());

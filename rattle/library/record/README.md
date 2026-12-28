@@ -37,7 +37,7 @@ No Bazel rule has an option for it yet.
 | `RATTLE_PATHS` | The file to write. Without it, or if it is empty, there is no record. |
 | `RATTLE_PATHS_ROOTS` | A file that lists the roots: the `id` of a function on each line, as the dump has it. It can be left out. |
 
-A plain file of the first name is removed when the program starts, so its record is always that of the last run. A link or a pipe stays as it is. While another process still writes a record of that name, the program has no record of its own and removes neither file. It only leaves a mark in the second one, so the other's `forks` counts it. The program also has to be able to make `$RATTLE_PATHS.forked` beside it, so the name can't be `/dev/stdout`. If one can't be written or the other can't be read, the program says so on standard error, and runs without a record.
+An older record of the first name is removed when the program starts, so the record is always that of the last run. If there is a file that isn't a record, it stays, and the program has none. A link or a pipe stays as it is. The record is written as `$RATTLE_PATHS.partial`, or beside the file that a link leads to, and gets its name once it is whole. So the folder has to be writable. While another process still writes a record of that name, the program has no record of its own and removes neither file. It only leaves a mark in the second one, so the other's `forks` counts it. The program also has to be able to make `$RATTLE_PATHS.forked` beside it, so the name can't be `/dev/stdout`. If one can't be written or the other can't be read, the program says so on standard error, and runs without a record.
 
 **A root** is a function whose paths are to be kept apart, with those of all that it calls. Each path belongs to the innermost root that is open on its thread, where a root's own paths belong to itself, or to none. So with a program's test functions as roots, one run says what each test takes, and that is what the test takes when it runs alone.
 
@@ -48,6 +48,7 @@ It is one JSON object, with each function on a line of its own. All of it is in 
 | Field | Meaning |
 |---|---|
 | `version` | 2, which says that the file has this form. [The interpreter's](../../compiler/mir/paths/FORMAT.md#what-a-run-took) has a form of its own, which is version 1. |
+| `schema` | `"rattle-paths/record"`, as in [every record](../../compiler/mir/paths/FORMAT.md#the-head). It comes first. |
 | `schema_version` | 1, the version of [the head](../../compiler/mir/paths/FORMAT.md#the-head) that the dump has too |
 | `mir_hash` | Always `null`. A dump has the hash of its whole crate there. The program knows only that of each function that ran. |
 | `incomplete` | What the record is missing, [see below](#what-is-missing) |

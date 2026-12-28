@@ -42,7 +42,7 @@ Some things it can't see:
 
 ## What a record lacks
 
-The record says it in `incomplete`, as [every record does](../../compiler/mir/paths/FORMAT.md#what-a-record-lacks). **If it lacks something, `paths` and `paths-canister` still write it, say why, and end with status 1.**
+The record says it in `incomplete`, as [every record does](../../compiler/mir/paths/FORMAT.md#what-a-record-lacks). **If it lacks something, `paths` and `paths-canister` still write it, say why, and end with status 1.** They write it as [the compiler writes its files](../../compiler/mir/paths/FORMAT.md#how-a-file-is-written), so never over a file that isn't a record. But a link to a file is an error.
 
 | Key | Here |
 |---|---|

@@ -6,6 +6,7 @@
 ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 
 mod beside;
+mod told;
 
 use crate::axioms;
 use crate::ids::{Ids, StoredIds};
@@ -24,6 +25,7 @@ use encoding::{Encode, SharedBytes};
 use known_logic::{Files, KnownLogic, Lacks};
 use limits::{CompilationConfig, DEFAULT_STACK_BYTES, DEFAULT_TABLE_SPACE_BYTES};
 use link_versions::Versions;
+use mir_paths::PathsFile;
 use pool::Pool;
 use prover::{
     Computed, Contracts, Interfaces, Layers, Layouts, Logic, Prover, Selection, Theorem, all_layers,
@@ -390,6 +392,11 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         Err(_) => String::new(),
     };
 
+    let told = match &proved {
+        Ok((Some((theorem, _)), _)) => told::of(arguments.crate_name, &mir, theorem),
+        _ => String::new(),
+    };
+
     // The process is about to exit, so freeing these would only waste time.
     std::mem::forget(sources);
     std::mem::forget((bodies, mir, batches, session));
@@ -402,6 +409,7 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
             inputs,
             Ids::new(),
             theorem,
+            told,
             &interface,
         ),
         None => Ok(()),
@@ -415,13 +423,18 @@ fn write_theorem(
     inputs: Inputs,
     ids: Ids,
     theorem: Layers,
+    told: String,
     interface: &Interface,
 ) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
     let (records, rest) = Interface::split_records(interface.as_bytes());
     let ids = ids.with_own()?.into_stored();
-    let head = ((ids, theorem), SharedBytes::from_vec(records.to_vec()));
+    let texts = (
+        SharedBytes::from_vec(records.to_vec()),
+        SharedBytes::from_vec(told.into_bytes()),
+    );
+    let head = ((ids, theorem), texts);
     write_before(known, path, inputs, head, rest)
 }
 
@@ -431,11 +444,11 @@ fn read_theorem(
     arguments: &Arguments<'_>,
     known: &KnownLogic,
     path: &str,
-) -> Result<(Inputs, StoredIds, Layers, StoredInterface), String> {
+) -> Result<(Inputs, StoredIds, Layers, StoredInterface, SharedBytes), String> {
     let (inputs, head, mut interface) = read_before(arguments, known, path)?;
-    let ((ids, theorem), records): ((StoredIds, Layers), SharedBytes) = head;
+    let ((ids, theorem), (records, told)): ((StoredIds, Layers), (SharedBytes, SharedBytes)) = head;
     interface.records = records.as_slice().to_vec();
-    Ok((inputs, ids, theorem, interface))
+    Ok((inputs, ids, theorem, interface, told))
 }
 
 /// A static's body may declare a closure's type, and an inherited method's says how it would call the default.
@@ -473,6 +486,9 @@ fn add_computed_scalars(ids: &mut Vec<base::ItemId>, items: &types::Items) {
 pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
+    if let Some(output) = arguments.proof_output {
+        mir_paths::remove_old_file(output, PathsFile::Proof)?;
+    }
     let (prover, known) = start(arguments)?;
     let [path] = arguments.inputs.as_slice() else {
         return Err(String::from("error: the typing step takes one theorem"));
@@ -492,7 +508,7 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
         contracts.push(whole);
     }
 
-    let (inputs, made, untyped, proved) = read_theorem(arguments, &known, path)?;
+    let (inputs, made, untyped, proved, told) = read_theorem(arguments, &known, path)?;
     let theorem = prover
         .check_typing(
             untyped,
@@ -507,12 +523,15 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
     // A verdict reads the untyped theorem, and type checks its own slice.
     if arguments.is_sliced {
         Ids::new().with_own()?;
-        return disk::write(arguments.output, b"passed\n");
+        disk::write(arguments.output, b"passed\n")?;
+        return told::write(arguments, &told);
     }
     let proved = read_stored(proved)?;
     let mut ids = Ids::new();
     ids.add_all(made.into_vec())?;
-    write_theorem(&known, arguments.output, inputs, ids, theorem, &proved)
+    let text = told::text_of(&told)?;
+    write_theorem(&known, arguments.output, inputs, ids, theorem, text, &proved)?;
+    told::write(arguments, &told)
 }
 
 /// antt compares the MIR in the theorems' files with what they prove.
@@ -571,7 +590,7 @@ fn read_theorems(
         &arguments.inputs,
         |path| read_theorem(arguments, known, path),
     ) {
-        let (inputs, made, layers, interface) = file?;
+        let (inputs, made, layers, interface, _) = file?;
         ids.add_all(made.into_vec())?;
         made_from.push(inputs);
         crates.push(layers);

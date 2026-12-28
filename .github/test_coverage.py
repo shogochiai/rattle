@@ -24,24 +24,30 @@ START = {"start": ["entry"], "choices": [[0, 0]], "end": ["return"]}
 OTHERWISE = {"start": ["entry"], "choices": [[0, 1]], "end": ["return"]}
 
 DUMP = {
-    "version": 1, "schema_version": 1, "rattle_rev": "0123456789abcdef", "requested_target": "x86_64-linux",
+    "schema": "rattle-paths/dump", "version": 1, "schema_version": 1, "rattle_rev": "0123456789abcdef",
+    "requested_target": "x86_64-linux",
     "effective_cfg": {"target_arch": "x86_64", "target_os": "linux"}, "mir_hash": HASH, "crate": "app",
+    "proof": {"state": "not_judged", "judged_count": 0, "incomplete": True},
     "functions": [{
         "name": "app::main", "id": "1" * 16, "mir_hash": HASH, "entry": "start",
         "decisions": [{"kind": "cond", "arms": 2}], "branches": 2, "paths": 2, "ends": {"return": 2},
         "listed": [START, OTHERWISE]}]}
 RECORD = {
-    "version": 1, "schema_version": 1, "mir_hash": HASH, "crate": "app",
+    "schema": "rattle-paths/record", "version": 1, "schema_version": 1, "mir_hash": HASH, "crate": "app",
     "incomplete": {"capacity": 0, "uninstrumented": [], "threads": [], "forks": 0, "skipped": []},
     "functions": [{
         "name": "app::main", "id": "1" * 16, "mir_hash": HASH, "calls": 2, "arms": [[1, 1]],
         "taken": [dict(START, count=1), dict(OTHERWISE, count=1)], "cut": [], "unlisted": 0}]}
 # What `library/record` writes for the same run.
 NATIVE = {
-    "version": 2, "schema_version": 1, "mir_hash": None,
+    "schema": "rattle-paths/record", "version": 2, "schema_version": 1, "mir_hash": None,
     "incomplete": dict(RECORD["incomplete"], missing_mir_hash=True),
     "roots": [{"root": None, "functions": [{
         "id": "1" * 16, "mir_hash": HASH, "calls": 2, "taken": RECORD["functions"][0]["taken"]}]}]}
+# What `rattle typing --proof-output` writes.
+PROOF = {
+    "schema": "rattle-paths/proof", "version": 1, "schema_version": 1, "mir_hash": HASH, "crate": "app",
+    "proof": {"state": "proved", "judged_count": 1, "incomplete": False}}
 
 
 def without(value, key):
@@ -130,9 +136,12 @@ class Made(Case):
         self.assertEqual(self.report(0, DUMP, record)[2]["status"], "ok")
 
     def test_other_versions_are_drift(self):
-        dump_keys = ("schema_version", "mir_hash", "rattle_rev", "requested_target", "effective_cfg")
+        dump_keys = ("schema", "proof", "schema_version", "mir_hash", "rattle_rev", "requested_target", "effective_cfg")
         cases = [(without(DUMP, key), RECORD) for key in dump_keys]
-        cases += [(DUMP, without(RECORD, key)) for key in ("schema_version", "mir_hash")]
+        cases += [(DUMP, without(RECORD, key)) for key in ("schema", "schema_version", "mir_hash")]
+        # Another tool's files, or ours in each other's places.
+        cases += [(dict(DUMP, schema="another-tool/1"), RECORD), (dict(DUMP, schema="rattle-paths/proof"), RECORD)]
+        cases += [(DUMP, dict(RECORD, schema="rattle-paths/dump")), (PROOF, RECORD), (DUMP, [])]
         cases += [(dict(DUMP, schema_version=2), RECORD), (DUMP, dict(RECORD, schema_version=2))]
         cases += [(dict(DUMP, version=2), RECORD), (DUMP, dict(RECORD, version=3)), (dict(DUMP, mir_hash=None), RECORD)]
         # Only the functions lack it.
@@ -175,6 +184,156 @@ class Made(Case):
         native["roots"][0]["functions"][0]["mir_hash"] = OTHER
         _, _, found = self.report(1, DUMP, native)
         self.assertEqual((found["status"], len(found["incomplete"])), ("not closed", 1))
+
+    def proof(self, status, proof, *options, dump=DUMP, record=RECORD):
+        """The report with a file of proofs, which is given as a value or as its text."""
+        path = self.path("proof.json")
+        with open(path, "w") as file:
+            file.write(proof if isinstance(proof, str) else json.dumps(proof))
+        return self.report(status, dump, record, "--proof", path, *options)
+
+    def refused(self, proof, why):
+        out, err, found = self.proof(5, proof)
+        self.assertRegex(out, "(?m)^not proved: .*" + why)
+        self.assertNotRegex(out, "(?m)^proved: ")
+        self.assertIn("error: 1 files don't show that the MIR of a dump is proved", err)
+        self.assertEqual((found["status"], found["proofs"], len(found["refused_proofs"])), ("proof refused", [], 1))
+
+    def test_a_proof_of_the_dumps_mir_is_taken(self):
+        out, err, found = self.proof(0, PROOF, "--strict")
+        self.assertRegex(out, "(?m)^proved: app: 1 functions")
+        self.assertEqual((err, found["status"], found["refused_proofs"]), ("", "ok", []))
+        self.assertEqual([(each["crate"], each["mir_hash"], each["judged_count"]) for each in found["proofs"]],
+                         [("app", HASH, 1)])
+        # It changes no number.
+        self.assertEqual(found["crates"], self.report(0, DUMP, RECORD)[2]["crates"])
+
+    def test_a_proof_of_other_mir_is_refused(self):
+        for at in (0, 31, 63):
+            stale = HASH[:at] + "b" + HASH[at + 1:]
+            self.refused(dict(PROOF, mir_hash=stale), "of other code")
+
+    def test_a_proof_of_nothing_is_refused(self):
+        def proof(**changes):
+            return dict(PROOF, proof=dict(PROOF["proof"], **changes))
+
+        self.refused(proof(judged_count=0), "nothing is judged")
+        self.refused(proof(state="nothing_to_judge"), "nothing_to_judge")
+        self.refused(proof(state="nothing_to_judge", judged_count=0), "nothing_to_judge")
+        for state in ("not_judged", "Proved", "ok", "", True, None):
+            self.refused(proof(state=state), "its state is")
+        for judged in (-1, True, 1.0, "1", None):
+            self.refused(proof(judged_count=judged), "its judged_count is")
+
+    def test_a_proof_that_lacks_something_is_refused(self):
+        for lacks in (True, None, 0, "false", []):
+            self.refused(dict(PROOF, proof=dict(PROOF["proof"], incomplete=lacks)), "its incomplete is")
+        for key in PROOF:
+            self.refused({name: value for name, value in PROOF.items() if name != key}, f"no {key}")
+        for key in PROOF["proof"]:
+            self.refused(dict(PROOF, proof=without(PROOF["proof"], key)), f"its proof has no {key}")
+        for value in (None, [], "proved", True):
+            self.refused(dict(PROOF, proof=value), "for its proof")
+
+    def test_what_is_no_proof_of_ours_is_refused(self):
+        self.refused(dict(PROOF, schema="another-tool/proof"), "another-tool")
+        self.refused(dict(PROOF, schema="rattle-paths/dump"), "rattle-paths/dump")
+        # A dump says itself that it proves nothing.
+        self.refused(DUMP, "rattle-paths/dump")
+        self.refused(dict(DUMP, schema="rattle-paths/proof"), "not_judged")
+        self.refused(dict(PROOF, version=2), "version 2")
+        self.refused(dict(PROOF, version=True), "version true")
+        self.refused(dict(PROOF, schema_version=2), "schema_version 2")
+        self.refused(dict(PROOF, crate="other"), "no dump is")
+        for hash in (None, [], HASH.upper(), HASH[:-1], HASH + "\n"):
+            self.refused(dict(PROOF, mir_hash=hash), "for its mir_hash")
+        for text in ("", "[]", "null", json.dumps(PROOF)[:-1], json.dumps(PROOF) * 2):
+            self.refused(text, "read|schema")
+        self.refused(json.dumps(PROOF)[:-1] + ', "mir_hash": "%s"}' % HASH, "a field twice")
+        self.assertIn("can't be read", self.report(5, DUMP, RECORD, "--proof", self.path("none.json"))[0])
+
+    def test_one_bad_proof_among_good_ones_is_refused(self):
+        bad = self.write("bad.json", dict(PROOF, mir_hash=OTHER))
+        _, _, found = self.proof(5, PROOF, bad)
+        self.assertEqual((len(found["proofs"]), len(found["refused_proofs"])), (1, 1))
+
+    def test_other_code_counts_before_a_refused_proof(self):
+        self.proof(1, dict(PROOF, mir_hash=OTHER), record=dict(RECORD, mir_hash=OTHER))
+        self.proof(5, dict(PROOF, mir_hash=OTHER), record=NATIVE)
+        self.proof(4, PROOF, record=NATIVE)
+
+    def test_a_proof_beside_dumps_that_differ_is_refused(self):
+        other = dict(DUMP, mir_hash="9" * 64)
+        for dumps in ([DUMP, other], [other, DUMP]):
+            report = self.proof(1, PROOF, dump=dumps)[2]
+            self.assertEqual(report["proofs"], [])
+            self.assertIn("different hashes", report["refused_proofs"][0])
+
+    def test_a_proof_that_is_nested_too_deep_is_refused(self):
+        self.proof(5, "[" * 200000)
+
+    def command(self, report):
+        return [sys.executable, os.path.join(HERE, "coverage.py"), "--json", self.path(report),
+                "--dump", self.write("dump.json", DUMP), "--record", self.write("record.json", RECORD)]
+
+    def test_a_link_to_a_file_stays(self):
+        # As /dev/stdout is, if the output goes to a file.
+        os.symlink("/proc/self/fd/1", self.path("stdout"))
+        with open(self.path("printed"), "w") as file:
+            done = subprocess.run(self.command("stdout"), stdout=file, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("is a link to a file", done.stderr)
+        self.assertTrue(os.path.islink(self.path("stdout")))
+        # A pipe has nothing to write over.
+        done = subprocess.run(self.command("stdout"), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('"schema": "rattle-paths/report"', done.stdout)
+
+    def test_only_a_part_of_a_report_is_removed(self):
+        self.assertEqual(subprocess.run(self.command("report.json"), capture_output=True).returncode, 0)
+        with open(self.path("report.json")) as file:
+            whole = file.read()
+        for part in ("", whole[:9], whole[:200]):
+            with open(self.path("report.json.partial"), "w") as file:
+                file.write(part)
+            self.assertEqual(subprocess.run(self.command("report.json"), capture_output=True).returncode, 0)
+            self.assertFalse(os.path.exists(self.path("report.json.partial")))
+        with open(self.path("report.json.partial"), "w") as file:
+            file.write("theirs")
+        self.assertEqual(subprocess.run(self.command("report.json"), capture_output=True).returncode, 2)
+        with open(self.path("report.json.partial")) as file:
+            self.assertEqual(file.read(), "theirs")
+
+    def test_the_report_writes_over_no_other_tools_file(self):
+        written = self.path("report.json")
+        for text in ('{"tool": "another"}\n', "[]", '{"schema": "rattle-paths/dump"}', "text", "{"):
+            for dump in (DUMP, dict(DUMP, version=2)):
+                with open(written, "w") as file:
+                    file.write(text)
+                before = os.stat(written)
+                done = subprocess.run(
+                    [sys.executable, os.path.join(HERE, "coverage.py"), "--json", written, "--dump",
+                     self.write("dump.json", dump), "--record", self.write("record.json", RECORD)],
+                    capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("would overwrite another tool's file", done.stderr)
+                with open(written) as file:
+                    self.assertEqual(file.read(), text)
+                self.assertEqual((os.stat(written).st_ino, os.stat(written).st_mtime_ns),
+                                 (before.st_ino, before.st_mtime_ns))
+        os.remove(written)
+
+    def test_a_report_replaces_an_older_one_whole(self):
+        command = [sys.executable, os.path.join(HERE, "coverage.py"), "--json", self.path("report.json"),
+                   "--dump", self.write("dump.json", DUMP), "--record", self.write("record.json", RECORD)]
+        for _ in range(2):
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(sorted(os.listdir(self.folder)), ["dump.json", "record.json", "report.json"])
+        # A run that fails leaves neither the old report nor a part of a new one.
+        with open(self.path("record.json"), "w") as file:
+            file.write("{")
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
+        self.assertEqual(sorted(os.listdir(self.folder)), ["dump.json", "record.json"])
 
 
 SOURCE = """\

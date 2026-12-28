@@ -5,9 +5,21 @@
 mod Allows {𝓁} where
 from Prim.Native.String use String
 from RattleDescriptions.Mode {𝓁} use Allowance, allocations
+from RattleGenerated.Prelude.Allowed {𝓁} use calls_named
 from std.List use List, [], ◌∷◌
 
 abbrev pub allowances : List (String × Allowance)
 allowances = [
   ("", allocations),
+  ("file::beginning", calls_named [ "close", "fstat", "newfstatat", "openat", "read", "statx" ]),
+  ("file::check_old", calls_named [ "close", "fstat", "newfstatat", "openat", "read", "statx" ]),
+  ("file::is_plain", calls_named [ "newfstatat", "statx" ]),
+  ("file::read_beginning", calls_named [ "close", "fstat", "openat", "read" ]),
+  ("file::remove", calls_named [ "unlinkat" ]),
+  ("file::remove_old_file",
+      calls_named [ "close", "fstat", "newfstatat", "openat", "read", "statx", "unlinkat" ]),
+  ("file::write_file",
+      calls_named
+        [ "close", "fstat", "newfstatat", "openat", "read", "renameat2", "statx", "unlinkat", "write" ]),
+  ("file::write_whole", calls_named [ "close", "openat", "renameat2", "unlinkat", "write" ]),
 ]

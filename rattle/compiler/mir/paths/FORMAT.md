@@ -1,6 +1,6 @@
 # The files of paths
 
-This is the reference for the files that `rattle mir --dump-paths`, `rattle interpret --record-paths` and `rattle bodies --instrumented-output` write, and for what every record of a run says of [what it lacks](#what-a-record-lacks). [The README](README.md) says what they are for, and has an example.
+This is the reference for the files that `rattle mir --dump-paths`, `rattle interpret --record-paths`, `rattle bodies --instrumented-output` and `rattle typing --proof-output` write, for [how they are written](#how-a-file-is-written), and for what every record of a run says of [what it lacks](#what-a-record-lacks). [The README](README.md) says what they are for, and has an example.
 
 ## What counts
 
@@ -35,15 +35,16 @@ A path that ends in `"diverges"` ran until a call that never returns, such as a 
 
 `--dump-paths-limit COUNT` sets how many paths a function may have and still have them listed. The default is 256. A function with more only has them counted, and its `graph` still says which there are.
 
-The file's name has to end in `.json`, and can't be that of an input or of the `--output`. Names are compared as they are written, as the `--output`'s is, so another name of the same file, such as `./app.json` for `app.json`, gets past the check. A file of that name is removed before the step.
+The file's name has to end in `.json`, and can't be that of an input or of the `--output`. Names are compared as they are written, as the `--output`'s is, so another name of the same file, such as `./app.json` for `app.json`, gets past the check. An older dump of that name is removed before the step, and [another tool's file is an error](#how-a-file-is-written).
 
 The file is one JSON object. Each function is on a line of its own, and so is each path, so `grep` and `diff` work on it.
 
 | Field | Meaning |
 |---|---|
 | `version` | 1. It changes when a field's meaning does. |
-| `schema_version`, `rattle_rev`, `requested_target`, `effective_cfg`, `mir_hash` | [Where it is from](#the-head) |
+| `schema`, `schema_version`, `rattle_rev`, `requested_target`, `effective_cfg`, `mir_hash` | [Where it is from](#the-head) |
 | `crate` | The crate's name |
+| `proof` | Always `{"state":"not_judged","judged_count":0,"incomplete":true}`: this step proves nothing, so [no reader may take a dump for a proof](#what-is-proved) |
 | `limit` | The `--dump-paths-limit` |
 | `functions` | The functions, in the order of the MIR file |
 | `totals` | The sums of `decisions`, `arms`, `branches`, `paths` and `ends` over the functions, how many `functions` there are, how many of them are `unlisted`, and how many of the decisions are `placed`, which is to have an `at` |
@@ -89,6 +90,7 @@ A dump and a record are read together, though two steps wrote them, maybe with t
 
 | Field | In | Meaning |
 |---|---|---|
+| `schema` | Both, and each other file here | Which file it is: `"rattle-paths/dump"`, `"rattle-paths/record"`, `"rattle-paths/instrumented"` or `"rattle-paths/proof"`. It is always the first field, with no space before it. |
 | `schema_version` | Both | 1, the version of the fields of this table. It is the same number in a dump and in every record, whatever `version` they have. |
 | `mir_hash` | Both | The SHA-256 of the `mir_hash`es of all functions of the crate, 32 bytes each, in the dump's order. A record has that of the crate whose `main` ran, also of the functions that the run didn't call, or `null` if what writes it can't know it. |
 | `rattle_rev` | The dump | Which compiler wrote it: the hash of the compiler's source, which its other files have too. It isn't a commit, since the compiler doesn't know that. |
@@ -97,12 +99,48 @@ A dump and a record are read together, though two steps wrote them, maybe with t
 
 A reader has to refuse these:
 
-- **A file of another `schema_version`, or without one of the fields.** Another version of the tools wrote it, so it says nothing of the code.
+- **A file of another `schema` or `schema_version`, or without one of the fields.** Another tool or another version of the tools wrote it, so it says nothing of the code.
 - **A record whose `mir_hash` isn't that of its crate's dump.** The run was of other code.
 - **A dump whose `effective_cfg` isn't that of its `requested_target`.** The crate was read for another target, so the dump lacks the code that is only for the one asked for, and a run that takes all its paths shows nothing. If what calls the compiler drops the `--target` that it was given, the dump can't know.
 - **A record with `null` for its `mir_hash`, as a whole one.** Its functions' hashes can still be compared one by one.
 
 `.github/coverage.py` does so, with a status for each.
+
+## What is proved
+
+`rattle typing --proof-output FILE.json` also writes what is proved of a crate. The `theorem` step knows which MIR its theorem is about, and the crate is proved only once the `typing` step has accepted that theorem. So this is the last step's file. That step removes an older one before it starts, so there is none if it fails. **The `theorem` step doesn't know the file, so remove an older one before you run that.** The file is one line:
+
+```json
+{"schema":"rattle-paths/proof","version":1,"schema_version":1,"mir_hash":"f0cc…","crate":"app","proof":{"state":"proved","judged_count":2,"incomplete":false}}
+```
+
+| Field | Meaning |
+|---|---|
+| `mir_hash` | That of [the head](#the-head), made from the MIR that the `theorem` step read. It is the dump's if both are of the same source, for the same target and with the same options. |
+| `state` | `"proved"`, or `"nothing_to_judge"` if the theorem has none of the crate's functions. A dump has `"not_judged"`. |
+| `judged_count` | How many of the crate's functions the theorem has, with just the MIR that is hashed |
+| `incomplete` | Whether it lacks a function that the dump has, as with `--only` and `--unproved-module`. A theorem also leaves out a private constant that no proved function needs, and in a crate with a `main` a derived function that nothing uses, so it is `true` for such a crate even without these options. |
+
+**A crate's MIR is proved only if all of these hold,** and a field that is missing is never made up for:
+
+- `schema` is `"rattle-paths/proof"`, and the two versions are 1.
+- `mir_hash` is the dump's. Another one is of other code, however well that is proved.
+- `state` is `"proved"`, and `judged_count` is over 0. Where nothing was judged, nothing is proved.
+- `incomplete` is `false`.
+
+`.github/coverage.py --proof FILE.json` checks this, and refuses any other file with a status of its own. It doesn't use a proof for anything else yet: no path counts as unreachable for it.
+
+**The hash is of the MIR, and that has no contracts.** If only a `requires`, an `ensures` or an attribute such as `#[total]` changes, an older proof still has the dump's hash, and says what held of the older contracts.
+
+The theorem takes the contracts of the crates below as they are, so those need proofs of their own. It also takes those of the functions that an `extern "Rattle"` block declares, which a later crate has to define and prove. Neither makes `incomplete` true. And it can rest on axioms that `--axiom` lets it use. Only a verdict puts all of a program's theorems together and lists its axioms.
+
+## How a file is written
+
+- **Another tool's file is never written over.** If there is a file of the name that has something in it and doesn't begin with the `schema` of what is to be written, the step fails and the file stays as it is. That is so for one of these files in another's place, for a file that only has the same fields, and for one that an older version wrote without a `schema`. Remove it to go on.
+- **An older file of the same kind is removed before the step,** so it can't outlive one that fails.
+- **A file gets its name only once it is whole.** Until then it is `FILE.json.partial`, which an error removes. A step that is killed at that moment leaves that one, and the next step for the same file removes it. So don't let two steps write one file at once.
+
+A pipe or a device is written to as it is. A compiled program's record goes to where a link leads, and the link stays; the compiler's steps replace a link.
 
 ## The graph
 
@@ -184,7 +222,7 @@ The record has the functions of every crate that the run called, so the dumps to
 
 `--record-paths-limit COUNT` sets how many different paths the record lists for a function in `taken`, and how many in `cut`. The default is 256. Any other path that the run takes there is only counted. The record's file is checked as the dump's is.
 
-The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `schema_version` and `mir_hash` of [the head](#the-head), the `crate` whose `main` ran, the `limit` of that run, and these.
+The file is one JSON object like the dump, with each function and each path on a line of its own. It has a `version` as the dump does, the `schema`, `schema_version` and `mir_hash` of [the head](#the-head), the `crate` whose `main` ran, the `limit` of that run, and these.
 
 | Field | Meaning |
 |---|---|
@@ -250,7 +288,7 @@ A thread that the program has joined can still be there, if `join` returns befor
 
 A function that doesn't record its paths looks in a compiled program's record as one that the run never called. So `rattle bodies --instrument-paths --instrumented-output FILE.json` also writes which functions of the crate got the calls that record. The file's name is checked as the dump's is, and the bodies are the same with the option as without it.
 
-The file is one JSON object. It has a `version`, which is 1 and changes when a field's meaning does, the name of the `crate`, and its `functions`. Those are the functions of the crate's dump in the dump's order, with each on a line of its own:
+The file is one JSON object. It has the `schema` of [the head](#the-head), a `version`, which is 1 and changes when a field's meaning does, the name of the `crate`, and its `functions`. Those are the functions of the crate's dump in the dump's order, with each on a line of its own:
 
 | Field | Meaning |
 |---|---|

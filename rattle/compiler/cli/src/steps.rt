@@ -20,7 +20,7 @@ use link::Rope;
 use link::elf::lines::{self, Position};
 use link_versions::Versions;
 use mir_library::{Foreign, Layouts};
-use mir_paths::{Dump, Origin};
+use mir_paths::{Dump, Origin, PathsFile};
 use object::Object;
 use pool::Pool;
 use resolve::Interface;
@@ -124,7 +124,7 @@ fn add_layouts(versions: &mut Versions, interface: &Interface, layouts: &Arc<Uni
 #[unconfined]
 pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     if let Some(path) = arguments.paths_output {
-        disk::remove_old(path)?;
+        mir_paths::remove_old_file(path, PathsFile::Dump)?;
     }
     let mut session = open(arguments, pool)?;
     let mir = match session.check(pool) {
@@ -144,7 +144,7 @@ pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     }
     finish(arguments, session, mir)?;
     match paths {
-        Some((path, dump)) => disk::write(path, dump.as_bytes()),
+        Some((path, dump)) => mir_paths::write_file(path, PathsFile::Dump, &dump),
         None => Ok(()),
     }
 }

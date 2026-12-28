@@ -1,4 +1,4 @@
-{"version":1,"schema_version":1,"rattle_rev":"","requested_target":"x86_64-linux","effective_cfg":{"target_arch":"x86_64","target_os":"linux"},"mir_hash":"","crate":"spots","limit":256,"functions":[
+{"schema":"rattle-paths/dump","version":1,"schema_version":1,"rattle_rev":"","requested_target":"x86_64-linux","effective_cfg":{"target_arch":"x86_64","target_os":"linux"},"mir_hash":"","crate":"spots","proof":{"state":"not_judged","judged_count":0,"incomplete":true},"limit":256,"functions":[
 {"name":"spots::chosen::PICK::closure-1::Fn::call","id":"c177deae248d21fa","mir_hash":"","entry":"start","at":"spots.rt:179:5","decisions":[{"kind":"cond","arms":2,"weights":[0,1],"at":"spots.rt:179:41","from":"branch"}],"loops":0,"repeating":[],"labels":[],"arms":2,"branches":2,"paths":2,"ends":{"return":2,"repeat":0,"abort":0,"diverges":0,"unreachable":0,"fault":0},"starts":[[["entry"],0]],"graph":{"starts":[[["entry"],0]],"next":[[["return"],["return"]]]},"listed":[
  {"start":["entry"],"choices":[[0,0]],"end":["return"]},
  {"start":["entry"],"choices":[[0,1]],"end":["return"]}]},

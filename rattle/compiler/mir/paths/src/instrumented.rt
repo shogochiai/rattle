@@ -3,6 +3,7 @@
 //! The list of a crate's functions with whether each records its paths, as JSON. A compiled program
 //! can't say which of its functions don't. FORMAT.md gives the format.
 
+use crate::file::PathsFile;
 use crate::hash::{MirHash, push_hash};
 use crate::json::{push_count, push_id, push_string};
 use base::ItemId;
@@ -21,7 +22,8 @@ pub struct Instrumented {
 
 impl Instrumented {
     pub fn new(krate: &str) -> Self {
-        let mut text = String::from("{\"version\":");
+        let mut text = String::from(PathsFile::Instrumented.head());
+        text.push_str(",\"version\":");
         push_count(&mut text, VERSION);
         text.push_str(",\"crate\":");
         push_string(&mut text, krate);

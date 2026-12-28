@@ -33,7 +33,7 @@ refuses() {
 listed() {
     awk '
         NR == 1 { match($0, /"crate":"[^"]+"/); krate = substr($0, RSTART + 9, RLENGTH - 10) }
-        NR == 1 { printf "{\"version\":1,\"crate\":\"%s\",\"functions\":[", krate }
+        NR == 1 { printf "{\"schema\":\"rattle-paths/instrumented\",\"version\":1,\"crate\":\"%s\",\"functions\":[", krate }
         /^\{"name":/ {
             match($0, /^\{"name":"[^"]+","id":"[0-9a-f]+","mir_hash":"[0-9a-f]+"/)
             is_own = index($0, "{\"name\":\"" krate "::") == 1

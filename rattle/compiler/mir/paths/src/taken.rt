@@ -4,6 +4,7 @@
 //! each call, each arm that a path takes, and where each path ends. FORMAT.md gives the format.
 
 use crate::chart::{Chart, Mark};
+use crate::file::PathsFile;
 use crate::hash::{MirHash, push_hash};
 use crate::incomplete::{Incomplete, push_incomplete};
 use crate::json::{
@@ -400,7 +401,8 @@ impl Taken {
 
     /// The whole record, as JSON.
     pub fn finish(&self, krate: &str) -> String {
-        let mut text = String::from("{\"version\":");
+        let mut text = String::from(PathsFile::Record.head());
+        text.push_str(",\"version\":");
         push_count(&mut text, VERSION);
         push_schema_version(&mut text);
         text.push_str(",\"mir_hash\":");

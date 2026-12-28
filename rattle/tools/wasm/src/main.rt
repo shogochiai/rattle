@@ -25,6 +25,7 @@ use base::ItemId;
 use codegen::Unit;
 use limits::CompilationConfig;
 use mir_library::Foreign;
+use mir_paths::PathsFile;
 use std::fs;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -143,6 +144,14 @@ fn run(words: &[String]) -> Result<(), String> {
         [command, name, output, text, files @ ..]
             if (command.as_str() == "paths" || command.as_str() == "paths-canister") && !files.is_empty() =>
         {
+            // Such as /dev/stdout, which a record must not take the place of.
+            if fs::symlink_metadata(output).is_ok_and(|it| it.is_symlink())
+                && fs::metadata(output).is_ok_and(|it| it.is_file())
+            {
+                return Err(format!("{output} is a link to a file, so give the file's own name"));
+            }
+            // A run that fails leaves no record, and an older one isn't its own.
+            mir_paths::remove_old_file(output, PathsFile::Record)?;
             let (units, limits) = read_all(files)?;
             let bytes = read(text)?;
             // A log may have anything beside the lines of paths, which are ASCII.
@@ -152,7 +161,7 @@ fn run(words: &[String]) -> Result<(), String> {
             } else {
                 canister::record(&units, limits, name, &text)?
             };
-            write(output, found.record.as_bytes())?;
+            mir_paths::write_file(output, PathsFile::Record, &found.record)?;
             if found.others != 0 {
                 print(&format!("warning: {} lines of paths are of modules made from other MIR files", found.others));
             }
