@@ -188,6 +188,27 @@ logic_test(
 )
 
 logic_test(
+    name = "processes_test",
+    size = "medium",
+    compiler = "//bazel:rattle",
+    data = [
+        "processes.rt",
+        "//library/access:access_files",
+        "//library/alloc:alloc_files",
+        "//library/core:core_files",
+        "//library/global:global_files",
+        "//library/heap:heap_files",
+        "//library/os:os_files",
+        "//library/std:std_files",
+        "//library/unproved/linux_calls:linux_calls_files",
+    ],
+    program = "processes.sh",
+    tags = [
+        "runs_program",
+    ],
+)
+
+logic_test(
     name = "num_bigint_test",
     size = "medium",
     compiler = "//bazel:rattle",

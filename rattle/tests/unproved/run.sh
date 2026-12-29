@@ -6,7 +6,7 @@
 # `core`, with no Bazel. It builds `core` with COMPILER into OUT, in the place where each script looks
 # for it, and runs the script on a folder of its own. Exits 1 if one of them fails, and says which.
 # The scripts run the programs that they build. BUILD.bazel has the same tests.
-# libc.sh, num_bigint.sh and serde_json.sh build the whole standard library, so they run where the sources are.
+# libc.sh, num_bigint.sh, processes.sh and serde_json.sh build the whole standard library, so they run where the sources are.
 set -euo pipefail
 
 RATTLE=$(realpath -s "$1")
@@ -34,7 +34,7 @@ passed=0 failed=()
 test_script() {
     local name=$1${2:-}
     local script=$here/$1.sh
-    if [[ $1 != @(libc|num_bigint|serde_json) ]]; then
+    if [[ $1 != @(libc|num_bigint|processes|serde_json) ]]; then
         cp "$script" "$out/tests/unproved/"
         script=$out/tests/unproved/$1.sh
     fi
@@ -53,7 +53,7 @@ for script in incremental sessions entries; do
     test_script "$script"
     test_script "$script" --baseline
 done
-for script in by_item few_files joined_objects kernel_calls libc macro_modules num_bigint pointers serde_json unwinding unwinding_paths unwinding_size unwinding_std unwinding_turns; do
+for script in by_item few_files joined_objects kernel_calls libc macro_modules num_bigint pointers processes serde_json unwinding unwinding_paths unwinding_size unwinding_std unwinding_turns; do
     test_script "$script"
 done
 echo "$passed of $((passed + ${#failed[@]})) scripts passed"

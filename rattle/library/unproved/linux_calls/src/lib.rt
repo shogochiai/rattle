@@ -55,3 +55,39 @@ pub unsafe fn prlimit64(process: u32, resource: u32, new: usize, old: *mut u8) -
 
 #[system_call = "exit_group"]
 pub unsafe fn exit_group(status: u8) -> isize;
+
+#[system_call = "rt_sigprocmask"]
+pub unsafe fn rt_sigprocmask(how: u32, new: *const u64, old: *mut u64, size: usize) -> isize;
+
+#[system_call = "ioctl"]
+pub unsafe fn ioctl(file: u32, request: u32, argument: *mut u8) -> isize;
+
+/// It returns twice. The child has only the thread that called this, so a lock that another thread held then stays
+/// held in it. That can be the heap's or a stream's, so until an `execve` the child had better only make system calls.
+#[system_call = "fork"]
+pub unsafe fn fork() -> isize;
+
+/// `words` and `variables` end with a null pointer, and each text with a zero.
+#[system_call = "execve"]
+pub unsafe fn execve(path: *const u8, words: *const *const u8, variables: *const *const u8) -> isize;
+
+#[system_call = "wait4"]
+pub unsafe fn wait4(process: i32, status: *mut i32, options: u32, usage: *mut u8) -> isize;
+
+#[system_call = "setsid"]
+pub unsafe fn setsid() -> isize;
+
+#[system_call = "open"]
+pub unsafe fn open(path: *const u8, flags: u32, mode: u32) -> isize;
+
+#[system_call = "dup2"]
+pub unsafe fn dup2(from: u32, to: u32) -> isize;
+
+#[system_call = "close_range"]
+pub unsafe fn close_range(first: u32, last: u32, flags: u32) -> isize;
+
+#[system_call = "setrlimit"]
+pub unsafe fn setrlimit(resource: u32, limit: *const u64) -> isize;
+
+#[system_call = "pidfd_send_signal"]
+pub unsafe fn pidfd_send_signal(process: u32, signal: u32, information: *const u8, flags: u32) -> isize;

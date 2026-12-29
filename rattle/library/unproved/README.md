@@ -6,6 +6,6 @@ These crates stand for packages of others that `antt/` uses, so that it can be b
 - `num_bigint` has the natural numbers of num-bigint, `BigUint`. Its files are in [`third_party/num-bigint`](../third_party/num-bigint).
 - `serde_json` reads and writes JSON with the names of the crate serde_json. It is written for this repository and has no derive.
 - `mimalloc` has the name `MiMalloc` for the library's own heap.
-- `linux_calls` declares those system calls. The compiler lets only the library's own crates and one of this name do that.
+- `linux_calls` declares those system calls. The compiler lets only the library's own crates and one of this name do that. It also has those that start another program and wait for it, such as `fork`, `execve` and `wait4`, which `libc` doesn't use.
 
-`linux_calls` is named in `--library-crates`. [`tests/unproved/libc.sh`](../../tests/unproved/libc.sh) builds and runs `libc`, and [`num_bigint.sh`](../../tests/unproved/num_bigint.sh) has Python check what `num_bigint` computes, in a program whose allocator is `MiMalloc`. [`serde_json.sh`](../../tests/unproved/serde_json.sh) has Python compare what `serde_json` reads and writes.
+`linux_calls` is named in `--library-crates`. [`tests/unproved/libc.sh`](../../tests/unproved/libc.sh) builds and runs `libc`, [`processes.sh`](../../tests/unproved/processes.sh) starts programs in pipes and in a terminal, and [`num_bigint.sh`](../../tests/unproved/num_bigint.sh) has Python check what `num_bigint` computes, in a program whose allocator is `MiMalloc`. [`serde_json.sh`](../../tests/unproved/serde_json.sh) has Python compare what `serde_json` reads and writes.

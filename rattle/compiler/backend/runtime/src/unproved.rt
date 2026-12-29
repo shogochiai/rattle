@@ -18,12 +18,21 @@ const CALLS: &[(&str, u16, u8)] = &[
     ("mprotect", 10, 4),
     ("munmap", 11, 0),
     ("rt_sigaction", 13, 1),
+    ("rt_sigprocmask", 14, 1),
+    ("ioctl", 16, 3),
     ("ioctl_tiocgpgrp", 16, 3),
     ("madvise", 28, 4),
+    // The child of a `fork` has only the thread that called it, so a lock that another one held stays held.
+    ("fork", 57, 0),
+    ("execve", 59, 0),
+    ("wait4", 61, 5),
     ("kill", 62, 3),
     ("sysinfo", 99, 0),
     ("prctl", 157, 1),
+    ("setrlimit", 160, 1),
     ("tgkill", 234, 7),
+    ("pidfd_send_signal", 424, 11),
+    ("close_range", 436, 7),
 ];
 
 /// The routines of those that the program makes, if it makes any.
