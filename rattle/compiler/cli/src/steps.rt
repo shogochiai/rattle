@@ -568,6 +568,14 @@ fn load(
     session.set_variables(arguments.variables_of(arguments.crate_name));
     session.set_source_folder(arguments.source_folder_of(arguments.crate_name));
     session.set_platform(arguments.platform);
+    // Before the step writes anything: what says which paths there are, or counts them, has to be of the target's code.
+    if arguments.paths_output.is_some() || arguments.instruments_paths {
+        mir_paths::check_cfg(
+            arguments.requested_target,
+            session.target_value("target_arch"),
+            session.target_value("target_os"),
+        )?;
+    }
     session.set_may_be_library(has_name(&arguments.library_crates, arguments.crate_name));
     let mut outcome = session.load(&Disk, root, pool);
     if outcome.is_ok() {

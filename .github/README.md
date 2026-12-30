@@ -70,6 +70,8 @@ One more commit, on top of these, adds [a head](../rattle/compiler/mir/paths/FOR
 
 And one adds what is proved: `rattle typing --proof-output` says [which MIR a crate's theorem is of](../rattle/compiler/mir/paths/FORMAT.md#what-is-proved), and `coverage.py --proof` takes that only for a dump of exactly this MIR. A proof of other function bodies, of no function or of a part of the crate is refused. One is still taken after a change to only the contracts or the declarations, such as a field's type ([why](../rattle/compiler/mir/paths/FORMAT.md#what-is-proved)). Only private constants that nothing uses may be left out, and the file lists them. All files of paths now name their schema, and [none is written over another tool's file or in parts](../rattle/compiler/mir/paths/FORMAT.md#how-a-file-is-written).
 
+The last one makes the compiler refuse `--dump-paths` and `--instrument-paths` where the `cfg` that a crate is read with isn't that of the `--target` asked for ([what it can't see](../rattle/compiler/mir/paths/FORMAT.md#the-head)). `cfg` follows every target that the compiler knows today, so this is for those to come. The call was tried in a compiler with that fault put in, for ARM64.
+
 Commits 1 to 4 are meant for Open Rattle, and 7 to 9 would be proposed as parts of 2 and 4, without what 7 says of WebAssembly. 5, 6 and 10 build on another project's work, so they would belong there. Open Rattle has a WebAssembly backend of its own, which doesn't count paths yet.
 
 Writing tests for paths that nothing had taken also turned up [a small bug in Rattle's code](notes/finds-all.md).
@@ -78,7 +80,7 @@ Writing tests for paths that nothing had taken also turned up [a small bug in Ra
 
 | Branch | What it is |
 |---|---|
-| `fork` | Open Rattle's `main`, the ten commits, the `.github/README.md` that you are reading, with its `pull-requests` and `notes`, the head of the files, and what is proved |
+| `fork` | Open Rattle's `main`, the ten commits, the `.github/README.md` that you are reading, with its `pull-requests` and `notes`, the head of the files, what is proved, and the check of `cfg` |
 | `fork-on-anthropic` | What `fork` was before it moved to Open Rattle's `main` |
 | `path-coverage` | These changes on Anthropic's `main`, as they were first written. The third is another one there: it imports system calls by `#[link_name = "linux.fork"]`. It stays as it is, since other projects name its commits. |
 | `main` | Anthropic's `main`, with nothing added |
@@ -120,6 +122,7 @@ To check the changes, give a compiler to their tests, each with an empty folder 
 export RATTLE=$(command -v rattle)
 rattle/compiler/mir/paths/tests/paths.sh   $(mktemp -d)
 rattle/compiler/mir/paths/tests/taken.sh   $(mktemp -d)
+rattle/compiler/mir/paths/tests/cfg.sh     $(mktemp -d)
 rattle/compiler/mir/paths/tests/instrumented.sh $(mktemp -d)
 rattle/tests/unproved/processes.sh         $(mktemp -d)
 rattle/library/record/tests/recorded.sh    $(mktemp -d)

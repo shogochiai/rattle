@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Code that is only for one target or one feature. `cfg.sh` leaves out by itself what a build shouldn't have, so each
+//! condition is on the line before its function, and the function is one line.
+
+#![conditional]
+#![dialect(Rust)]
+
+#[cfg(target_arch = "x86_64")]
+fn arch(n: u8) -> u8 { if n == 0 { 1 } else { 2 } }
+#[cfg(target_arch = "aarch64")]
+fn arch(n: u8) -> u8 { if n == 0 { 1 } else if n == 1 { 2 } else { 3 } }
+#[cfg(target_arch = "wasm32")]
+fn arch(n: u8) -> u8 { match n { 0 => 1, 1 => 2, 2 => 3, 3 => 4, _ => 5 } }
+
+#[cfg(target_os = "linux")]
+fn linux(n: u8) -> u8 { if n == 1 { 1 } else { 2 } }
+#[cfg(target_os = "macos")]
+fn macos(n: u8) -> u8 { if n == 2 { 1 } else { 2 } }
+#[cfg(target_os = "windows")]
+fn windows(n: u8) -> u8 { if n == 3 { 1 } else { 2 } }
+#[cfg(target_os = "unknown")]
+fn unknown(n: u8) -> u8 { if n == 4 { 1 } else { 2 } }
+
+#[cfg(feature = "extra")]
+fn chosen(n: u8) -> u8 { if n > 7 { arch(n) } else { 2 } }
+#[cfg(not(feature = "extra"))]
+fn chosen(n: u8) -> u8 { arch(n) }
+
+fn main() -> u8 { chosen(0) ^ 1 }

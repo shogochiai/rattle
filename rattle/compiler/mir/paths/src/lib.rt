@@ -29,7 +29,7 @@ pub use crate::file::{PathsFile, remove_old_file, write_file};
 pub use crate::hash::MirHash;
 pub use crate::incomplete::{Incomplete, LeftThread};
 pub use crate::instrumented::Instrumented;
-pub use crate::origin::Origin;
+pub use crate::origin::{Origin, check_cfg};
 pub use crate::plan::{Plan, Route};
 pub use crate::proof::Proof;
 pub use crate::run::{End, Start};

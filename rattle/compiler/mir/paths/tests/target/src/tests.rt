@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use mir_paths::check_cfg;
+
+/// Each target's name, with the `target_arch` and the `target_os` that it has to have.
+const TARGETS: [(&str, &str, &str); 9] = [
+    ("x86_64-linux", "x86_64", "linux"),
+    ("x86_64-windows", "x86_64", "windows"),
+    ("wasm32-unknown-unknown", "wasm32", "unknown"),
+    ("arm64-macos", "aarch64", "macos"),
+    ("arm64-linux", "aarch64", "linux"),
+    ("aarch64-apple-darwin", "aarch64", "macos"),
+    ("aarch64-unknown-linux-gnu", "aarch64", "linux"),
+    ("x86_64-linux-gnu", "x86_64", "linux"),
+    ("nvptx64-nvidia-cuda", "nvptx64", "cuda"),
+];
+
+/// The error has to name each value that is wrong, with what it should be, and none that is right.
+fn refuses(target: &str, found: (Option<&str>, Option<&str>), wanted: (&str, &str)) {
+    let error = check_cfg(target, found.0, found.1).unwrap_err();
+    assert!(error.contains(&format!("--target {target}`")));
+    for (name, found, wanted) in [("target_arch", found.0, wanted.0), ("target_os", found.1, wanted.1)] {
+        let text = format!("`{name}` is \"{}\" in place of \"{wanted}\"", found.unwrap_or(""));
+        assert_eq!(error.contains(&text), found != Some(wanted));
+        assert_eq!(error.contains(name), found != Some(wanted));
+    }
+}
+
+#[test]
+fn only_the_cfg_of_the_target_is_taken() {
+    for (target, arch, os) in TARGETS {
+        assert_eq!(check_cfg(target, Some(arch), Some(os)), Ok(()));
+        for (_, other_arch, other_os) in TARGETS {
+            if (other_arch, other_os) != (arch, os) {
+                refuses(target, (Some(other_arch), Some(other_os)), (arch, os));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_that_is_missing_is_refused() {
+    refuses("x86_64-linux", (None, Some("linux")), ("x86_64", "linux"));
+    refuses("x86_64-linux", (Some("x86_64"), None), ("x86_64", "linux"));
+    refuses("x86_64-linux", (None, None), ("x86_64", "linux"));
+    refuses("x86_64-linux", (Some(""), Some("Linux")), ("x86_64", "linux"));
+}
+
+#[test]
+fn a_name_that_says_no_target_is_refused() {
+    for name in ["", "linux", "arm64"] {
+        let error = check_cfg(name, Some("x86_64"), Some("linux")).unwrap_err();
+        assert!(error.contains(&format!("the target `{name}` doesn't say")));
+    }
+}

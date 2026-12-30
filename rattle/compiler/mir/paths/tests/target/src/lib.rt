@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What `check_cfg` takes and what it refuses.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+#[cfg(test)]
+mod tests;

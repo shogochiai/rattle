@@ -95,13 +95,15 @@ A dump and a record are read together, though two steps wrote them, maybe with t
 | `mir_hash` | Both | The SHA-256 of the `mir_hash`es of all functions of the crate, 32 bytes each, in the dump's order. A record has that of the crate whose `main` ran, also of the functions that the run didn't call, or `null` if what writes it can't know it. |
 | `rattle_rev` | The dump | Which compiler wrote it: the hash of the compiler's source, which its other files have too. It isn't a commit, since the compiler doesn't know that. |
 | `requested_target` | The dump | The word that `--target` had, or `x86_64-linux` without the option |
-| `effective_cfg` | The dump | The `target_arch` and `target_os` that `cfg` had when the crate was read. They come from what reads the crate, and not from the target's name. |
+| `effective_cfg` | The dump | The `target_arch` and `target_os` that `cfg` had when the crate was read. They come from what reads the crate, and not from the target's name. It is the `cfg` of this crate and not of those below it. The features of `--feature` aren't here. Where one changes a function, the `mir_hash` is another, but not where it changes only a static's value. |
+
+The compiler refuses to write a dump, or to compile a crate with `--instrument-paths`, if its `cfg` isn't that of its `requested_target`. It compares them before it writes any file. **It can't tell which target the `--interface` and `--codegen-interface` files were made for, since they don't say.** What this crate takes from another target's, such as a constant or a macro, is that target's code, and neither the compiler nor a reader sees it. So give every step the same `--target`.
 
 A reader has to refuse these:
 
 - **A file of another `schema` or `schema_version`, or without one of the fields.** Another tool or another version of the tools wrote it, so it says nothing of the code.
 - **A record whose `mir_hash` isn't that of its crate's dump.** The run was of other code.
-- **A dump whose `effective_cfg` isn't that of its `requested_target`.** The crate was read for another target, so the dump lacks the code that is only for the one asked for, and a run that takes all its paths shows nothing. If what calls the compiler drops the `--target` that it was given, the dump can't know.
+- **A dump whose `effective_cfg` isn't that of its `requested_target`.** The crate was read for another target, so the dump lacks the code that is only for the one asked for, and a run that takes all its paths shows nothing. This compiler writes no such dump. If what calls the compiler drops the `--target` that it was given, the dump can't know.
 - **A record with `null` for its `mir_hash`, as a whole one.** Its functions' hashes can still be compared one by one.
 
 `.github/coverage.py` does so, with a status for each.
@@ -147,7 +149,7 @@ The theorem takes the contracts of the crates below as they are, so those need p
 ## How a file is written
 
 - **Another tool's file is never written over.** If there is a file of the name that has something in it and doesn't begin with the `schema` of what is to be written, the step fails and the file stays as it is. That is so for one of these files in another's place, for a file that only has the same fields, and for one that an older version wrote without a `schema`. Remove it to go on.
-- **An older file of the same kind is removed before the step,** so it can't outlive one that fails.
+- **An older file of the same kind is removed before the step,** so it can't outlive one that fails. An option that the compiler can't take, such as a target that it doesn't know, stops it before that, and then an older file stays.
 - **A file gets its name only once it is whole.** Until then it is `FILE.json.partial`, which an error removes. A step that is killed at that moment leaves that one, and the next step for the same file removes it. So don't let two steps write one file at once.
 
 A pipe or a device is written to as it is. A compiled program's record goes to where a link leads, and the link stays; the compiler's steps replace a link.

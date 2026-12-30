@@ -455,6 +455,20 @@ fn main() -> u8 {
     larger(3, 5) ^ larger(5, 3)
 }
 """
+# A program with other code for each of these.
+CONDITIONAL = """\
+#![conditional]
+#![dialect(Rust)]
+#[cfg(target_os = "linux")]
+fn chosen(n: u8) -> u8 { if n < 3 { 1 } else { 2 } }
+#[cfg(target_os = "windows")]
+fn chosen(n: u8) -> u8 { if n < 4 { 1 } else { 2 } }
+#[cfg(target_os = "unknown")]
+fn chosen(n: u8) -> u8 { if n < 5 { 1 } else { 2 } }
+#[cfg(feature = "extra")]
+fn more() -> u8 { 1 }
+fn main() -> u8 { chosen(3) ^ chosen(2) }
+"""
 
 
 @unittest.skipUnless(RATTLE, "RATTLE names no compiler")
@@ -510,6 +524,44 @@ class Compiled(Case):
                 dump = self.dumped(SOURCE, "--target", target)
                 self.assertEqual(dump["requested_target"], target)
                 self.report(0, dump, self.record, "--strict")
+
+    def test_a_dump_of_code_for_another_cfg_is_refused(self):
+        """A record and a proof don't say which `cfg` they are of, but their hashes are of the functions that it left."""
+        host = self.dumped(CONDITIONAL)
+        self.step("interpret", "app", "--record-paths", "app.taken.json", "core.mir", "app.mir")
+        with open(self.path("app.taken.json")) as file:
+            record = json.load(file)
+        # As the `typing` step writes it once it has accepted a theorem about this MIR.
+        ids = sorted(function["id"] for function in host["functions"])
+        proof = self.write("proof.json", dict(
+            PROOF, mir_hash=host["mir_hash"], proved_items=ids,
+            proof={"state": "proved", "judged_count": len(ids), "incomplete": False}))
+        self.report(0, host, record, "--strict", "--proof", proof)
+
+        for options, cfg in ((("--target", "x86_64-windows"), ("x86_64", "windows")),
+                             (("--target", "wasm32-unknown-unknown"), ("wasm32", "unknown")),
+                             (("--feature", "app/extra"), ("x86_64", "linux"))):
+            with self.subTest(options=options):
+                other = self.dumped(CONDITIONAL, *options)
+                self.assertEqual(other["effective_cfg"], dict(zip(("target_arch", "target_os"), cfg)))
+                self.assertNotEqual(other["mir_hash"], host["mir_hash"])
+                _, err, _ = self.report(1, other, record)
+                self.assertIn("the `mir_hash` of app is another than in its dump", err)
+                # With a run of the same code as the dump, only the proof is of another's.
+                self.step("interpret", "app", "--record-paths", "other.taken.json", "core.mir", "app.mir")
+                with open(self.path("other.taken.json")) as file:
+                    own = json.load(file)
+                self.report(0, other, own, "--strict")
+                out, _, found = self.report(5, other, own, "--proof", proof)
+                self.assertRegex(out, "(?m)^not proved: .*of other code")
+                self.assertEqual(found["status"], "proof refused")
+                # Where nothing else is wrong, a head whose `cfg` isn't its target's is.
+                if cfg != ("x86_64", "linux"):
+                    for lying, taken in ((dict(other, requested_target="x86_64-linux"), own),
+                                         (dict(host, requested_target=options[1]), record)):
+                        out, _, found = self.report(4, lying, taken)
+                        self.assertIn("cfg_target_mismatch", out)
+                        self.assertEqual(found["status"], "incomplete")
 
 
 if __name__ == "__main__":

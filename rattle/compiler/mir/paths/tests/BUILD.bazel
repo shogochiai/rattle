@@ -23,6 +23,17 @@ logic_test(
 )
 
 logic_test(
+    name = "cfg_test",
+    size = "small",
+    compiler = "//bazel:rattle",
+    data = [
+        "cfg.rt",
+        "//library/core:core_files",
+    ],
+    program = "cfg.sh",
+)
+
+logic_test(
     name = "instrumented_test",
     size = "medium",
     compiler = "//bazel:rattle",

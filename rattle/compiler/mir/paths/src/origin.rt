@@ -22,6 +22,53 @@ pub struct Origin<'a> {
     pub target_os: Option<&'a str>,
 }
 
+/// Fails if the `cfg` that a crate is read with isn't that of the target that was asked for. The crate then lacks the
+/// code that is only for the target and can have another's, so nothing that is said of its paths is of what was asked for.
+pub fn check_cfg(
+    requested_target: &str,
+    target_arch: Option<&str>,
+    target_os: Option<&str>,
+) -> Result<(), String> {
+    let Some((arch, os)) = cfg_of(requested_target) else {
+        return Err(format!(
+            "error: the name of the target `{requested_target}` doesn't say what its `target_arch` and `target_os` are"
+        ));
+    };
+    let mut wrong = String::new();
+    for (name, wanted, found) in [("target_arch", arch, target_arch), ("target_os", os, target_os)] {
+        if found != Some(wanted) {
+            if !wrong.is_empty() {
+                wrong.push_str(", and ");
+            }
+            let found = found.unwrap_or("");
+            wrong.push_str(&format!("`{name}` is \"{found}\" in place of \"{wanted}\""));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "error: `cfg` doesn't follow `--target {requested_target}`: {wrong}, so the paths would be those of other code"
+        ))
+    }
+}
+
+/// The `target_arch` and `target_os` that a target's name tells, as `cfg_of` in `.github/coverage.py` finds them. They
+/// mustn't come from the table that `cfg` reads, or nobody could see that this is wrong.
+fn cfg_of(target: &str) -> Option<(&str, &str)> {
+    let mut parts = target.split('-');
+    let (arch, second) = (parts.next()?, parts.next()?);
+    let os = match parts.next() {
+        // The vendor may be left out.
+        Some(third) if !matches!(second, "linux" | "macos" | "darwin" | "windows") => third,
+        _ => second,
+    };
+    Some((
+        if arch == "arm64" { "aarch64" } else { arch },
+        if os == "darwin" { "macos" } else { os },
+    ))
+}
+
 pub(crate) fn push_schema_version(out: &mut String) {
     out.push_str(",\"schema_version\":");
     push_count(out, SCHEMA_VERSION);
