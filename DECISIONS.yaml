@@ -24,3 +24,5 @@ decisions:
     where: AGENTS.md, automerge.yml
   - decision: The project YAML files (TODO, MISTAKES, REDTEST-CHECKLIST and the rest of docs/templates/project-yaml) are mandatory in every project written in Rattle or AnTT; antt check writes the missing ones, with nothing to turn it off (owner, 24 Dec 2026; takes back the opt-in of 22 Dec 2026).
     where: antt/crates/antt-cli/src/project_yaml.rs, docs/templates/project-yaml/README.md
+  - decision: 'Path accounting (approved by Ochiai): the denominator is the whole; only the claim-scope gate is split. Two indicators: whole accounting (unclassified delta is the main metric) and gate verdict for the claim scope. Counting paths and identifying tested paths are kept apart: edge sets alone collapse TT/FF and TF/FT, so recorded runs keep an ordered decision sequence or path number. Unclassified and undetermined denominators are distinct, and denominator_finalized is explicit. Each version closes its own accounting and hands the remainder to the next explicitly.'
+    where: TODO.yaml decision-dag, origin-detail

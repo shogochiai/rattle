@@ -34,3 +34,13 @@ items:
   done_when:
     command: "test -s rattle/tests/unproved/whole_program_once.sh"
   refs: [rattle/compiler/backend/build/objects/src/optimize.rt, rattle/compiler/backend/passes/optimize/src/heuristics/budget.rt]
+- id: decision-dag
+  task: 'Path dump gains decision_dag in --dump-paths JSON, appended after the existing fields. Forward edges form a strict DAG; a loop back edge is marked back_edge explicitly. Non-public constant values never appear in labels. Acceptance: (1) path identity: path_id matches its ordered decision-edge sequence, verified; (2) path_model_version is written explicitly; (3) edge order is deterministic, not dependent on traversal or hash order; (4) offsets are checkable against the original instructions and are never an identity on their own; (5) no dangling references, no duplicate ids, no unmarked cycle; (6) the existing JSON meaning and accounting result are unchanged; (7) recorded runs keep ordered decision sequences or path numbers, because edge sets alone merge TT/FF with TF/FT; (8) denominator_finalized is explicit, and an unfinalized denominator is never read as zero or complete. Scope: origin and detail, reachability classification and #[test] recording are NOT in this row. Plus all existing tests pass.'
+  done_when:
+    command: "test -s rattle/compiler/mir/paths/tests/decision_dag.sh"
+  refs: [rattle/compiler/mir/paths/src/origin.rt, rattle/compiler/mir/paths/FORMAT.md, .github/coverage.py]
+- id: origin-detail
+  task: 'Classification of paths by origin and detail, after decision-dag. Acceptance: (1) origin axis (upstream or fork) and artifact axis (3 layers plus orthogonal axes: destination, author, maintenance state, lifecycle) are held independently; (2) detail is traceable to its evidence, and an inferred value is never recorded as confirmed; (3) unknown is explicit and is NOT dropped from the denominator; (4) a deletion event keeps identifier, origin and deleting actor, and never overwrites origin; (5) accounting is identical before and after classification; (6) contradicted and lost are never hidden. Performance: DAG is per function only, the denominator is the sum over functions, and call boundaries connect through contracts. Accounting policy: the whole denominator is one number; only the claim-scope gate is split. Two indicators: whole accounting (unclassified delta as the main metric) and gate verdict for the claim scope. Each version closes its own accounting and hands the unclosed remainder to the next version explicitly.'
+  done_when:
+    command: "test -s tools/origin_detail/README.md"
+  refs: [rattle/compiler/mir/paths/FORMAT.md, FORK-CHANGES.yaml]
